@@ -132,7 +132,7 @@ test('keeps room boundary glazing and distinguishes raised bays from open terrac
     rooms:[
       ...basePlan().rooms,
       { id:'bay',name:'飘窗',poly:rect(9600,1000,1000,2000),bay:{roomId:'bed',openingEdges:[3,3,20],sillHeight:620} },
-      { id:'out',name:'露台',poly:rect(9600,3500,1000,2500),outdoor:true,counted:false,bay:{sillHeight:700} },
+      { id:'out',name:'露台',poly:rect(9600,3500,1000,2500),outdoor:true,bay:{sillHeight:700} },
     ],
   });
   const result = validatePlan(raw);
@@ -140,6 +140,7 @@ test('keeps room boundary glazing and distinguishes raised bays from open terrac
   assert.deepEqual(result.plan.rooms[2].bay,{roomId:'bed',openingEdges:[3],sillHeight:620});
   assert.equal(result.plan.rooms[2].counted,false);
   assert.equal(result.plan.rooms[3].outdoor,true);
+  assert.equal(result.plan.rooms[3].counted,false);
   assert.equal(result.plan.rooms[3].bay,undefined);
   assert.ok(!checkPlan(result.plan,[]).some(issue => issue.where === '窗 1'));
 });
@@ -265,7 +266,7 @@ test('reviewDelta counts structural changes and named/area-changed rooms in squa
       { id: 'living', name: '客厅', poly: rect(0, 0, 4000, 3000), mat: 'tile800' },
       { id: 'bed', name: '主卧', poly: rect(0, 3000, 3000, 3000), mat: 'wood' },
       { id: 'bath', name: '卫生间', poly: rect(4000, 0, 2000, 2000), mat: 'tile600' },
-      { id: 'balcony', name: '阳台', poly: rect(4000, 3000, 2000, 2000), mat: 'antislip', counted: false },
+      { id: 'balcony', name: '阳台', poly: rect(4000, 3000, 2000, 2000), mat: 'antislip', outdoor: true },
     ],
   });
   const after = basePlan({
@@ -277,7 +278,7 @@ test('reviewDelta counts structural changes and named/area-changed rooms in squa
       { id: 'bed', name: '次卧', poly: rect(0, 3000, 3000, 3000), mat: 'wood' },
       { id: 'bath', name: '卫生间', poly: rect(4000, 0, 2200, 2000), mat: 'tile600' },
       { id: 'kitchen', name: '厨房', poly: rect(6000, 6000, 2000, 2000), mat: 'tile800' },
-      { id: 'balcony', name: '阳台', poly: rect(4000, 3000, 2000, 2000), mat: 'antislip', counted: false },
+      { id: 'balcony', name: '阳台', poly: rect(4000, 3000, 2000, 2000), mat: 'antislip', outdoor: true, counted: false },
     ],
   });
   const beforeFurniture = [

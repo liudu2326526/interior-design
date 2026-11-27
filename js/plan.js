@@ -155,7 +155,7 @@
         mat: pickMat(typeof r.mat === 'string' ? r.mat : DEFAULT_ROOM_MAT),
       };
       room.at = App.geom.normPoint(r.at) || App.geom.polyCenter(poly);
-      if (r.counted === false) room.counted = false;
+      if (r.outdoor === true || r.counted === false) room.counted = false;
       if (r.outdoor === true){
         room.outdoor = true;
       } else if (r.bay && typeof r.bay === 'object' && !Array.isArray(r.bay)){

@@ -151,8 +151,26 @@
       updatedAt:time,
     };
   }
+  function normalizeOutdoorAreas(snapshot){
+    const rooms = snapshot?.plan?.rooms;
+    if (!Array.isArray(rooms) || !rooms.some(room => room?.outdoor === true && room.counted !== false)) return snapshot;
+    return {
+      ...snapshot,
+      plan:{...snapshot.plan, rooms:rooms.map(room => room?.outdoor === true ? {...room, counted:false} : room)},
+    };
+  }
   function migrateSavedProject(row){
-    return row?.snapshot && !row.schemes?.length ? projectWithFirstScheme(row, row.snapshot, 'saved') : row;
+    if (row?.snapshot && !row.schemes?.length){
+      row = projectWithFirstScheme(row, row.snapshot, 'saved');
+    }
+    if (!row?.schemes?.length) return row;
+    const baseline = normalizeOutdoorAreas(row.baseline);
+    const schemes = row.schemes.map(scheme => {
+      const snapshot = normalizeOutdoorAreas(scheme.snapshot);
+      return snapshot === scheme.snapshot ? scheme : {...scheme, snapshot};
+    });
+    if (baseline === row.baseline && schemes.every((scheme, i) => scheme === row.schemes[i])) return row;
+    return {...row, baseline, schemes};
   }
   async function recoverLegacyBaseline(row){
     if (!projectAi || row.baselineSource !== 'saved' || !row.jobId || baselineRecovery.has(row.id)) return;
@@ -519,6 +537,14 @@
     const plan = snapshot?.plan ? {...snapshot.plan} : null;
     if (plan){
       delete plan.name;
+      // 室外排除面积是派生属性，旧复核签名无需随面积口径迁移改变。
+      if (Array.isArray(plan.rooms)){
+        plan.rooms = plan.rooms.map(room => {
+          if (room?.outdoor !== true) return room;
+          const {counted, ...outdoor} = room;
+          return outdoor;
+        });
+      }
       if (plan.materials){
         plan.materials = Object.fromEntries(Object.entries(plan.materials)
           .map(([key, {price, ...material}]) => [key, material]));
@@ -632,7 +658,7 @@
     const snapshot = selectedSnapshot(row);
     const plan = snapshot?.plan || row.result?.plan;
     if (plan) {
-      const rooms = plan.rooms.filter(room => room.counted !== false).length;
+      const rooms = plan.rooms.filter(room => room.outdoor !== true && room.counted !== false).length;
       const count = (snapshot?.state?.furniture || row.result?.furniture || []).length;
       const designCount = savedProject(row) ? row.schemes?.length || 1 : 0;
       const details = App.core.tr(`${rooms} 个房间 · ${count} 件家具与构件`, `${rooms} rooms · ${count} furnishings and components`);

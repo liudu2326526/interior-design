@@ -410,13 +410,18 @@ async function main(){
 
   await check('applyPlan.terracesAndRaisedBays', () => {
     const S = studio(), original = S.projectJSON(), host = original.plan.rooms[0];
-    const terrace = {id:'out',name:'露台',poly:[[0,-2000],[4000,-2000],[4000,0],[0,0]],outdoor:true,counted:false};
+    const terrace = {id:'out',name:'露台',poly:[[0,-2000],[4000,-2000],[4000,0],[0,0]],outdoor:true};
     const bay = {id:'bay',name:'弧形飘窗',poly:[[4000,0],[4400,-700],[5400,-700],[5800,0]],
       arcs:[{edge:0,sweep:45},{edge:2,sweep:45}],bay:{roomId:host.id,openingEdges:[3,3,8],sillHeight:620}};
     assert(S.applyPlan({...original.plan,rooms:[host,terrace,bay]}).ok,'飘窗方案应用失败');
     try {
       const [,open,raised] = S.getPlan().rooms;
-      assert(open.outdoor && open.counted === false && !open.bay,'露台不得被当作窗台');
+      assert(open.outdoor && open.counted === false && !open.bay,'室外露台应单独统计面积');
+      const rows = win().document.querySelectorAll('tr[data-room]');
+      const terraceRow = [...rows].find(row => row.dataset.room === 'out');
+      assert(terraceRow?.textContent.includes('*') && terraceRow.textContent.includes('8.00 m²'),'属性面板应单独显示露台面积');
+      const netArea = win().App.geom.fmt(win().App.geom.roomArea(host));
+      assert(terraceRow.closest('section').querySelector('.total b').textContent === netArea + ' m²','套内面积应排除露台和飘窗');
       assert(raised.counted === false && raised.bay.roomId === host.id && raised.bay.sillHeight === 620 &&
         JSON.stringify(raised.bay.openingEdges) === '[3]' && raised.arcs.length === 2,'飘窗开口、标高和弧边未完整保留');
       assert(win().document.querySelector('path[data-room="bay"]')?.getAttribute('d').includes('A'),'飘窗弧边未绘制');
