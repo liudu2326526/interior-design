@@ -107,6 +107,17 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
           break;
       }
       answer(id, { turn: { id: 'turn', status: 'inProgress' } });
+      if (kind === 'import' && !message.includes('skip-native-test')) {
+        const resources = path.join(process.cwd(), '.recognition');
+        readFileSync(path.join(resources, 'prompts', 'common.md'));
+        readFileSync(path.join(resources, 'catalog.cjs'));
+        for (const role of ['structure', 'furniture']) {
+          for (const kind of ['started', 'completed']) {
+            send({method:'item/completed', params:{threadId:'thread', turnId:'turn',
+              item:{type:'subAgentActivity', id:role+'-'+kind, kind, agentPath:'/root/'+role, agentThreadId:'id-'+role}}});
+          }
+        }
+      }
       send({ method: 'item/completed', params: { threadId: 'thread', turnId: 'turn',
         item: { type: 'agentMessage', id: 'answer', phase: 'final_answer', text: JSON.stringify(output) } } });
       send({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'completed' } } });
@@ -212,6 +223,7 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
   assert.equal(generatedReview.ceilingMeta.reviewState, 'match');
   assert.equal(generated.ceilingMeta.source, 'generated');
   assert.equal(generated.ceilingMeta.estimated, true);
+  assert.deepEqual(generated.collaboration.completedRoles, ['furniture', 'structure']);
   assert.equal(generated.ceiling.rooms.room1.fixtures[0].zoneId, 'north');
 
   const turns = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
@@ -228,4 +240,8 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
     path.basename(turn.ceilingCandidate || '') === 'ceiling-candidate.png'));
   await until(async () => access(turns[5].ceilingSource).then(() => false, () => true));
   assert.deepEqual(await readFile(source), Buffer.from(image, 'base64'));
+  const rejected = await restarted.request('/api/plan/import', {method:'POST',
+    data:{files:[{name:drawing, data:image}], note:'skip-native-test'}});
+  assert.equal(rejected.status, 422);
+  assert.equal((await rejected.json()).collaboration.ok, false);
 });

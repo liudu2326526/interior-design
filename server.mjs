@@ -26,6 +26,7 @@ import { buildCadDxf } from './lib/cad-dxf.mjs';
 import { convertDxfToDwg } from './lib/cad-dwg.mjs';
 import { readCadCurveEvidence } from './lib/cad-import.mjs';
 import { readImageCurveEvidence } from './lib/raster-import-evidence.mjs';
+import { verifyImportCollaboration } from './lib/codex/import-collaboration.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PROJECTS = path.join(ROOT, 'projects');
@@ -1615,6 +1616,16 @@ async function runDrawingCeilingStage({
   }
 }
 
+// Native Harness children share the task workspace, including on-demand references.
+async function prepareRecognitionResources(importDir) {
+  const resources = path.join(importDir, '.recognition');
+  await fsp.mkdir(resources, { recursive: true, mode: 0o700 });
+  await Promise.all([
+    fsp.cp(path.join(PROMPTS, 'plan-import'), path.join(resources, 'prompts'), { recursive: true }),
+    fsp.copyFile(path.join(ROOT, 'js', 'furniture-catalog.js'), path.join(resources, 'catalog.cjs')),
+  ]);
+}
+
 async function analyzePlanImport({ files, note }, { id, importDir, signal, cleanup, onProgress }) {
   const reply = (status, fields) => ({ status, body: { ...fields, id } });
   let activeSession = null;
@@ -1655,6 +1666,7 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
       return reply(400, { error: '部分上传文件无法解码，请重新选择图纸。' });
     }
 
+    await prepareRecognitionResources(importDir);
     const imageOnly = images.length === floorNames.length;
     const message = [
       '请解析以下列出的户型文件，输出 Plan JSON。天花图资料由单独的顶面步骤处理，本轮只读取列出的户型文件，识别结构、地面家具和构件。',
@@ -1663,24 +1675,27 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
       describeCurveEvidence(curveEvidence),
       note ? `用户备注：${note}` : '',
       imageOnly
-        ? '所有原图均已随消息附上。请在本回合直接结合附图、轮廓候选和尺寸标注完成识别，无需网页、图像生成或分派子代理。直接回复完整 JSON 对象，在顶层 explanation 字段附上中文摘要。'
-        : '按系统提示词识别户型、家具和构件，把完整结果写入当前工作目录的 plan.json，然后用中文简述识别结果。',
+        ? '户型图像已附上，子 Agent 也可按文件名从工作目录读取原图。请用原生 Harness 分工，等待全部必需角色交付，合并后直接回复完整 JSON 对象，在顶层 explanation 写中文摘要。'
+        : '请用原生 Harness 分工读取上述文件，等待全部必需角色交付，合并后把完整结果写入当前工作目录的 plan.json，并回复中文摘要。',
     ]
       .filter(Boolean)
       .join('\n\n');
 
-    const prompt = await readPrompt('plan-import.md');
+    const prompt = await fsp.readFile(path.join(PROMPTS, 'plan-import.md'), 'utf8');
     const developerInstructions = onProgress ? `${prompt}\n\n${DRAWING_PROGRESS_INSTRUCTIONS}` : prompt;
     onProgress?.('waiting-model');
+    let rootThreadId;
     const result = await limitTurns(async () => {
       signal.throwIfAborted();
       const session = await CodexSession.start({
         install: probe.install,
         cwd: importDir,
+        config: { 'features.multi_agent_v2': true },
         sandbox: 'workspace-write',
         approvalPolicy: 'never',
         developerInstructions,
       });
+      rootThreadId = session.threadId;
       activeSession = session;
       try {
         signal.throwIfAborted();
@@ -1726,6 +1741,11 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
       return reply(422, { error: validated.error, explanation: truncate(finalText, 2000) });
     }
 
+    const collaboration = verifyImportCollaboration(result.items, { rootThreadId });
+    if (!collaboration.ok) {
+      return reply(422, { error: 'Harness 子 Agent 分工未完成，请查看识别进度后重试。', collaboration });
+    }
+
     const displaySummary = typeof rawPlan.explanation === 'string' ? rawPlan.explanation.trim() : '';
     const reportedSummary = displaySummary || summary;
     const modelSummary = summarizePlan(validated.plan);
@@ -1745,7 +1765,7 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
     signal.throwIfAborted();
     onProgress?.('validating', displaySummary || modelSummary);
     return {
-      ...reply(200, { plan, furniture, explanation, ...ceiling }),
+      ...reply(200, { plan, furniture, explanation, collaboration, ...ceiling }),
       inputs: { names: floorNames, images: images.map(({ file }) => file), curveEvidence, sources },
     };
   } catch (error) {

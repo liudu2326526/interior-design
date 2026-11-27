@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { parsePatch, validateImportedFurniture } from '../lib/codex/plan.mjs';
 
@@ -38,4 +42,34 @@ test('drawing import still validates placement and preserves supported geometry'
   assert.deepEqual(validateImportedFurniture([placed, {...placed, cx:5001}], bounds), [
     {...placed, name:'浅木圆凳', cx:400},
   ]);
+});
+
+test('catalog types accepted in the browser are supported by the import validator', () => {
+  const {FURNITURE_CATALOG, ceilingTypes} = globalThis.InteriorFurnitureCatalog;
+  const catalogTypes = [...new Set(FURNITURE_CATALOG.flatMap(category =>
+    category.groups.flatMap(group => group.items.map(([type]) => type))))];
+  const furniture = catalogTypes.map(type => ({
+    type, cx:1000, cy:1000, w:300, d:400, rot:0, ceiling:{roomId:'room1'},
+  }));
+  const bounds = {x:0, y:0, w:5000, h:5000};
+  const imported = validateImportedFurniture([...furniture, {...furniture[0], type:'not-a-catalog-type'}], bounds);
+  assert.deepEqual(imported.map(item => item.type), catalogTypes);
+  assert.deepEqual(imported.filter(item => item.ceiling).map(item => item.type), ceilingTypes);
+});
+
+test('a job-local copy of the catalog can look up furniture types and exact variants', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'interior-catalog-'));
+  t.after(() => rm(directory, {recursive:true, force:true}));
+  const cli = join(directory, 'catalog.cjs');
+  await copyFile(new URL('../js/furniture-catalog.js', import.meta.url), cli);
+  const search = query => JSON.parse(execFileSync(process.execPath, [cli, 'search', query], {encoding:'utf8'}));
+
+  assert.deepEqual(search('餐椅').map(item => item.type), ['chair']);
+  assert.deepEqual(search('洗手台').map(item => item.type), ['vanity']);
+  assert.deepEqual(search('六人餐桌'), [{
+    type:'table', name:'六人餐桌', catalogId:'table-1800', category:'dining', group:'dining-tables',
+    defaultSizeMm:{width:1800, depth:900},
+  }]);
+  assert.equal(search('right corner sofa')[0].handedness, 'right');
+  assert.deepEqual(search('未入库的异型楼梯'), []);
 });
