@@ -45,6 +45,65 @@
     };
   }
 
+  // Millimetres above finished floor. These extents follow fixtureMesh in view3d.js,
+  // including the visible trims, tilted heads, and air-conditioning service enclosures.
+  function fixtureVerticalBounds(fixture,mount) {
+    if (!is(fixture) || !Number.isFinite(mount)) return null;
+    const {type}=fixture;
+    const width=fixture.width ?? ({vent:160,curtain:180,access:400,pendant:240,track:37,linear:48,ceilingac:840,ductac:310}[type] ?? 90);
+    const length=fixture.length ?? ({linear:1000,track:1200,vent:600,curtain:1800,access:400,ceilingac:840,ductac:1100}[type] ?? 240);
+    if (![width,length].every(n=>Number.isFinite(n) && n>0)) return null;
+    let below=0, above=0, hang;
+    if (type==='pendant') {
+      hang=fixture.hang ?? Math.min(480,mount*.35);
+      const shadeHeight=Math.min(320,width*.435);
+      below=Math.max(28,hang+12.5,hang+shadeHeight+9);
+      above=Math.max(0,12.5-hang);
+    } else if (type==='spot' || type==='track') {
+      const track=type==='track', r=track ? Math.min(47,Math.max(22,width*.86)) : width*.47;
+      const pivot=-47-r*.37, headLength=Math.max(31,r*1.94);
+      const tilt=(fixture.tilt ?? 0)*Math.PI/180, cos=Math.cos(tilt), sin=Math.abs(Math.sin(tilt));
+      below=track ? 40.5 : 45.5;
+      const include=(center,halfHeight)=>{
+        below=Math.max(below,halfHeight-center);
+        above=Math.max(above,halfHeight+center);
+      };
+      include(pivot+r*.19,r*.315); // Fixed yoke
+      // An inclined cylinder's vertical half-extent includes its projected radius.
+      const headPart=(y,halfLength,radius)=>include(pivot+y*cos,halfLength*cos+radius*sin);
+      const face=-headLength*.84;
+      headPart(-headLength*.34,headLength/2,r);
+      headPart(face-1,2,r*.87);
+      headPart(face-3.2,0,r*.80);
+      headPart(face-4,2,r*.61);
+      include(pivot,r*1.02*sin+r*.16*cos); // Horizontal pivot pin
+    } else if (type==='ceilingac' || type==='ductac') {
+      const cassette=type==='ceilingac', size=Math.min(width,length), lip=Math.min(31,size*.057);
+      const enclosure=Math.min(cassette ? 270 : 200,size*.47);
+      const blade=cassette ? 2.5*Math.cos(.28)+.026*Math.max(width,length)*Math.sin(.28)
+        : 2*Math.cos(.32)+.0375*width*Math.sin(.32);
+      const center=lip+(cassette ? 7 : 8);
+      below=Math.max(lip+9,center+blade);
+      above=Math.max(enclosure,blade-center);
+    } else if (type==='linear') {
+      const depth=Math.min(38,width*.72);
+      below=depth*1.13; above=depth*.02;
+    } else if (type==='vent') {
+      const rim=Math.min(12,width*.085,length*.055), inner=width-2*rim;
+      const blades=Math.max(2,Math.min(12,Math.round(inner/22)));
+      const halfHeight=1.5*Math.cos(.4)+inner*.34/blades*Math.sin(.4);
+      below=16+halfHeight; above=Math.max(0,halfHeight-16);
+    } else if (type==='access') {
+      below=20.75;
+    } else if (type==='curtain') {
+      below=Math.max(6,Math.min(70,width*.28));
+    } else if (type==='downlight') {
+      const depth=Math.min(22,width*.16);
+      below=depth+7.5; above=Math.max(0,.7-depth);
+    }
+    return {base:mount-below,top:mount+above,visibleTop:mount,mount,...(hang===undefined ? {} : {hang})};
+  }
+
   function toItem(fixture, roomId, previous) {
     const profile = defaults(fixture.type);
     if (!profile) return null;
@@ -159,6 +218,7 @@
     const def = App.plan.roomDef(id);
     if (!def) throw new Error(App.core.tr('找不到房间', 'Room is unavailable'));
     const before = current(), projected = model.apply(before,def,patch,{checkGeometry:true});
+    if (Object.hasOwn(patch,'baseHeight')) App.windowHeight.validateScene(App.store.PLAN,projected,App.store.state.demolished);
     const data = split(projected,App.store.state.furniture,true,before);
     App.store.mutate(()=>Object.assign(App.store.state,data));
     return true;
@@ -178,5 +238,5 @@
     return true;
   }
 
-  App.ceilingFurniture = {types,is,defaults,normalizeMount,toFixture,toItem,place,placeEdited,project,split,current,view,room,applyRoom,update};
+  App.ceilingFurniture = {types,is,defaults,normalizeMount,toFixture,fixtureVerticalBounds,toItem,place,placeEdited,project,split,current,view,room,applyRoom,update};
 })();

@@ -631,7 +631,8 @@
     if(el.type==='number' && (!el.checkValidity()||!Number.isFinite(value))){el.reportValidity();renderPanel();return;}
     if(key==='globalHeight'){
       try{
-        model.validate({...displayed(),baseHeight:value},App.store.ROOMS);
+        const next = model.validate({...displayed(),baseHeight:value},App.store.ROOMS);
+        App.windowHeight.validateScene(App.store.PLAN,next,App.store.state.demolished);
         App.store.mutate(()=>{App.store.state.ceiling.baseHeight=value;});
       }catch(error){App.core.toast(error.message);renderPanel();}
       return;

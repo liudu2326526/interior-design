@@ -271,18 +271,27 @@
 
   function mergeDrawingFurniture(recognized, current = []){
     const ids = new Set(current.map(f => f.id));
+    const remappedIds = new Map();
     const imported = recognized.map(f => {
       let id = App.geom.uid();
       while (ids.has(id)) id = App.geom.uid();
       ids.add(id);
+      if (f.id) remappedIds.set(f.id,id);
       return {...f, id};
     });
+    for (const f of imported){
+      const mount = f.placement;
+      if (mount?.kind === 'surface' && mount.surface === 'top' && remappedIds.has(mount.hostId))
+        f.placement = {...mount,hostId:remappedIds.get(mount.hostId)};
+    }
+    // 旧识别结果曾由电视柜代画屏幕，新识别结果里的柜体已有独立标记。
+    const separated = App.furnitureHeight.migrateLegacyTVStands(imported);
     // 图纸位置不做避让，二维图先绘制地毯和构件，再绘制家具。
     return [
-      ...imported.filter(f => f.type === 'rug'),
-      ...imported.filter(f => f.type === 'component'),
+      ...separated.filter(f => f.type === 'rug'),
+      ...separated.filter(f => f.type === 'component'),
       ...current,
-      ...imported.filter(f => f.type !== 'rug' && f.type !== 'component'),
+      ...separated.filter(f => f.type !== 'rug' && f.type !== 'component'),
     ];
   }
 
@@ -461,7 +470,7 @@
   }
 
   const sceneFields = {
-    plan: new Set(['name', 'bounds', 'walls', 'wins', 'doors', 'slides', 'rooms', 'materials']),
+    plan: new Set(['name', 'bounds', 'walls', 'wins', 'windowHeights', 'doors', 'slides', 'rooms', 'materials']),
     state: new Set(['furniture', 'rooms', 'demolished', 'measures', 'ceiling']),
   };
   const unsafeSceneKeys = new Set(['__proto__', 'prototype', 'constructor']);
@@ -521,10 +530,17 @@
     return input === normalized;
   }
 
+  function spanKey(span){
+    if (span && !Array.isArray(span) && span.from && span.to && span.sweep<0){
+      return JSON.stringify({...span,from:span.to,to:span.from,sweep:-span.sweep});
+    }
+    return JSON.stringify(span);
+  }
+
   function uniqueWallValues(walls){
     const byValue = new Map();
     for (const wall of Array.isArray(walls) ? walls : []){
-      const key = JSON.stringify(wall);
+      const key = spanKey(wall);
       byValue.set(key, byValue.has(key) ? null : wall);
     }
     return byValue;
@@ -543,7 +559,9 @@
     }
     const draft = {state:{ceiling:App.core.deepCopy(App.ceilingFurniture.current())}};
     changes.forEach(change => patchSceneValue(draft, change));
-    return validateCeiling(draft.state, App.store.PLAN.rooms);
+    const ceiling=validateCeiling(draft.state, App.store.PLAN.rooms);
+    App.windowHeight.validateScene(App.store.PLAN,ceiling,App.store.state.demolished);
+    return ceiling;
   }
 
   function validateChangedCeilingItems(data, roomDefs){
@@ -577,25 +595,54 @@
     const draft = JSON.parse(App.store.snap());
     const priorCeiling = changes.some(ceilingChange) ? App.ceilingFurniture.current() : null;
     if (priorCeiling) draft.state.ceiling = App.core.deepCopy(priorCeiling);
-    // 保留旧索引对应的墙对象，使插入和删除后的拆除标记与选中对象仍指向同一面墙。
-    let oldWalls = [...draft.plan.walls];
+    // 追踪洞口和墙的原对象，使索引变化时高度、挂装及选中对象仍然对应。
+    const originals={walls:[...draft.plan.walls],wins:[...draft.plan.wins]};
     for (const change of changes){
-      const prev = draft.plan.walls, path = change?.path;
-      const replacedWall = Array.isArray(path) && path[0] === 'plan' && path[1] === 'walls' &&
-        path.length === 3 && change.action === 'replace' && Array.isArray(prev) ? prev[path[2]] : undefined;
-      patchSceneValue(draft, change);
-      if (path[0] !== 'plan' || path[1] !== 'walls') continue;
-      if (path.length === 2){
-        const oldValues = uniqueWallValues(prev), newValues = uniqueWallValues(draft.plan.walls);
-        oldWalls = oldWalls.map(wall => {
-          const key = JSON.stringify(wall);
-          return oldValues.get(key) === wall ? newValues.get(key) : undefined;
+      const path=change?.path;
+      const group=path?.[0]==='plan' && ['walls','wins'].includes(path[1]) ? path[1] : null;
+      const previous=group && draft.plan[group];
+      const field=group==='walls' ? 'wallMountIds' : 'windowHeights';
+      const prefix=group==='walls' ? 'w' : 'win';
+      const previousItems=group && path.length<=3 && draft.plan[field] ? [...previous] : null;
+      const replaced=group && path.length===3 && change.action==='replace' && previous?.[path[2]];
+      patchSceneValue(draft,change);
+      if (!group) continue;
+      if (path.length===2){
+        const before=uniqueWallValues(previous), after=uniqueWallValues(draft.plan[group]);
+        originals[group]=originals[group].map(item=>{
+          const key=spanKey(item);
+          return item && before.get(key)===item ? after.get(key) : undefined;
         });
-      } else if (replacedWall){
-        const oldIndex = oldWalls.indexOf(replacedWall);
-        if (oldIndex >= 0) oldWalls[oldIndex] = draft.plan.walls[path[2]];
+      } else if (replaced){
+        const index=originals[group].indexOf(replaced);
+        if (index>=0) originals[group][index]=draft.plan[group][path[2]];
+      }
+      // 按补丁顺序更新关联。后续的标高编辑可直接引用插入或删除后的窗编号。
+      if (previousItems){
+        const nextList=draft.plan[group] || [];
+        const sameValues=path.length===2 ? uniqueWallValues(nextList) : null;
+        const oldValues=sameValues ? uniqueWallValues(previousItems) : null;
+        const next={};
+        for (const [address,value] of Object.entries(draft.plan[field])){
+          const prior=previousItems[Number(address.slice(prefix.length))];
+          let target=prior;
+          if (sameValues){
+            const signature=spanKey(prior);
+            target=oldValues.get(signature)===prior ? sameValues.get(signature) : null;
+          } else if (replaced===prior) target=nextList[path[2]];
+          const index=nextList.indexOf(target);
+          if (index>=0) next[prefix+index]=value;
+        }
+        if (Object.keys(next).length) draft.plan[field]=next; else delete draft.plan[field];
       }
     }
+    function remap(group,prefix,id){
+      const original=originals[group][Number(id.slice(prefix.length))];
+      const index=original && draft.plan[group]?.indexOf(original);
+      return Number.isInteger(index) && index>=0 ? prefix+index : null;
+    }
+    const remapWall=id=>remap('walls','w',id);
+    const remapWindow=id=>remap('wins','win',id);
     const normalized = App.plan.sanitizePlan(draft.plan);
     if (!normalized.ok || normalized.errors.length || !sceneDataRetained(draft.plan, normalized.plan)){
       throw new Error(App.core.tr('户型几何或属性无效，本次编辑未应用', 'Invalid plan geometry or properties; the edit was not applied'));
@@ -606,10 +653,6 @@
         plan.rooms.some(r => unsafeSceneKeys.has(r.id) || !Object.hasOwn(plan.materials, r.mat))){
       throw new Error(App.core.tr('墙体尺寸、房间编号或材料无效', 'Invalid wall dimensions, room identifier or material'));
     }
-    const remapWall = id => {
-      const wall = oldWalls[Number(id.slice(1))], index = draft.plan.walls?.indexOf(wall) ?? -1;
-      return index < 0 ? null : 'w' + index;
-    };
     const explicitDemolished = changes.some(({path}) => path[0] === 'state' && path[1] === 'demolished');
     const stateDraft = draft.state;
     if (priorCeiling) stateDraft.ceiling = validateCeiling(stateDraft, plan.rooms);
@@ -662,9 +705,41 @@
       do { item.id = App.geom.uid(); } while (ids.has(item.id));
       ids.add(item.id);
     }
+    // editScene 也保留首次覆盖前的规格，可从属性卡单独恢复。
+    for (const item of items){
+      if (item.type === 'tvstand') item.cabinetOnly = true;
+      const prior=App.store.getF(item.id);
+      if (!prior) continue;
+      for (const [key,field] of [['height','bodyHeight'],['base','baseElevation']]){
+        if (item[field]!==prior[field] && !(key==='base' && (item.placement || prior.placement))){
+          const snapshot={...prior,elevationOrigin:{...prior.elevationOrigin}};
+          App.placement.rememberElevation(snapshot,key);
+          item.elevationOrigin={...item.elevationOrigin,[key]:snapshot.elevationOrigin[key]};
+        }
+      }
+    }
+    // 圆弧反向描述时，沿墙里程和左右侧也要反向，实际挂装位置不动。
+    for (const [key,id] of Object.entries(App.store.PLAN.wallMountIds || {})){
+      const next=remapWall(key);
+      if (!next) continue;
+      const a=App.store.PLAN.walls[Number(key.slice(1))], b=plan.walls[Number(next.slice(1))];
+      if (!a?.from || !b?.from || a.sweep!==-b.sweep ||
+          JSON.stringify(a.from)!==JSON.stringify(b.to) || JSON.stringify(a.to)!==JSON.stringify(b.from)) continue;
+      const curve=App.geom.curvedSpan(b);
+      const length=curve.radius*Math.abs(curve.sweep);
+      for (const item of items){
+        const mount=item.placement;
+        if (mount?.kind==='wall' && mount.hostId===id){
+          mount.along=Math.max(0,length-mount.along);
+          mount.side*=-1;
+        }
+      }
+    }
     const combined = App.ceilingFurniture.split(stateDraft.ceiling, items, Boolean(priorCeiling), priorCeiling);
     combined.furniture = validateChangedCeilingItems(combined, plan.rooms);
+    App.windowHeight.validateScene(plan,combined.ceiling,demolished);
 
+    const selectedWindow = App.store.ui.sel?.kind === 'window' ? remapWindow(App.store.ui.sel.id) : null;
     const selectedWall = App.store.ui.sel?.kind === 'wall' ? remapWall(App.store.ui.sel.id) : null;
     const dimensionMarks = App.dimensions.remapMarks(App.store.state.dimensionMarks, remapWall);
     const boundsChanged = JSON.stringify(plan.bounds) !== JSON.stringify(App.store.PLAN.bounds);
@@ -672,6 +747,7 @@
     const {renders, walk} = App.store.state;
     App.store.state = App.store.fixState({...stateDraft, ...combined, measures, rooms, demolished, dimensionMarks, renders, walk});
     if (App.store.ui.sel?.kind === 'wall') App.store.ui.sel = selectedWall ? {kind:'wall', id:selectedWall} : null;
+    if (App.store.ui.sel?.kind === 'window') App.store.ui.sel = selectedWindow ? {kind:'window',id:selectedWindow} : null;
     App.store.validateSel();
     if (boundsChanged) refit();
     return true;
@@ -679,7 +755,12 @@
 
   function editFurnitureGeometry(furniture, changes){
     if (Object.entries(changes).every(([key,value]) => furniture[key] === value)) return true;
-    const candidate = {...furniture, ...changes};
+    const candidate = App.core.deepCopy(furniture);
+    if (!App.ceilingFurniture.is(candidate)){
+      if ('cx' in changes || 'cy' in changes) App.placement.move(candidate,changes.cx ?? candidate.cx,changes.cy ?? candidate.cy);
+      if ('rot' in changes) App.placement.rotate(candidate,changes.rot);
+      for (const field of ['w','d']) if (field in changes) candidate[field]=changes[field];
+    } else Object.assign(candidate,changes);
     const placed = App.ceilingFurniture.is(candidate) ? App.ceilingFurniture.placeEdited(candidate) : candidate;
     if (!placed) return null;
     Object.assign(furniture, placed);
@@ -709,17 +790,40 @@
       if (Number.isFinite(+op.rot)) changes.rot = App.geom.norm(+op.rot);
       return editFurnitureGeometry(f, changes);
     },
+    placeFurniture(op){
+      const f=App.store.getF(op.id);
+      if (!f || App.ceilingFurniture.is(f)) return null;
+      if ([op.heightSource,op.baseSource].some(source=>source!==undefined && !['ai','user','spec','drawing'].includes(source))) return null;
+      if (op.bodyHeight!==undefined){
+        if (!Number.isFinite(op.bodyHeight) || op.bodyHeight<1 || op.bodyHeight>30000) return null;
+        App.placement.rememberElevation(f,'height');
+        f.bodyHeight=op.bodyHeight;
+        f.heightSource=op.heightSource ?? 'ai';
+      }
+      if (op.mode==='wall'){
+        App.placement.onWall(f,op.hostId,op.centerHeight,op.side);
+        f.baseSource=op.baseSource ?? 'ai';
+      }
+      else if (op.mode==='surface'){
+        const host=op.surface==='bay' ? App.store.ROOMS.find(r=>r.id===op.hostId) : App.store.getF(op.hostId);
+        App.placement.onSurface(f,host);
+      } else if (op.mode==='free') App.placement.setBase(f,op.baseElevation);
+      else return null;
+      if (op.mode==='free') f.baseSource=op.baseSource ?? 'ai';
+      App.placement.resolveAll();
+      return true;
+    },
     addFurniture(op){
       const type = String(op.type || 'box'), w = neat(op.w), d = neat(op.d);
       if (type === 'component') return null;       // 通用构件由图纸或项目导入提供有效的部件几何
       let cx = Number.isFinite(+op.cx) ? +op.cx : null, cy = Number.isFinite(+op.cy) ? +op.cy : null;
       if (cx === null || cy === null){ const p = findFreeSpot(w, d); cx = p[0]; cy = p[1]; }
-      const f = App.geom.normalizeFurn({...op, type, name:op.name || '家具', cx, cy, w, d, rot:App.geom.norm(App.core.numOr(op.rot))});
+      const f = App.geom.normalizeFurn({...op, ...(type==='tvstand' ? {cabinetOnly:true} : {}), type, name:op.name || '家具', cx, cy, w, d, rot:App.geom.norm(App.core.numOr(op.rot))});
       if (!f) return null;
       if (App.store.getF(f.id)) f.id = App.geom.uid();
       const placed = App.ceilingFurniture.is(f) ? App.ceilingFurniture.placeEdited(f) : f;
       if (!placed) return null;
-      if (!App.ceilingFurniture.is(placed)) App.interact.pushOut(placed);
+      if (!App.ceilingFurniture.is(placed) && !placed.placement) App.interact.pushOut(placed);
       App.store.state.furniture.push(placed);
       return f.id;
     },
@@ -760,6 +864,8 @@
     const list = Array.isArray(ops) ? ops : [], res = {applied:0, skipped:0, errors:[]};
     if (!list.length) return res;
     const b = App.store.snap();
+    const atomicPlacement=list.some(op=>op?.op==='placeFurniture');
+    const previousSelection=App.store.ui.sel;
     let touch = false;
     list.forEach((op, i) => {
       const name = op && op.op;
@@ -767,12 +873,20 @@
         res.skipped++; res.errors.push(App.core.tr(`第 ${i + 1} 条：未知操作 ${name}`, `#${i + 1}: unknown op ${name}`)); return;
       }
       try {
+        if (atomicPlacement && name==='addFurniture' && op.id && App.store.getF(op.id))
+          throw new Error(App.core.tr('新增家具 ID 已被占用','The new furniture ID is already in use'));
         const out = OPS[name](op);
         if (out === null || out === false){
           res.skipped++; res.errors.push(App.core.tr(`第 ${i + 1} 条（${name}）：目标不存在或参数无效`, `#${i + 1} (${name}): missing target or invalid arguments`));
         } else { res.applied++; touch = true; }
       } catch(e){ res.skipped++; res.errors.push(App.core.tr(`第 ${i + 1} 条（${name}）：${e.message}`, `#${i + 1} (${name}): ${e.message}`)); }
     });
+    if (atomicPlacement && res.skipped){
+      App.store.restore(b);
+      App.store.ui.sel=previousSelection;
+      App.store.afterHistory();
+      return {applied:0,skipped:list.length,errors:res.errors};
+    }
     if (touch){ App.store.commit(b); App.store.save(); App.geom.buildDefs(); App.draw2d.renderDims(); App.draw2d.renderOpenings(); App.draw2d.renderAll(); }
     return res;
   }

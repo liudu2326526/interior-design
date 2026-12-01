@@ -180,6 +180,7 @@
       ...(parts ? {parts} : {}),
     };
     if (App.ceilingFurniture?.is(item)) item.ceiling = App.ceilingFurniture.normalizeMount(f);
+    else Object.assign(item, App.furnitureHeight.normalize(f));
     if (type === 'cornersofa' && ['left', 'right'].includes(f.handedness)) item.handedness = f.handedness;
     if (tableTopType(type)){
       if (tableTopShapes.includes(f.topShape)) item.topShape = f.topShape;
@@ -350,7 +351,7 @@
       case 'baycushion': return rc(x,y,w,d,c,'rx="60"') + rc(x+60,y+80,w-120,Math.min(300,d*.2),'#fff','rx="60"') + rc(x+60,y+d-80-Math.min(300,d*.2),w-120,Math.min(300,d*.2),'#fff','rx="60"');
       case 'coffeetable': return details.topShape === 'round' || details.topShape === 'oval' ? ec(0,0,w/2,d/2,c)
         : rc(x,y,w,d,c,'rx="80"') + rc(x+60,y+60,w-120,d-120,shade(c,1.06),'rx="50"');
-      case 'tvstand': return rc(x,y,w,d,c) + rc(x+w*.15,y+30,w*.7,55,'#3a3a3a');
+      case 'tvstand': return rc(x,y,w,d,c);
       case 'rug': return rc(x,y,w,d,c,'rx="40" fill-opacity=".6"') + rc(x+90,y+90,w-180,d-180,'none','rx="30" stroke-dasharray="3 3" opacity=".6"');
       case 'plant': {
         let s = `<circle r="${m/2}" fill="${c}" fill-opacity=".85" ${ST}/>`;
@@ -421,7 +422,15 @@
       case 'island': return rc(x,y,w,d,c) + ln(x,y+d-250,x+w,y+d-250,DASH);
       case 'barstool': return `<circle r="${m/2}" fill="${c}" ${ST}/><circle r="${m*.3}" fill="${shade(c,1.15)}" ${ST}/>`;
       case 'waterheater': return rc(x,y,w,d,c,`rx="${d/2}" ${DASH}`) + ln(x+w*.2,0,x+w*.8,0,DASH);
-      case 'tv': return rc(x,y,w,d,c,'rx="10"') + rc(x+w*.3,y+d,w*.4,Math.min(40,d),'#666');
+      case 'tv': {
+        const screen = rc(x,y,w,d,c,'rx="10"');
+        if (details.placement?.kind === 'wall') return screen;
+        if (details.placement?.kind === 'surface'){
+          const foot = App.furnitureHeight.standFootprint({w,d});
+          return rc(-foot.w/2,-foot.d/2,foot.w,foot.d,'#666','rx="8"') + screen;
+        }
+        return screen + rc(x+w*.3,y+d,w*.4,Math.min(40,d),'#666');
+      }
       case 'aircon': return rc(x,y,w,d,c,'rx="30"') + ln(x+40,y+d*.72,x+w-40,y+d*.72) + ln(x+40,y+d*.86,x+w-40,y+d*.86);
       case 'acwall': {
         let s = rc(x,y,w,d,c,`rx="30" ${DASH}`);
@@ -450,7 +459,7 @@
   }
 
   Object.assign(App.geom, {
-    normRect, normPoint, normPoly, polyCenter, arcGeometry, curvePoint, closestCurvePoint,
+    normRect, normPoint, normPoly, polyCenter, arcGeometry, curvePoint, curveFraction, closestCurvePoint,
     curveDistance, curveBounds, curveOutline, curvedSpan, arcFields, isCurvedSpan, roomCurves,
     roomOutline, patURL, LIB, FURNITURE_CATALOG, catalogItemDetails, placeCatalogItem,
     drawingItemTypes, componentCount, uid, F, normalizeComponentParts,

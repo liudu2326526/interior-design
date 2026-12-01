@@ -316,6 +316,7 @@
       state: now,
       summary: typeof s.summary === 'string' ? s.summary : '',
       issues: Array.isArray(s.issues) ? s.issues.filter(i => i && typeof i === 'object') : [],
+      advisories: Array.isArray(s.advisories) ? s.advisories.filter(i => i && typeof i === 'object') : [],
       fixed: s.fixed && typeof s.fixed === 'object' ? s.fixed : null,
       delta: s.delta && typeof s.delta === 'object' ? s.delta : null,
       ceilingMeta: App.io.drawingCeilingMeta(s.ceilingMeta),
@@ -574,7 +575,8 @@
       s += impCeilingShape(rooms, ceiling, viewBox);
       return `<svg viewBox="${viewBox}" role="img" aria-label="${App.core.tr('天花对比图', 'Ceiling comparison')}">${s}</svg>`;
     }
-    const list = (Array.isArray(furniture) ? furniture : []).map(App.geom.normalizeFurn).filter(Boolean);
+    const list = App.furnitureHeight.migrateLegacyTVStands(Array.isArray(furniture) ? furniture : [])
+      .map(App.geom.normalizeFurn).filter(Boolean);
     const paint = f => `<g transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})">${App.draw2d.furnitureShape(f)}</g>`;
     s += list.filter(f => f.type === 'rug').map(paint).join('') +
       list.filter(f => f.type === 'component').map(paint).join('') +
@@ -583,7 +585,8 @@
   }
 
   const impHasCeiling = data => Boolean(data?.ceiling || data?.ceilingMeta);
-  const impFloorFurniture = data => data.ceiling ? data.furniture.filter(item => !App.ceilingFurniture.is(item)) : data.furniture;
+  const impFloorFurniture = data => App.furnitureHeight.migrateLegacyTVStands(
+    data.ceiling ? data.furniture.filter(item => !App.ceilingFurniture.is(item)) : data.furniture);
 
   function impCeilingDetails(container, data, room, report = false){
     const {tr} = App.core, meta = data?.ceilingMeta;
@@ -823,20 +826,42 @@
     els.wrap.querySelector('#impViewStage')?.classList.remove('grabbing');
   }
 
+  function impRenderWindowChecks(){
+    const box = impEls.windowChecks;
+    const result = impState.result;
+    if (!box || !result) return;
+    const {tr} = App.core;
+    const checks = App.windowFurnitureReview?.inspect(result.plan, result.furniture) ?? [];
+    const advisories = impState.review?.advisories ?? [];
+    const rows = new Set([...checks, ...advisories].map(({where, detail, whereEn, detailEn}) => {
+      const location = tr(where || '', whereEn || where || '');
+      const text = tr(detail || '', detailEn || detail || '');
+      return [location, text].filter(Boolean).join(' · ');
+    }).filter(Boolean));
+    box.replaceChildren();
+    box.hidden = rows.size === 0;
+    if (box.hidden) return;
+    const label = document.createElement('b');
+    label.textContent = tr('窗边待核', 'Window clearances to verify');
+    const list = document.createElement('ul');
+    for (const row of rows){
+      const li = document.createElement('li');
+      li.textContent = row;
+      list.append(li);
+    }
+    box.append(label, list);
+  }
+
   function impReviewRender(){
-    const box = impEls.review, note = impEls.reviewNote;
+    const box = impEls.review;
     if (!box) return;
     const data = impState.review;
     const now = data?.state || impState.reviewState;
     const projectMode = impState.reviewMode === 'project';
-    if (note){
-      const match = !projectMode && now === 'match' && impState.result;
-      note.hidden = !match;
-      note.textContent = match ? App.core.tr('户型已对照原图复核，未发现明显差异。', 'Floor plan review found no obvious differences from the source drawing.') : '';
-    }
+    impRenderWindowChecks();
     impCeilingDetails(impEls.reviewCeilingMeta, {ceilingMeta:data?.ceilingMeta}, null, true);
     box.replaceChildren();
-    if (!impState.reviewJobId || !now || now === 'match' || now === 'unavailable'){
+    if (!impState.result || !impState.reviewJobId || !now || now === 'unavailable'){
       box.hidden = true;
       impViewClose();
       return;
@@ -863,13 +888,17 @@
     }
     const {variant, fixed, shown, hasCeiling, showCeiling, viewBox} = impReviewShown();
     const issues = Array.isArray(data?.issues) ? data.issues : [];
+    const differs = now === 'differ';
     const head = document.createElement('div');
     head.className = 'imp-review-head';
-    // differ 但模型没列出条目（只给了修正图纸）时，不能显示「发现 0 处差异」。
-    head.textContent = issues.length
-      ? App.core.tr(`自动复核有 ${issues.length} 项需要核对`,
-        issues.length === 1 ? 'Review found 1 item to verify' : `Review found ${issues.length} items to verify`)
-      : App.core.tr('查看自动复核提出的修正', 'See proposed corrections');
+    if (now === 'match'){
+      head.textContent = App.core.tr('户型复核相符', 'Floor plan matches the drawing');
+    } else if (issues.length){
+      head.textContent = App.core.tr(`自动复核有 ${issues.length} 项需要核对`,
+        issues.length === 1 ? 'Review found 1 item to verify' : `Review found ${issues.length} items to verify`);
+    } else {
+      head.textContent = App.core.tr('查看自动复核提出的修正', 'See proposed corrections');
+    }
     const seg = document.createElement('div');
     seg.className = 'imp-review-seg';
     seg.setAttribute('role', 'group');
@@ -926,7 +955,7 @@
     foot.className = 'imp-review-foot';
     const hint = document.createElement('div');
     hint.className = 'imp-review-hint';
-    if (projectMode){
+    if (differs && projectMode){
       const apply = impReviewButton(App.core.tr('用修正版新建方案', 'Create design from corrections'), true, async () => {
         apply.disabled = true;
         try { await impReviewCreateScheme(); }
@@ -943,7 +972,7 @@
       } else {
         hint.textContent = App.core.tr('从修正后的户型与家具开始设计。', 'Start designing from the corrected floor plan and furniture.');
       }
-    } else {
+    } else if (differs){
       const keep = impReviewButton(App.core.tr('保留原识别', 'Keep recognized'), false, () => {
         impReviewStop();
         impState.review = null;
@@ -967,10 +996,10 @@
     if (deltaText) box.append(deltaEl);
     if (summary) box.append(summaryEl);
     if (issues.length) box.append(issueList);
-    box.append(foot);
-    if (projectMode) box.append(hint);
+    if (differs) box.append(foot);
+    if (differs && projectMode) box.append(hint);
     // 工作目录已清理（公网任务或服务重启）时服务端无法重跑，隐藏按钮而不是留一个死按钮。
-    if (impState.reviewRerun !== false){
+    if (data && impState.reviewRerun !== false){
       const retry = document.createElement('button');
       retry.type = 'button';
       retry.className = 'imp-review-retry';
@@ -1115,7 +1144,8 @@
       pickCancel: App.core.$('#impPickCancel'), start: App.core.$('#impStart'), pickHint: App.core.$('#impPickHint'),
       prog: App.core.$('#impProg'), bar: App.core.$('#impBar'), st: App.core.$('#impSt'), cancel: App.core.$('#impCancel'),
       body: App.core.$('#impBody'), planName: App.core.$('#impPlanName'), planSrc: App.core.$('#impPlanSrc'), stats: App.core.$('#impStats'),
-      review: App.core.$('#impReview'), reviewNote: App.core.$('#impReviewNote'), reviewCeilingMeta: App.core.$('#impReviewCeilingMeta'),
+      review: App.core.$('#impReview'), reviewCeilingMeta: App.core.$('#impReviewCeilingMeta'),
+      windowChecks: App.core.$('#impWindowChecks'),
       rooms: App.core.$('#impRooms'), exp: App.core.$('#impExp'), resultHint: App.core.$('#impResultHint'),
       cancelApply: App.core.$('#impCancelApply'), apply: App.core.$('#impApply'), err: App.core.$('#impErr'),
     });

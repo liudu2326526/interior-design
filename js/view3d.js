@@ -42,6 +42,11 @@
   let sigArch = '', sigFurn = '', sigLabels = '', grow = 1, furnGrow = 1;
   const doors = [], keys = {};
   let doorPlanRev = -1, lastDoorVisibility = -Infinity;
+  const WALK_DOOR_REACH=.9, WALK_DOOR_RELEASE=1;
+  const walkDoorButton=App.core.$('#walkDoorAction');
+  const walkPauseControls=[App.core.$('#walkStart')], walkTouchControls=[App.core.$('#joy'),App.core.$('#walkExit')];
+  const walkControlRects=[];
+  let walkDoor=null, doorButtonHalfWidth=56, doorButtonHalfHeight=24;
 
   /* ======================= 初始化 ======================= */
   function init(){
@@ -112,16 +117,17 @@
     });
     cv.addEventListener('pointercancel', e => { if (look?.id === e.pointerId) look = null; });
 
-    // 按住已选中的家具拖动，落地家具沿地面移动，顶装件沿可见的安装面移动。
+    // 沿首次命中的标高拖动家具；顶装件继续沿可见安装面移动。
     // 在父元素上用捕获阶段监听，赶在 OrbitControls 之前关掉它，避免同时旋转镜头
     let fdrag = null;
     host.addEventListener('pointerdown', e => {
-      if (e.target !== cv || !e.isPrimary || anim || opt.mode !== 'orbit' || App.store.ui.sel?.kind !== 'furn') return;
-      const h = pick(e), f = h?.fid === App.store.ui.sel.id && App.store.getF(h.fid);
+      if (e.target !== cv || !e.isPrimary || anim || opt.mode !== 'orbit' || App.store.ui.sel?.kind !== 'furn' || App.furniturePlacementUI?.activePick()) return;
+      const h=pick(e,true)?.furnitureHits?.find(hit=>hit.fid===App.store.ui.sel.id);
+      const f=h && App.store.getF(h.fid);
       const mounted=isCeilingFurniture(f);
-      const g=f && (mounted ? ceilingAt(e.clientX,e.clientY) : groundAt(e.clientX,e.clientY));
+      const g=f && (mounted ? ceilingAt(e.clientX,e.clientY) : dragAt(e.clientX,e.clientY,h.pickY));
       if (!g) return;
-      fdrag = {id:f.id, mounted, orbitEnabled:orbit.enabled, pid:e.pointerId, sx:e.clientX, sy:e.clientY, ox:g.x - f.cx, oy:g.y - f.cy, before:App.store.snap(), moved:false};
+      fdrag = {id:f.id, mounted, pickY:h.pickY, orbitEnabled:orbit.enabled, pid:e.pointerId, sx:e.clientX, sy:e.clientY, ox:g.x - f.cx, oy:g.y - f.cy, before:App.store.snap(), moved:false};
       orbit.enabled = false; fly = null; cv.setPointerCapture(e.pointerId);
     }, true);
     cv.addEventListener('pointermove', e => {
@@ -129,7 +135,7 @@
       if (!fdrag.moved && Math.hypot(e.clientX - fdrag.sx, e.clientY - fdrag.sy) < App.core.TAP) return;
       if (fdrag.mounted) fdrag.attempted = true;
       const f = App.store.getF(fdrag.id);
-      const g=fdrag.mounted ? ceilingAt(e.clientX,e.clientY) : groundAt(e.clientX,e.clientY);
+      const g=fdrag.mounted ? ceilingAt(e.clientX,e.clientY) : dragAt(e.clientX,e.clientY,fdrag.pickY);
       if (!f || !g) return;
       if (fdrag.mounted){
         const proposed=App.ceilingFurniture.placeEdited({...f,cx:g.x-fdrag.ox,cy:g.y-fdrag.oy,
@@ -142,8 +148,15 @@
         return;
       }
       fdrag.moved = true; cv.style.cursor = 'grabbing';
-      [f.cx, f.cy] = App.interact.snapMove(f, g.x - fdrag.ox, g.y - fdrag.oy);
-      furnG.children.find(o => o.userData.fid === f.id)?.position.set(wx(f.cx), 0, wz(f.cy));   // 拖动中只挪模型，松手再整体同步
+      const [cx,cy]=App.interact.snapMove(f,g.x-fdrag.ox,g.y-fdrag.oy);
+      App.placement.move(f,cx,cy);
+      App.placement.resolveAll();
+      for (const model of furnG.children){
+        const item=App.store.getF(model.userData.fid);
+        if (!item) continue;
+        model.position.set(wx(item.cx),M(App.placement.elevation(item).base),wz(item.cy));
+        model.rotation.y=-item.rot*Math.PI/180;
+      }
     });
     const endF = e => {
       if (!fdrag || e.pointerId !== fdrag.pid) return;
@@ -156,7 +169,17 @@
         if (e.type==='pointercancel'){sync(true);return;}
         try {App.ceilingFurniture.update(d.proposed);}
         catch(error){sync(true);App.core.toast(error.message);}
-      }else{App.store.commit(d.before); App.draw2d.renderAll();}
+      } else {
+        if (e.type==='pointercancel'){
+          App.store.state.furniture=JSON.parse(d.before).state.furniture;
+          sync(true);
+        } else {
+          App.store.commit(d.before);
+          const messages=App.interact.furnitureWarnings(App.store.getF(d.id));
+          if(messages.length) App.core.toast(messages.join(' · '));
+        }
+        App.draw2d.renderAll();
+      }
     };
     cv.addEventListener('pointerup', endF); cv.addEventListener('pointercancel', endF);
 
@@ -165,12 +188,17 @@
       downAt = null;
       if (look?.id === e.pointerId){
         look = null;
-        if (tap){ const h = pick(e); if (h?.door && h.dist < 3.5) toggleDoor(h.door); }
+        if (tap){ const h=pick(e); if (h?.door && nearbyWalkDoor(false,h.door)) toggleDoor(h.door); }
         return;
       }
       if (anim || opt.mode !== 'orbit' || !tap) return;
-      const h = pick(e);
+      const h=pick(e,true), ids=h?.furnitureHits?.map(hit=>hit.fid) || [];
+      const supportId=App.furniturePlacementUI.activePick() ?
+        ids.find(id=>id!==App.store.ui.sel?.id && App.placement.isSurface(App.store.getF(id))) : h?.fid;
+      if (App.furniturePlacementUI.pickTarget({furnId:supportId,roomId:h?.room,wallId:h?.wallId,wallSide:h?.wallSide})) return;
+      App.furniturePlacementUI.setHits(ids);
       if (h?.door){ if (e.button === 0) toggleDoor(h.door); }
+      else if (h?.windowId) App.interact.select({kind:'window',id:h.windowId});
       else if (h?.fid) App.interact.select({kind:'furn', id:h.fid});
       else if (h?.room) App.interact.select({kind:'room', id:h.room});
       else App.interact.select(null);
@@ -310,95 +338,7 @@
     }
   }
 
-  const windowHead = 2.4;
-  const contact = 20; // mm，容纳识别图上的端点误差
-  const turn = 2 * Math.PI;
-  const wrapped = angle => ((angle % turn) + turn) % turn;
-  const alongAxis = r => r[2] - r[0] >= r[3] - r[1] ? 0 : 1;
-  const outdoors = room => room.outdoor === true || (!room.bay && room.counted === false &&
-    /露[台臺]|庭院|花[园園]|天井|室外|\b(?:terrace|garden|courtyard|patio)\b/i.test(room.name));
-  // 不计面积也可能是公共前室或楼梯间。旧方案只有明确的窗台名称才沿用抬高表现。
-  const isBay = room => !outdoors(room) && (Boolean(room.bay) || (room.counted === false &&
-    /[飘飄凸]窗|窗[台臺]|^bay$|\bbay[- ]window\b|\bwindow[- ](?:seat|sill)\b/i.test(room.name)));
-  const baySill = room => Number.isFinite(room.bay?.sillHeight) ? M(room.bay.sillHeight) : .45;
-
-  function roomEdges(room){
-    const vertices = room.vertices || room.poly, curves = App.geom.roomCurves(room);
-    const area = vertices.reduce((sum, a, i) => {
-      const b = vertices[(i + 1) % vertices.length];
-      return sum + a[0]*b[1] - a[1]*b[0];
-    }, 0);
-    const direction = Math.sign(area) || 1;
-    return vertices.flatMap((a, i) => {
-      const b = vertices[(i + 1) % vertices.length], dx = b[0]-a[0], dy = b[1]-a[1], length = Math.hypot(dx,dy);
-      if (!length) return [];
-      const u = [dx/length,dy/length], normal = [-u[1]*direction,u[0]*direction];
-      return [{a, b, u, normal, length, i, curve:curves.get(i)}];
-    });
-  }
-
-  const projection = (point, origin, direction) =>
-    (point[0] - origin[0]) * direction[0] + (point[1] - origin[1]) * direction[1];
-  const alongEdge = (edge, distance) => [edge.a[0] + edge.u[0]*distance, edge.a[1] + edge.u[1]*distance];
-  function segmentDistance(a, b, x, y){
-    const dx = b[0]-a[0], dy = b[1]-a[1], squared = dx*dx + dy*dy;
-    const t = squared ? Math.max(0, Math.min(1, ((x-a[0])*dx + (y-a[1])*dy) / squared)) : 0;
-    return Math.hypot(x-a[0]-t*dx, y-a[1]-t*dy);
-  }
-
-  // 飘窗洞口从与室内相接的轮廓段确定，窗台进深与长短边无关。
-  function sharedBayEdge(edge, roomEdge){
-    if (edge.curve || roomEdge.curve || edge.normal[0]*roomEdge.normal[0] + edge.normal[1]*roomEdge.normal[1] > -.97) return null;
-    if ([roomEdge.a,roomEdge.b].some(point => Math.abs(projection(point,edge.a,edge.normal)) > contact)) return null;
-    const a = projection(roomEdge.a,edge.a,edge.u), b = projection(roomEdge.b,edge.a,edge.u);
-    const from = Math.max(0,Math.min(a,b)), to = Math.min(edge.length,Math.max(a,b));
-    return to - from > contact ? {from,to} : null;
-  }
-
-  function bayOpenings(edges, room, indoorEdges){
-    const explicit = room.bay?.openingEdges;
-    const selected = explicit?.length ? edges.filter(edge => explicit.includes(edge.i)) : edges;
-    const candidates = room.bay?.roomId ? indoorEdges.filter(entry => entry.id === room.bay.roomId) : indoorEdges;
-    const shared = selected.flatMap(edge => candidates.flatMap(({id,edges:boundary}) => {
-      const ranges = boundary.flatMap(side => {
-        const range = sharedBayEdge(edge,side);
-        return range ? [range] : [];
-      }).sort((a,b) => a.from-b.from);
-      const runs = [];
-      for (const range of ranges){
-        const previous = runs.at(-1);
-        if (previous && range.from <= previous.to+contact) previous.to = Math.max(previous.to,range.to);
-        else runs.push({edge,roomId:id,...range});
-      }
-      return runs;
-    })).sort((a,b) => (b.to-b.from) - (a.to-a.from));
-    if (explicit?.length) return selected.map(edge => ({
-      ...edge,roomId:room.bay.roomId || shared.find(run => run.edge === edge)?.roomId,
-    }));
-    const best = shared[0];
-    if (!best) return [];
-    const {edge,roomId,from,to} = best;
-    return [{...edge,roomId,a:alongEdge(edge,from),b:alongEdge(edge,to),length:to-from}];
-  }
-
-  function bayLintel(edge, walls){
-    if (edge.curve || Math.min(Math.abs(edge.u[0]),Math.abs(edge.u[1])) > 1e-6) return null;
-    const along = Math.abs(edge.u[0]) > .5 ? 0 : 1, across = 1 - along;
-    const face = edge.a[across], side = edge.normal[across];
-    const start = Math.min(edge.a[along],edge.b[along]), end = Math.max(edge.a[along],edge.b[along]);
-    const adjacent = walls.filter(w => {
-      if (w[6] || alongAxis(w) !== along) return false;
-      const near = side > 0 ? w[across] : w[across+2];
-      const touches = [start,end].some(at => at >= w[along]-contact && at <= w[along+2]+contact);
-      return touches && Math.abs(near-face) <= contact;
-    });
-    if (!adjacent.length) return null;
-    const depth = Math.min(...adjacent.map(w => w[across+2] - w[across]));
-    const far = face + side * depth, rect = [];
-    rect[along] = start; rect[along+2] = end;
-    rect[across] = Math.min(face,far); rect[across+2] = Math.max(face,far);
-    return rect;
-  }
+  const {outdoors,isBay,segmentDistance,alongAxis,openingRange,wrapped} = App.windowHeight;
   function visibleWallHeight(wall, cut){
     const height = M(App.plan.wallHeight(wall));
     return opt.cut === FULL_WALL_MODE ? height : Math.min(height,cut);
@@ -422,31 +362,6 @@
     return {rect};
   }
 
-  function openingRange(span, opening){
-    if (Boolean(span.curve) !== Boolean(opening.curve)) return null;
-    if (span.curve){
-      const a = span.curve, b = opening.curve;
-      if (Math.hypot(a.cx-b.cx,a.cy-b.cy) > contact ||
-          Math.abs(a.radius-b.radius) >= (a.thickness+b.thickness)/2) return null;
-      const sign = Math.sign(a.sweep), length = Math.abs(a.sweep), extent = Math.abs(b.sweep);
-      const start = sign === Math.sign(b.sweep) ? b.start : b.start + b.sweep;
-      const delta = wrapped((start-a.start)*sign);
-      for (const candidate of [delta-turn,delta]){
-        const from = Math.max(0,candidate), to = Math.min(length,candidate+extent);
-        if ((to-from)*a.radius > 1e-4) return [from/length,to/length];
-      }
-      return null;
-    }
-    const a = span.rect, b = opening.rect, along = alongAxis(a), across = 1-along;
-    if (along !== alongAxis(b)) return null;
-    const breadth = Math.min(a[across+2],b[across+2])-Math.max(a[across],b[across]);
-    const depth = Math.min(a[across+2]-a[across],b[across+2]-b[across]);
-    const from = Math.max(a[along],b[along]), to = Math.min(a[along+2],b[along+2]);
-    if (breadth <= 0 || breadth < depth*.5 || to <= from) return null;
-    const length = a[along+2]-a[along];
-    return [(from-a[along])/length,(to-a[along])/length];
-  }
-
   function openingSections(cuts){
     const limits = [...new Set([0,1,...cuts.flatMap(({range}) => range)])].sort((a,b) => a-b);
     return limits.slice(1).flatMap((to,i) => {
@@ -456,95 +371,30 @@
     });
   }
 
-  function wallSpan(span, bottom, top){
+  function wallSpan(span, bottom, top, wallId){
+    const begin=archUp.children.length;
     if (span.curve) curvedWall(span.curve,bottom,top);
     else wallBox(span.rect,bottom,top);
+    if (wallId) for (let i=begin;i<archUp.children.length;i++) archUp.children[i].userData.wallId=wallId;
   }
 
-  function modelWindowEnds([x0,y0,x1,y1,curve]){
-    if (curve) return [App.geom.curvePoint(curve,0),App.geom.curvePoint(curve,1)];
-    if (x1-x0 >= y1-y0) return [[x0,(y0+y1)/2],[x1,(y0+y1)/2]];
-    return [[(x0+x1)/2,y0],[(x0+x1)/2,y1]];
-  }
-
-  function bayWindowSill(window, bays){
-    const curve = window[4], [a,b] = modelWindowEnds(window);
-    const across = 1-alongAxis(window);
-    const thickness = curve?.thickness ?? window[across+2]-window[across];
-    const samples = [.2,.5,.8].map(t => curve ? App.geom.curvePoint(curve,t) :
-      [a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])]);
-    const tolerance = thickness/2 + contact;
-    const matches = bays.find(({facade}) => samples.every(([x,y]) => facade.some(edge => {
-      const distance = edge.curve ? App.geom.curveDistance(edge.curve,x,y) : segmentDistance(edge.a,edge.b,x,y);
-      return distance <= tolerance;
-    })));
-    return matches?.sill;
-  }
-
-  function windowSills(windows, bays, topY){
-    // 同一排相接的直窗与转角弧窗统一下沿；明确的飘窗台面优先。
-    const baySills = windows.map(window => bayWindowSill(window,bays));
-    const sills = windows.map((r,i) => baySills[i] ?? (Math.abs(r[1] - topY) < 60 ? 1.4 : .9));
-    if (!windows.some(r => r[4])) return sills;
-
-    const tolerance = 20, buckets = new Map();
-    const bucketKey = (x, y) => `${x}:${y}`;
-    const ends = windows.map((window, index) => {
-      return modelWindowEnds(window).map(([x,y]) => {
-        const col = Math.floor(x / tolerance), row = Math.floor(y / tolerance);
-        const point = {x, y, col, row, index}, key = bucketKey(col, row);
-        if (!buckets.has(key)) buckets.set(key, []);
-        buckets.get(key).push(point);
-        return point;
-      });
-    });
-
-    const visited = new Set();
-    windows.forEach((window, index) => {
-      if (!window[4] || visited.has(index)) return;
-      const run = [index];
-      visited.add(index);
-      for (let queue = 0; queue < run.length; queue++){
-        for (const {x,y,col,row} of ends[run[queue]]){
-          for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++){
-            for (const point of buckets.get(bucketKey(col + dx, row + dy)) || []){
-              if (visited.has(point.index) || baySills[point.index] !== baySills[index] ||
-                  Math.hypot(x - point.x, y - point.y) > tolerance) continue;
-              visited.add(point.index);
-              run.push(point.index);
-            }
-          }
-        }
-      }
-      const sill = run.reduce((height, i) => Math.min(height, sills[i]), Infinity);
-      run.forEach(i => { sills[i] = sill; });
-    });
-    return sills;
-  }
-
-  function bayStructures(rooms, walls){
-    const interiors = rooms.filter(room => !isBay(room) && !outdoors(room))
-      .map(room => ({id:room.id,edges:roomEdges(room)}));
-    return rooms.filter(isBay).map(room => {
-      const edges = roomEdges(room), mouths = bayOpenings(edges,room,interiors);
-      const facade = edges.filter(edge => !mouths.some(mouth => mouth.i === edge.i));
-      return {id:room.id,roomId:mouths.find(edge => edge.roomId)?.roomId,
-        bounds:App.geom.bbox(room.poly),sill:baySill(room),mouths,facade,
-        lintels:mouths.map(edge => bayLintel(edge,walls)).filter(Boolean)};
-    });
-  }
-
-  function buildOpenings(walls, windows, bays, cut){
-    const wallSpans = walls.map(wall => ({
+  function buildOpenings({walls,wallIds,bays,heights}, windows, cut){
+    const wallSpans = walls.map((wall,i) => ({
+      wallId:wallIds[i],
       rect:wall,curve:wall[6],top:visibleWallHeight(wall,cut),wall,cuts:[],
     }));
-    const topY = Math.min(...walls.map(w => w[1]),...windows.map(w => w[1]));
-    const sills = windowSills(windows,bays,topY);
-    const glazing = windows.map((rect,i) => ({rect,curve:rect[4],sill:sills[i],head:windowHead,
-      top:rect[4] ? cut : openingTop(rect,walls,cut)}));
-    const mouths = bays.flatMap(({sill,lintels}) => lintels.map(rect => ({
-      rect,sill,head:windowHead,top:openingTop(rect,walls,cut),bay:true,
-    })));
+    const glazing = windows.map((rect,i) => {
+      const {sill,head,limit,bayId}=heights[i];
+      return {rect,curve:rect[4],sill:M(sill),head:M(head),bayId,windowId:'win'+i,
+        top:opt.cut===FULL_WALL_MODE ? M(limit) : Math.min(M(limit),cut)};
+    });
+    const mouths = bays.flatMap(bay => {
+      const attached=glazing.filter(win=>win.bayId===bay.id);
+      const head=attached.length ? Math.max(...attached.map(win=>win.head)) : 2.4;
+      return bay.lintels.map(rect => ({
+        rect,curve:rect[4],sill:M(bay.sill),head,top:openingTop(rect,walls,cut),bay:true,
+      }));
+    });
     const openings = [...glazing,...mouths];
     for (const opening of openings){
       opening.supports = wallSpans.flatMap(span => {
@@ -561,13 +411,15 @@
     for (const span of wallSpans){
       for (const {from,to,cuts:part} of openingSections(span.cuts)){
         const piece = spanPart(span,from,to);
-        if (!part.length) wallSpan(piece,0,span.top);
-        else {
-          const sill = Math.min(...part.map(({opening}) => opening.sill));
-          const head = Math.max(...part.map(({opening}) => opening.head));
-          if (part.some(({opening}) => !opening.bay)) wallSpan(piece,0,Math.min(span.top,sill));
-          wallSpan(piece,head,span.top);
+        // A transom may overlap a lower window in plan with a solid band between them.
+        const intervals=part.map(({opening})=>[opening.bay ? 0 : opening.sill,opening.head])
+          .sort((a,b)=>a[0]-b[0]);
+        let bottom=0;
+        for (const [sill,head] of intervals){
+          if (sill>bottom) wallSpan(piece,bottom,Math.min(sill,span.top),span.wallId);
+          bottom=Math.max(bottom,head);
         }
+        wallSpan(piece,bottom,span.top,span.wallId);
       }
       colliders.push({rect:span.rect,curve:span.curve});
     }
@@ -583,10 +435,13 @@
     return glazing;
   }
 
-  function labelDoor(door){
+  function doorLabel(door){
     const action = door.open ? App.core.tr('关门','Close door') : App.core.tr('开门','Open door');
     const label = `${action} · ${door.name ? App.core.nm(door.name) : App.core.tr('推拉门','Sliding door')}`;
-    const button = door.marker.element;
+    return {action,label};
+  }
+  function labelDoor(door){
+    const {action,label}=doorLabel(door), button=door.marker.element;
     door.text.textContent = action;
     button.dataset.open = String(door.open);
     button.title = label;
@@ -595,6 +450,30 @@
   function toggleDoor(door){
     door.open = !door.open;
     labelDoor(door);
+    if (walkDoor===door) showWalkDoor(door);
+  }
+  function showWalkDoor(door){
+    walkDoor=door;
+    if (!door){
+      if (!walkDoorButton.hidden){
+        walkDoorButton.hidden=true;
+        delete walkDoorButton.dataset.doorKey;
+      }
+      return;
+    }
+    const locked=walkCtl.isLocked;
+    const {label}=doorLabel(door);
+    if (walkDoorButton.dataset.doorKey===door.key && walkDoorButton.dataset.open===String(door.open) &&
+        walkDoorButton.dataset.locked===String(locked) && walkDoorButton.getAttribute('aria-label')===label) return;
+    walkDoorButton.querySelector('span').textContent=label;
+    walkDoorButton.dataset.doorKey=door.key;
+    walkDoorButton.dataset.open=String(door.open);
+    walkDoorButton.dataset.locked=String(locked);
+    walkDoorButton.querySelector('kbd').hidden=!locked;
+    walkDoorButton.setAttribute('aria-label',label);
+    walkDoorButton.hidden=false;
+    doorButtonHalfWidth=walkDoorButton.offsetWidth/2+3;
+    doorButtonHalfHeight=walkDoorButton.offsetHeight/2+3;
   }
   function addDoor({key, name, open, rect, height, move, blocks}){
     const button = document.createElement('button');
@@ -606,35 +485,25 @@
     marker.center.y = .85;
     marker.visible = false;
     marker.renderOrder = 1;
-    const door = {key, name, open, marker, text, progress:Number(open), move, blocks};
+    const x0=wx(rect[0]),x1=wx(rect[2]),z0=wz(rect[1]),z1=wz(rect[3]);
+    const horizontal=x1-x0>=z1-z0, start=horizontal ? x0 : z0, end=horizontal ? x1 : z1;
+    const across=horizontal ? (z0+z1)/2 : (x0+x1)/2;
+    const opening={horizontal,start,end,across,height};
+    const anchors=[], y=Math.max(.05,Math.min(1.45,height-.08));
+    const point=along=>new THREE.Vector3(horizontal ? along : across,y,horizontal ? across : along);
+    const center=(start+end)/2;
+    anchors.push(point(center));
+    const count=Math.min(24,Math.ceil((end-start)/.7));
+    for (let i=1;i<=count;i++){
+      const offset=(end-start)*.47*i/count;
+      anchors.push(point(center-offset),point(center+offset));
+    }
+    const door = {key, name, open, opening, anchors, walkPoint:new THREE.Vector3(), marker, text, progress:Number(open), move, blocks};
     move(door.progress);
     labelDoor(door);
     button.onclick = () => toggleDoor(door);
     doors.push(door); doorG.add(marker);
     return door;
-  }
-
-  // An unspecified full wall follows its adjacent rooms. A measured wall and a parapet
-  // retain their own height. Mesh generation uses a derived span, never edits the Plan.
-  function ceilingWallHeights(walls){
-    const scene=ceiling();
-    if (!scene || (scene.baseHeight===2800 && !Object.values(scene.rooms).some(r=>r.baseHeight))) return walls;
-    const boundaries=App.store.ROOMS.filter(r=>!outdoors(r)).map(r=>({height:ceilingModel.baseHeight(scene,r.id),outline:r.poly}));
-    return walls.map(w=>{
-      if (w[5]!==undefined || w[4]==='low') return w;
-      const along=alongAxis(w), across=1-along, curve=w[6];
-      const tolerance=(curve ? curve.thickness : w[across+2]-w[across])/2+contact;
-      const nearby=boundaries.filter(({outline})=>outline.some((a,i)=>{
-        const b=outline[(i+1)%outline.length];
-        if (curve) return App.geom.curveDistance(curve,(a[0]+b[0])/2,(a[1]+b[1])/2)<=tolerance;
-        const overlap=Math.min(w[along+2],Math.max(a[along],b[along]))-Math.max(w[along],Math.min(a[along],b[along]));
-        return overlap>contact && Math.abs(b[across]-a[across])<contact &&
-          Math.abs((a[across]+b[across]-w[across]-w[across+2])/2)<=tolerance;
-      }));
-      const span=[...w];
-      span[5]=nearby.length ? Math.max(...nearby.map(r=>r.height)) : scene.baseHeight;
-      return span;
-    });
   }
 
   const lightSites=[], furnitureLightSites=[], lensMaterials=new Map();
@@ -1077,22 +946,21 @@
   function buildArch(){
     const previousDoors = new Map(doorPlanRev === App.store.planRev ? doors.map(d => [d.key, d.open]) : []);
     doorPlanRev = App.store.planRev;
-    doorG.clear(); lastDoorVisibility = -Infinity;
+    doorG.clear(); showWalkDoor(null); lastDoorVisibility = -Infinity;
     clearGroup(archFloor); clearGroup(archUp); clearGroup(ceilingG);
     mountedFixtures.clear();selKey=null;
     lensMaterials.forEach(m=>m.dispose()); lensMaterials.clear(); lightSites.length = 0; doors.length = 0; colliders = [];
     const top = opt.cut === FULL_WALL_MODE ? ceilingY() : opt.cut;
-    const walls = ceilingWallHeights(App.store.WALLS.filter((_, i) => !App.store.state.demolished.includes('w'+i)));
+    const layout=App.windowHeight.layout(ceiling()), {walls,bays}=layout;
     // 阴影相机跟着方案大小走，换大户型也不会被裁掉
     const ext = Math.max(App.store.BOUNDS.w, App.store.BOUNDS.h) / 2000 + 3;
     Object.assign(sun.shadow.camera, {left:-ext, right:ext, top:ext, bottom:-ext, near:1, far:ext*4});
     sun.shadow.camera.updateProjectionMatrix();
-    const bays = bayStructures(App.store.ROOMS,walls);
     attachedBays = bays;
     const bayById = new Map(bays.map(bay => [bay.id,bay]));
     App.store.ROOMS.forEach(r => {
       const m = floorMat(App.store.roomState(r.id).mat), bay = bayById.get(r.id), openAir = outdoors(r);
-      const geo = bay ? new THREE.ExtrudeGeometry(shapeOf(r.poly), {depth:bay.sill, bevelEnabled:false}) : new THREE.ShapeGeometry(shapeOf(r.poly));
+      const geo = bay ? new THREE.ExtrudeGeometry(shapeOf(r.poly), {depth:M(bay.sill), bevelEnabled:false}) : new THREE.ShapeGeometry(shapeOf(r.poly));
       geo.rotateX(-Math.PI/2);
       const fl = new THREE.Mesh(geo, bay ? [m, mat('#e9e4da')] : m);
       fl.receiveShadow = true; fl.userData.room = r.id;
@@ -1100,21 +968,31 @@
       buildCeiling(r,openAir,bay);
     });
     [...App.store.DOORS, ...App.store.SLIDES].forEach(d => { const [x0, y0, x1, y1] = d.rect; const s = box(M(x1-x0), .012, M(y1-y0), mat('#d8d0c0', {roughness:.3}), wx((x0+x1)/2), 0, wz((y0+y1)/2)); s.castShadow = false; archFloor.add(s); });
-    const glazing = buildOpenings(walls,App.store.WINS,bays,top);
+    const glazing = buildOpenings(layout,App.store.WINS,top);
     bays.forEach(bay => bay.mouths.forEach(edge => {
       const rect = edge.curve ? App.geom.curveBounds(edge.curve) : App.geom.bbox([edge.a,edge.b]);
       colliders.push({rect,edge});
     }));
-    glazing.forEach(({rect:r,curve,sill,head,top:windowTop}) => {
+    glazing.forEach(({rect:r,curve,sill,head,top:windowTop,windowId}) => {
+      const first=archUp.children.length;
+      const markWindow=()=>{
+        const parts=archUp.children.slice(first);
+        if (!parts.length) return;
+        const group=new THREE.Group(); group.userData.windowId=windowId;
+        for (const part of parts){ part.userData.windowId=windowId; group.add(part); }
+        archUp.add(group);
+      };
       colliders.push({rect:r,curve});
-      if (curve){ curvedWindow(curve,sill,head,windowTop); return; }
+      if (curve){ curvedWindow(curve,sill,head,windowTop); markWindow(); return; }
       const gTop = Math.min(head, windowTop); if (gTop <= sill) return;
       const [x0, y0, x1, y1] = r, hz = (x1-x0) >= (y1-y0), L = M(hz ? x1-x0 : y1-y0), gh = gTop - sill, cx = wx((x0+x1)/2), cz = wz((y0+y1)/2);
       const pane = new THREE.Mesh(new THREE.BoxGeometry(hz ? L : .01, gh, hz ? .01 : L), glassMat); pane.position.set(cx, sill + gh/2, cz); archUp.add(pane);
       const n = Math.max(1, Math.round(L/.9));
       for (let k = 0; k <= n; k++){ const t = -L/2 + k*L/n, mu = new THREE.Mesh(new THREE.BoxGeometry(hz ? .04 : .06, gh, hz ? .06 : .04), frameMat);
         mu.position.set(cx + (hz ? t : 0), sill + gh/2, cz + (hz ? 0 : t)); mu.castShadow = true; archUp.add(mu); }
-      [sill + .02, gTop - .02].forEach(y => { const tr = new THREE.Mesh(new THREE.BoxGeometry(hz ? L : .06, .04, hz ? .06 : L), frameMat); tr.position.set(cx, y, cz); archUp.add(tr); });
+      const rail=Math.min(.04,gh/2);
+      [sill + rail/2, gTop - rail/2].forEach(y => { const tr = new THREE.Mesh(new THREE.BoxGeometry(hz ? L : .06, rail, hz ? .06 : L), frameMat); tr.position.set(cx, y, cz); archUp.add(tr); });
+      markWindow();
     });
     App.plan.groupSwingDoors(App.store.DOORS).forEach(({index, rect, leaves}) => {
       const doorTop = openingTop(rect, walls, top);
@@ -1145,14 +1023,14 @@
             return Math.hypot(x - px - t*dx, z - pz - t*dz) < r*.8;
           });
         }});
-      door.lintel = wallBox(rect, 2.1, doorTop);
+      door.lintel = wallBox(rect, M(App.plan.doorHead(leaves[0])), doorTop);
       for (const {pivot} of pivots){
         for (const part of pivot.children) part.userData.door = door;
         archUp.add(pivot);
       }
     });
     App.store.SLIDES.forEach(({rect, v}, i) => {
-      const [x0, y0, x1, y1] = rect, head = v ? 2.4 : 2.1, slideTop = openingTop(rect, walls, top);
+      const [x0, y0, x1, y1] = rect, head = M(App.plan.doorHead({v})), slideTop = openingTop(rect, walls, top);
       const lintel = wallBox(rect, head, slideTop);
       const L = M(v ? y1-y0 : x1-x0), ph = Math.min(head, slideTop), pl = L*.55;
       const start = v ? wz(y0) : wx(x0), across = v ? wx((x0+x1)/2) : wz((y0+y1)/2);
@@ -1581,7 +1459,7 @@
     stage.classList.remove('animating');
   }
   async function exit(){
-    if (opt.mode === 'walk'){ rememberWalkExit(); walkCtl.unlock(); stopTouchWalk(); clearWalkKeys(); App.core.$('#walkOverlay').style.display = 'none'; App.core.$('#cross').style.display = 'none';
+    if (opt.mode === 'walk'){ showWalkDoor(null); rememberWalkExit(); walkCtl.unlock(); stopTouchWalk(); clearWalkKeys(); App.core.$('#walkOverlay').style.display = 'none'; App.core.$('#cross').style.display = 'none';
       const dir = new THREE.Vector3(); camera.getWorldDirection(dir); orbit.target.copy(camera.position).addScaledVector(dir, 3).setY(0); opt.mode = 'orbit'; syncModeBtns(); syncHint3d(); }
     exitRoom({silent: true});                             // 清室内裁切 / 标题条，再走 3D → 2D 动画
     fly = null; wholeView = null; orbit.enabled = false; showLabels(false); stage.classList.add('animating');
@@ -1605,19 +1483,36 @@
   const clipped = p => roomView.planes?.some(plane => plane.distanceToPoint(p) < -.005);
 
   function updateDoorControls(now){
-    if (fly || stage.classList.contains('animating') || opt.mode === 'walk' && !touchWalk){
+    if (fly || stage.classList.contains('animating')){
+      if (walkDoor) showWalkDoor(null);
       doors.forEach(d => { d.marker.visible = false; });
       lastDoorVisibility = -Infinity;
       return;
     }
+    if (opt.mode==='walk'){
+      // Reproject every frame so the control moves with the door as the user turns.
+      // Raycast less frequently unless the active anchor just left the viewport.
+      if (now-lastDoorVisibility>=85 || (walkDoor && !projectWalkPoint(walkDoor.walkPoint))){
+        lastDoorVisibility=now;
+        doors.forEach(d=>{d.marker.visible=false;});
+        showWalkDoor(nearbyWalkDoor());
+      }
+      if (walkDoor){
+        if (!projectWalkPoint(walkDoor.walkPoint) && !findWalkAnchor(walkDoor)){ showWalkDoor(null); return; }
+        const x=(1+doorScreen.x)*SW()/2, y=(1-doorScreen.y)*SH()/2;
+        walkDoorButton.style.transform=`translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) translate(-50%,-50%)`;
+      }
+      return;
+    }
     if (now - lastDoorVisibility < 85) return;
     lastDoorVisibility = now;
+    if (walkDoor) showWalkDoor(null);
     const w = SW(), h = SH(), candidates = [];
     const gapX = App.core.LANG === 'en' ? 92 : App.core.COARSE ? 68 : 54, gapY = App.core.COARSE ? 48 : 31;
     for (const door of doors){
       const {marker} = door, at = marker.position;
       marker.visible = false;
-      if (clipped(at) || touchWalk && at.distanceTo(camera.position) > 3.5) continue;
+      if (clipped(at)) continue;
       doorScreen.copy(at).project(camera);
       const x = (1 + doorScreen.x)*w/2, y = (1 - doorScreen.y)*h/2;
       if (doorScreen.z < -1 || doorScreen.z > 1 || x < gapX/2 || x > w - gapX/2 || y < gapY || y > h - gapY/2) continue;
@@ -1627,37 +1522,130 @@
     const placed = [];
     for (const {door, x, y} of candidates){
       if (placed.some(p => Math.abs(p.x - x) < gapX && Math.abs(p.y - y) < gapY)) continue;
-      doorDirection.copy(door.marker.position).sub(camera.position);
-      const distance = doorDirection.length();
-      if (distance <= .07) continue;
-      doorRay.far = distance - .07;
-      doorRay.set(camera.position, doorDirection.divideScalar(distance));
-      const hidden = doorRay.intersectObjects(archUp.children, true).some(hit =>
-        hit.object.isMesh && hit.object.visible && hit.object.material !== glassMat &&
-        hit.object !== door.lintel && hit.object.userData.door !== door && !clipped(hit.point));
-      if (hidden) continue;
+      if (!canReachDoorPoint(door,door.marker.position,false)) continue;
       door.marker.visible = true;
       placed.push({x, y});
     }
   }
 
-  function pick(e){
+  const doorPoint=new THREE.Vector3(), walkLookDirection=new THREE.Vector3();
+  function canReachDoorPoint(door,at,walking){
+    if (clipped(at)) return false;
+    doorDirection.copy(at).sub(camera.position);
+    const distance=doorDirection.length();
+    if (distance<=.07) return walking;
+    doorRay.far=distance-.07;
+    doorRay.set(camera.position,doorDirection.divideScalar(distance));
+    const objects=walking && opt.furn ? [archUp,furnG] : [archUp];
+    return !doorRay.intersectObjects(objects,true).some(hit=>hit.object.isMesh &&
+      visibleInScene(hit.object) && (walking || hit.object.material!==glassMat) &&
+      hit.object!==door.lintel && hit.object.userData.door!==door && !clipped(hit.point));
+  }
+
+  function measureWalkControls(){
+    walkControlRects.length=0;
+    if (walkCtl.isLocked) return;
+    const area=host.getBoundingClientRect();
+    for (const control of touchWalk ? walkTouchControls : walkPauseControls){
+      const r=control.getBoundingClientRect();
+      if (r.width && r.height) walkControlRects.push({
+        left:r.left-area.left,right:r.right-area.left,top:r.top-area.top,bottom:r.bottom-area.top,
+      });
+    }
+  }
+
+  function projectWalkPoint(at){
+    doorScreen.copy(at).project(camera);
+    if (!(doorScreen.z>=-1 && doorScreen.z<=1)) return false;
+    const w=SW(), h=SH(), x=(1+doorScreen.x)*w/2, y=(1-doorScreen.y)*h/2;
+    const left=x-doorButtonHalfWidth, right=x+doorButtonHalfWidth, top=y-doorButtonHalfHeight, bottom=y+doorButtonHalfHeight;
+    return left>=0 && right<=w && top>=0 && bottom<=h &&
+      !walkControlRects.some(r=>left<r.right && right>r.left && top<r.bottom && bottom>r.top);
+  }
+
+  function walkPortalHit(door){
+    const {horizontal,start,end,across,height}=door.opening;
+    const origin=camera.position, axis=horizontal ? 'z' : 'x', along=horizontal ? 'x' : 'z';
+    const t=(across-origin[axis])/walkLookDirection[axis];
+    if (!Number.isFinite(t) || t<camera.near) return false;
+    doorPoint.copy(origin).addScaledVector(walkLookDirection,t);
+    return doorPoint[along]>=start && doorPoint[along]<=end && doorPoint.y>=0 && doorPoint.y<=height;
+  }
+
+  function findWalkAnchor(door){
+    const visible=point=>projectWalkPoint(point) && canReachDoorPoint(door,point,true);
+    if (door===walkDoor && visible(door.walkPoint)) return true;
+    // The center and side stations stay fixed on the doorway as its leaves move.
+    // At very close range only a small part of a wide doorway may fit in the frame.
+    const anchor=door.anchors.find(visible);
+    if (anchor){ door.walkPoint.copy(anchor); return true; }
+    if (walkPortalHit(door) && visible(doorPoint)){ door.walkPoint.copy(doorPoint); return true; }
+    return false;
+  }
+
+  function nearbyWalkDoor(aimOnly=false,onlyDoor=null){
+    if (!active || opt.mode!=='walk' || fly || anim || !doors.length) return null;
+    measureWalkControls();
+    camera.getWorldDirection(walkLookDirection);
+    const cameraAt=camera.position, nearby=[];
+    for (const door of onlyDoor ? [onlyDoor] : doors){
+      const {horizontal,start,end,across}=door.opening;
+      const along=horizontal ? cameraAt.x : cameraAt.z;
+      const distance=Math.hypot(Math.max(start-along,0,along-end),(horizontal ? cameraAt.z : cameraAt.x)-across);
+      if (distance>(door===walkDoor ? WALK_DOOR_RELEASE : WALK_DOOR_REACH) || !findWalkAnchor(door)) continue;
+      nearby.push({door,distance});
+    }
+    if (!nearby.length) return null;
+    if (!aimOnly && nearby.length===1) return nearby[0].door;
+    const hit=pick();
+    if (hit?.door && nearby.some(candidate=>candidate.door===hit.door)) return hit.door;
+    // Aiming through an open doorway also selects it after the leaf swings aside.
+    nearby.sort((a,b)=>a.distance-b.distance);
+    for (const {door} of nearby){
+      if (walkPortalHit(door) && canReachDoorPoint(door,doorPoint,true)) return door;
+    }
+    if (aimOnly) return null;
+    const current=nearby.find(candidate=>candidate.door===walkDoor);
+    return current && current.distance<nearby[0].distance+.12 ? walkDoor : nearby[0].door;
+  }
+
+  function wallHitSide(id,hit){
+    if (!hit.face) return undefined;
+    const normal=hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    if (Math.abs(normal.y)>.5) return undefined;
+    const center=PC();
+    return App.placement.wallSide(id,hit.point.x*1000+center.x,hit.point.z*1000+center.y);
+  }
+  function pick(e,collectFurniture=false){
     if (!e) ptr.set(0, 0);
     else { const r = renderer.domElement.getBoundingClientRect(); ptr.set((e.clientX - r.left)/r.width*2 - 1, -(e.clientY - r.top)/r.height*2 + 1); }
     ray.setFromCamera(ptr, camera);
     const pickable=opt.furn ? [furnG,...Array.from(mountedFixtures.values()).filter(visibleInScene)] : [];
     const hits = ray.intersectObjects([...pickable,archUp,archFloor],true);
+    const furnitureHits=[];
     for (const h of hits){
       let o = h.object;
-      if (!o.visible || o.userData.concealed || clipped(h.point)) continue;
+      if (!visibleInScene(o) || o.userData.concealed || clipped(h.point)) continue;
+      // Collect each furniture ID only until the first architectural surface.
+      // Meshes behind a wall or window never enter the selection menu.
+      let owner=o;
+      while (owner && !owner.userData.fid && owner!==scene) owner=owner.parent;
+      if (owner?.userData.fid){
+        if (o.material===glassMat) continue;
+        const fid=owner.userData.fid;
+        if (!collectFurniture) return {fid,pickY:h.point.y};
+        if (!furnitureHits.some(item=>item.fid===fid)) furnitureHits.push({fid,pickY:h.point.y});
+        continue;
+      }
+      if (furnitureHits.length) break;
       if (o.userData.door) return {door:o.userData.door, dist:h.distance};
+      if (o.userData.windowId) return {windowId:o.userData.windowId};
+      if (o.userData.wallId) return {wallId:o.userData.wallId,wallSide:wallHitSide(o.userData.wallId,h)};
       if (o.material === glassMat) continue;
       if (o.userData.room) return {room:o.userData.room};
-      while (o && !o.userData.fid && o !== scene) o = o.parent;
-      if (o?.userData.fid) return {fid:o.userData.fid};
       return null;                                     // 被墙体挡住
     }
-    return null;
+    return furnitureHits.length ? {...furnitureHits[0],furnitureHits} : null;
   }
   // 屏幕点 → 地面（y = 0）上的户型坐标 mm；s = 该处每 mm 对应的屏幕像素，用于拖放时的幽灵图大小
   const ground0 = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -1690,6 +1678,11 @@
     const origin=planHit(hit.point,r);
     return {...origin,roomId:hit.object.parent.userData.room,...(hit.object.userData.zone ? {zoneId:hit.object.userData.zone} : {})};
   }
+  function dragAt(x,y,height){
+    const r=setScreenRay(x,y), hit=new THREE.Vector3();
+    const plane=new THREE.Plane(ground0.normal,-height);
+    return ray.ray.intersectPlane(plane,hit) ? planHit(hit,r) : null;
+  }
   function groundAt(x, y){
     if (!active || anim) return null;
     const r = setScreenRay(x,y), hit = new THREE.Vector3();
@@ -1700,11 +1693,15 @@
     return planHit(hit,r);
   }
   function updateSel(){
-    const key = App.store.ui.sel?.kind === 'furn' ? App.store.ui.sel.id : '';
+    const selected=App.store.ui.sel;
+    const key=selected && ['furn','window','room'].includes(selected.kind) ? selected.kind+'-'+selected.id : '';
     if (key !== selKey){
       selKey = key;
       if (selHelper){ scene.remove(selHelper); selHelper.geometry.dispose(); selHelper = null; }
-      const g = key && (mountedFixtures.get(key) || furnG.children.find(g => g.userData.fid === key));
+      const id=selected?.id;
+      const g=selected?.kind==='window' ? archUp.children.find(g=>g.userData.windowId===id) :
+        selected?.kind==='room' ? archUp.children.find(g=>g.userData.room===id) :
+        key && (mountedFixtures.get(id) || furnG.children.find(g=>g.userData.fid===id));
       if (g){ selHelper = new THREE.BoxHelper(g, 0xb5653a); scene.add(selHelper); }
     }
     if (selHelper){selHelper.visible=visibleInScene(selHelper.object);if(selHelper.visible)selHelper.update();}
@@ -1714,8 +1711,8 @@
   // 触屏漫游：左下虚拟摇杆移动，在画面上拖动转向（iPad 不支持鼠标指针锁定）
   const HINT_ORBIT = () => App.core.COARSE ? App.core.tr('单指旋转 · 双指缩放 / 平移 · 点选家具后可拖动摆放 · 点门旁按钮开关', '1 finger orbits · 2 fingers zoom / pan · select furniture to drag it · tap the door button')
     : App.core.tr('左键旋转 · 右键平移 · 滚轮缩放 · 选中家具后可拖动 · 点门旁按钮开关', 'Left-drag orbits · right-drag pans · scroll zooms · drag selected furniture · click the door button');
-  const HINT_TOUCHWALK = () => App.core.tr('左下摇杆移动 · 拖动画面转向 · 点门旁按钮开关', 'Joystick moves · drag to look · tap the door button');
-  const HINT_WALK = () => App.core.tr('WASD 移动 · 鼠标转向 · P 设为效果参考图 · Esc 暂停', 'WASD moves · mouse looks · P captures a render reference · Esc pauses');
+  const HINT_TOUCHWALK = () => App.core.tr('左下摇杆移动 · 拖动转向 · 靠近门时点按开关', 'Joystick moves · drag to look · tap to open or close nearby doors');
+  const HINT_WALK = () => App.core.tr('WASD 移动 · E 开关附近的门 · P 设为效果参考图 · Esc 暂停', 'WASD moves · E opens or closes nearby doors · P captures a render reference · Esc pauses');
   function syncHint3d(){ App.core.$('#hint3d').textContent = opt.mode === 'orbit' ? HINT_ORBIT() : touchWalk ? HINT_TOUCHWALK() : HINT_WALK(); }
   let touchWalk = false;
   const joy = {x:0, y:0, id:null}, walkLook = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -1774,7 +1771,7 @@
     const {$} = App.core;
     if ($('#walkPicker').open) $('#walkPicker').close();
     if (!inited) return;
-    opt.mode = 'orbit'; walkCtl.unlock(); stopTouchWalk(); clearWalkKeys();
+    showWalkDoor(null); opt.mode = 'orbit'; walkCtl.unlock(); stopTouchWalk(); clearWalkKeys();
     fly = null; orbit.enabled = active;
     $('#walkOverlay').style.display = 'none'; $('#cross').style.display = 'none';
     exitRoom({silent:true});
@@ -1872,7 +1869,7 @@
       return false;
     }
     if (opt.mode === 'walk' && m === 'orbit') rememberWalkExit();
-    opt.mode = m; roomLens(false); syncModeBtns();
+    showWalkDoor(null); lastDoorVisibility=-Infinity; opt.mode = m; roomLens(false); syncModeBtns();
     if (m === 'walk'){
       App.interact.select(null);
       if (opt.cut !== FULL_WALL_MODE){ opt.cut = FULL_WALL_MODE; syncCutBtns(); sync(); }
@@ -1927,7 +1924,8 @@
     return Math.min(...[0,1].map(t => segmentDistance(
       App.geom.curvePoint(curve,t,-half),App.geom.curvePoint(curve,t,half),x,y)));
   }
-  function blocked(x, z, r = .22){
+  function blocked(x, z, from = null){
+    const r = .22;
     const center = PC(), px = x*1000+center.x, py = z*1000+center.y, radius = r*1000;
     for (const {rect:[x0,y0,x1,y1],curve,edge} of colliders){
       const distance = Math.hypot(Math.max(x0-px,0,px-x1),Math.max(y0-py,0,py-y1));
@@ -1937,7 +1935,9 @@
         if (step < radius) return true;
       } else if (!curve || curveBandDistance(curve,px,py) < radius) return true;
     }
-    return doors.some(door => door.blocks(x, z, r));
+    // A closing leaf can overlap a standing walker. Let them step clear of that
+    // leaf while keeping all walls and every other door solid.
+    return doors.some(door => door.blocks(x,z,r) && !(from && door.blocks(from.x,from.z,r)));
   }
   function stepWalk(dt){
     if (!walkCtl.isLocked && !touchWalk) return;
@@ -1952,8 +1952,8 @@
     if (mag < .05) return;
     mv.normalize().multiplyScalar(sp * mag);
     const p = camera.position;
-    if (!blocked(p.x + mv.x, p.z)) p.x += mv.x;
-    if (!blocked(p.x, p.z + mv.z)) p.z += mv.z;
+    if (!blocked(p.x + mv.x, p.z, p)) p.x += mv.x;
+    if (!blocked(p.x, p.z + mv.z, p)) p.z += mv.z;
     // 室内漫游：限制在房间 AABB 内，裁切之外不会出现「走出墙外」的空白
     if (roomView.id){
       const b = roomBox(roomView.id); if (b){
@@ -1963,12 +1963,12 @@
       }
     }
   }
-  function toggleDoorAhead(){
-    const hit = pick();
-    if (hit?.door && hit.dist < 2.5) toggleDoor(hit.door);
+  function useWalkDoor(aimOnly=false){
+    const door=nearbyWalkDoor(aimOnly);
+    if (door){ showWalkDoor(door); toggleDoor(door); }
   }
   addEventListener('pointerup', e => {
-    if (active && opt.mode === 'walk' && walkCtl.isLocked && e.button === 0) toggleDoorAhead();
+    if (active && opt.mode === 'walk' && walkCtl.isLocked && e.button === 0) useWalkDoor(true);
   });
   addEventListener('keydown', e => {
     if (!active || opt.mode !== 'walk' || e.defaultPrevented || e.isComposing ||
@@ -1979,7 +1979,7 @@
       return;
     }
     keys[e.code] = true;
-    if (e.code === 'KeyE' && !e.repeat) toggleDoorAhead();
+    if (e.code === 'KeyE' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) useWalkDoor();
   });
   addEventListener('keyup', e => keys[e.code] = false);
   addEventListener('blur', clearWalkKeys);
@@ -1995,7 +1995,7 @@
   function syncWalkTexts(){
     const t = App.core.COARSE
       ? [App.core.tr('从当前站立点继续', 'Continue from the current standing point'), App.core.tr('左下摇杆移动 · 在画面上拖动转向', 'Joystick moves · drag on screen to look'),
-         App.core.tr('点门旁按钮开关 · 点「退出漫游」回到鸟瞰', 'Tap the door button · "Exit walk" returns to orbit')]
+         App.core.tr('靠近门时点按开关 · 点「退出漫游」回到鸟瞰', 'Tap to open or close nearby doors · "Exit walk" returns to orbit')]
       : [App.core.tr('从当前站立点继续', 'Continue from the current standing point'),
          App.core.tr('<kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 移动 · 鼠标转向 · <kbd>Shift</kbd> 快走', '<kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · mouse looks · <kbd>Shift</kbd> runs'),
          App.core.tr('<kbd>E</kbd> 开关门 · <kbd>P</kbd> 设为效果参考图 · <kbd>Esc</kbd> 暂停', '<kbd>E</kbd> toggles doors · <kbd>P</kbd> captures a render reference · <kbd>Esc</kbd> pauses')];
@@ -2022,6 +2022,10 @@
     $('#walkShot').onclick = () => void App.assistant.captureWalkReference();
     // 触屏设备用摇杆漫游；桌面端锁定鼠标，锁定失败时也退回到摇杆
     $('#walkStart').onclick = () => App.core.COARSE ? startTouchWalk() : walkCtl.lock();
+    walkDoorButton.onclick=e=>{
+      e.stopPropagation();
+      if (opt.mode==='walk' && !walkCtl.isLocked && walkDoor && nearbyWalkDoor()===walkDoor) toggleDoor(walkDoor);
+    };
     document.addEventListener('pointerlockerror', () => {
       if (active && opt.mode === 'walk' && !$('#walkPicker').open) startTouchWalk();
     });

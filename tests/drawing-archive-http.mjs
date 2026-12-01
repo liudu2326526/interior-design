@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -8,6 +9,7 @@ import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { renderPlanPng } from '../lib/plan-render.mjs';
 
 const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xj1sAAAAASUVORK5CYII=';
 const drawing = '原始图纸.png';
@@ -15,6 +17,9 @@ const ceilingDrawing = '天花平面.png';
 const note = '核实北面窗洞';
 const serverPath = fileURLToPath(new URL('../server.mjs', import.meta.url));
 const samplePlan = JSON.parse(await readFile(new URL('../data/empty-plan.json', import.meta.url)));
+samplePlan.wins = [[-240,900,0,2200]];
+samplePlan.furniture = [{type:'wardrobe',name:'固定柜体',cx:310,cy:1650,w:1500,d:600,rot:270}];
+const windowAdvisories = [{where:'客厅西窗', detail:'请复尺柜高与窗台标高'}];
 const zone = {
   id: 'north', name: '北侧边吊', poly: [[0, 0], [8000, 0], [8000, 500], [0, 500]],
   drop: 150, color: '#ededed',
@@ -61,6 +66,7 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
   await writeFile(tokenFile, bridgeToken, { mode: 0o600 });
   await writeFile(runner, `#!/usr/bin/env node
     const { appendFileSync, readFileSync } = require('node:fs');
+    const { createHash } = require('node:crypto');
     const path = require('node:path');
     const readline = require('node:readline');
     if (process.argv[2] === '--version') return console.log('codex-cli 0.200.0');
@@ -77,13 +83,16 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
       const images = params.input.slice(1).map(input => input.path);
       const source = images.find(file => path.basename(file) === ${JSON.stringify(drawing)});
       const ceilingSource = images.find(file => path.basename(file) === ${JSON.stringify(ceilingDrawing)});
+      const reviewDrawing = images.find(file => path.basename(file) === 'review-plan.png');
       let ceilingTask;
       try { ceilingTask = JSON.parse(message); } catch {}
       const kind = ceilingTask?.stage
         ? 'ceiling-' + ceilingTask.stage
-        : images.some(file => path.basename(file) === 'review-plan.png') ? 'review' : 'import';
+        : reviewDrawing ? 'review' : 'import';
       const observed = { kind, source, original: source && readFileSync(source).toString('base64'),
         note: message.includes(${JSON.stringify(note)}), ceilingSource,
+        windowCheck: kind === 'review' && /柜高 2200 mm（模型默认）/.test(message),
+        reviewDrawing: reviewDrawing && createHash('sha256').update(readFileSync(reviewDrawing)).digest('hex'),
         ceilingOriginal: ceilingSource && readFileSync(ceilingSource).toString('base64'),
         ceilingTag: ceilingTask?.inputs?.sources?.find(item => item.kind === 'ceiling')?.name,
         ceilingCandidate: images[ceilingTask?.inputs?.ceilingImage - 1] };
@@ -91,7 +100,7 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
       let output;
       switch (kind) {
         case 'import': output = ${JSON.stringify(samplePlan)}; break;
-        case 'review': output = {verdict: 'match', summary: '户型核对完成'}; break;
+        case 'review': output = {verdict: 'match', summary: '户型核对完成', advisories: ${JSON.stringify(windowAdvisories)}}; break;
         case 'ceiling-recognize':
           output = ceilingSource
             ? {status: 'found', alignment: '已按两处墙角和门洞核对', rooms: ${JSON.stringify(ceilingRooms(150))}}
@@ -208,6 +217,7 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
   assert.equal((await restarted.request(reviewRoute, { method: 'POST' })).status, 202);
   const rerun = await waitForReview(restarted);
   assert.equal(rerun.state, 'differ');
+  assert.deepEqual(rerun.advisories, windowAdvisories);
   assert.equal(rerun.ceilingMeta.reviewSummary, '图纸下吊量为 160 mm');
   assert.equal(rerun.rerun, true);
   assert.ok(rerun.updatedAt > automatic.updatedAt);
@@ -220,6 +230,8 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
   const generatedReview = await waitForReview(restarted, floorRoute + '/review');
   const generated = await result(restarted, floorRoute);
   assert.equal(generatedReview.state, 'match');
+  assert.deepEqual(generatedReview.advisories, windowAdvisories);
+  assert.deepEqual(generatedReview.issues, []);
   assert.equal(generatedReview.ceilingMeta.reviewState, 'match');
   assert.equal(generated.ceilingMeta.source, 'generated');
   assert.equal(generated.ceilingMeta.estimated, true);
@@ -232,6 +244,8 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
     'import', 'ceiling-recognize', 'ceiling-generate', 'review', 'ceiling-review',
   ]);
   assert.ok(turns.every(turn => turn.original === image && turn.note));
+  const reviewDrawing = createHash('sha256').update(renderPlanPng(samplePlan)).digest('hex');
+  assert.ok(turns.filter(turn => turn.kind === 'review').every(turn => turn.windowCheck && turn.reviewDrawing === reviewDrawing));
   assert.notEqual(turns[3].ceilingSource, turns[5].ceilingSource);
   assert.ok([turns[1], turns[3], turns[5]].every(turn =>
     turn.ceilingOriginal === image && turn.ceilingTag === ceilingDrawing));

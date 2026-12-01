@@ -506,6 +506,51 @@
     chatMeta(bubble, tr('正在预览天花修改', 'Previewing ceiling changes'));
   }
 
+  // 挂装及标高由用户核对后应用。预览只读，应用时再次核对方案版本。
+  function previewElevationReply(ops,bubble,context,focus){
+    const {tr}=App.core, sceneKey=App.projects.activeSceneKey;
+    const names=new Map(context.state.furniture.map(f=>[f.id,f.name]));
+    for (const op of ops) if (op.op==='addFurniture' && op.id) names.set(op.id,op.name || op.type);
+    const summary=document.createElement('ul'), actions=document.createElement('div');
+    actions.className='actions';
+    for (const op of ops){
+      const line=document.createElement('li');
+      const name=names.get(op.id) || op.id || '';
+      if (op.op==='placeFurniture'){
+        const host=names.get(op.hostId) || context.plan.rooms.find(r=>r.id===op.hostId)?.name || op.hostId;
+        const old=context.state.furniture.find(f=>f.id===op.id)?.placement;
+        const previous=old ? tr('（更换当前安装面）',' (replaces current mount)') : '';
+        line.textContent=op.mode==='wall' ? tr(name+' 挂到墙 '+host+'，屏幕中心 '+(op.centerHeight??1200)+' mm',name+' on wall '+host+', centre '+(op.centerHeight??1200)+' mm') :
+          op.mode==='surface' ? tr(name+' 放到「'+host+'」表面',name+' on '+host) : tr(name+' 底部离地 '+op.baseElevation+' mm',name+' base '+op.baseElevation+' mm');
+        line.textContent+=previous;
+      } else if (op.op==='editScene'){
+        line.textContent=op.changes.map(c=>c.path.slice(1).join('.')+' → '+(c.action==='remove' ? tr('移除','Remove') : JSON.stringify(c.value))).join(' · ');
+      } else line.textContent=(op.op==='addFurniture' ? tr('添加','Add') : op.op)+' '+name;
+      summary.append(line);
+    }
+    const apply=document.createElement('button'), cancel=document.createElement('button');
+    apply.type=cancel.type='button';apply.className='btn primary';cancel.className='btn';
+    apply.textContent=tr('应用摆放和高度','Apply placement and heights');cancel.textContent=tr('取消','Cancel');
+    actions.append(apply,cancel);
+    bubble.el.append(summary,actions);
+    cancel.onclick=()=>{summary.remove();actions.remove();chatMeta(bubble,tr('已取消','Cancelled'));};
+    apply.onclick=()=>{
+      actions.remove();
+      if (App.projects.activeSceneKey!==sceneKey || chatSceneChanged(context)){
+        chatMeta(bubble,tr('方案已改变，请基于当前方案重试。','The design changed. Retry with the current design.'));return;
+      }
+      const result=App.io.studio.applyOps(ops);
+      chatMeta(bubble,result.errors.length ? result.errors.join(' · ') : tr('已应用，可撤销','Applied. Undo is available.'));
+      if (result.applied && focus) chatFocus(focus);
+    };
+  }
+  function hasElevationEdit(op){
+    if (op.op==='placeFurniture') return true;
+    if (op.op==='addFurniture' && (op.placement || op.bodyHeight!==undefined || op.baseElevation!==undefined)) return true;
+    return op.op==='editScene' && op.changes?.some(c=>c.path.some(key=>
+      ['windowHeights','sillHeight','placement','baseElevation','bodyHeight'].includes(key)));
+  }
+
   // 局部方案编辑按发送时的索引寻址。期间继续编辑则用最新方案重新生成补丁。
   function chatResult(r, bubble, context){
     const ops = Array.isArray(r.ops) ? r.ops : [];
@@ -518,6 +563,11 @@
       if (ops.every(op => op?.op === 'editScene' && op.changes?.length &&
           op.changes.every(change => change.path?.[0] === 'state' && change.path[1] === 'ceiling'))){
         previewCeilingReply(ops.flatMap(op => op.changes), bubble, context, r.focus);
+        return;
+      }
+      if (ops.some(hasElevationEdit)){
+        if (chatSceneChanged(context)) chatMeta(bubble,App.core.tr('方案已改变，请重新提交。','The design changed. Please retry.'));
+        else previewElevationReply(ops,bubble,context,r.focus);
         return;
       }
       const hasPlan = ops.some(o => o && o.op === 'setPlan'), hasDel = ops.some(o => o && o.op === 'deleteFurniture');

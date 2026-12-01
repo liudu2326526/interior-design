@@ -131,6 +131,13 @@
     /* ======================= 家具模型（局部坐标：背面朝 -z） ======================= */
     function buildFurniture(f){
       const g = new THREE.Group(), w = M(f.w), d = M(f.d), c = f.color || '#ddd', bz = -d/2, R = rng(Math.round(f.w*7 + f.d*13 + f.cx + f.cy));
+      const datum = App.furnitureHeight.defaults(f);
+      const elevation = App.placement.elevation(f);
+      let accessories = Infinity, accessoryLights = Infinity;
+      const onTop = () => {
+        accessories = g.children.length;
+        accessoryLights = g.userData.emitters?.length ?? 0;
+      };
       switch (f.type){
         case 'component': {
           for (const part of f.parts || []){
@@ -219,6 +226,7 @@
           legs(g, w, d, .1, woodM('#5a4a3b'), .04, .014);
           g.add(rbox(w, .4, d - .02, wm, 0, .1, -.01, .012));
           fronts(g, -w/2 + .02, .12, w - .04, .36, d/2 - .02, 1, 2, wm, 'bar');
+          onTop();
           tableLamp(g, -w*.12, .5, -d*.12);
           g.add(box(.16, .025, .22, '#2f5d62', w*.24, .5, .04), box(.14, .02, .2, '#e6dccd', w*.24, .525, .04));
           break;
@@ -236,6 +244,7 @@
             for (const side of [-1,1]) lampSource(g,[side*w*.27,y0-.028,fz-.055],'#ffdda8',.18,1.5,[0,-.9,.42],1.12);
             fronts(g, -w/2, y0, w, h - y0, fz, n, 1, cm, 'edge');
             g.add(rbox(w + .01, .025, d, woodM(darker(c, .8)), 0, h, 0, .006));
+            onTop();
             g.add(rbox(.22, .015, .14, woodM('#6b543f'), -w*.25, h + .025, 0, .006));
             vase(g, w*.28, h + .025, -.03, .05, .2, '#d8cfc2', R);
           } else {
@@ -245,6 +254,7 @@
             fronts(g, -w/2, .62, w, .2, fz, n, 1, cm, 'bar');
             fronts(g, -w/2, .1, w, .52, fz, n, 1, cm, 'bar', .52);
             g.add(rbox(w + .02, .03, d + .01, woodM(darker(c, .78)), 0, h - .03, 0, .008));
+            onTop();
             vase(g, w*.3, h, 0, .07, .24, '#e9e2d6', R);
             g.add(rot(box(.3, .38, .02, woodM('#3a3027'), -w*.25, h, bz + .06), -.12), rot(box(.25, .33, .005, '#d9cfbf', -w*.25, h + .03, bz + .075), -.12));   // 靠墙画框
             g.add(lathe([[0, 0], [.05, 0], [.12, .06], [.13, .07]], mat('#b8a58c', {roughness:.5, side:THREE.DoubleSide}), 0, h, .02, 32));
@@ -257,6 +267,7 @@
           [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(([a, b]) => g.add(rod([a*(w/2 - .04), 0, b*(d/2 - .04)], [a*(w/2 - .05), .58, b*(d/2 - .05)], .012, wm, .02)));
           g.add(box(w - .04, .14, d - .04, wm, 0, .58), rbox(w, .03, d, wm, 0, .72, 0, .008));
           fronts(g, -w/2 + .03, .585, w - .06, .13, d/2 - .02, 2, 1, wm, 'knob');
+          onTop();
           const mr = new THREE.Mesh(new THREE.TorusGeometry(r, .018, 12, 64), woodM(darker(c, .7))); mr.position.set(0, .77 + r, bz + .04); sh(mr);
           const mg = new THREE.Mesh(new THREE.CircleGeometry(r, 64), mirror()); mg.position.set(0, .77 + r, bz + .035);
           g.add(mr, mg, box(.08, .03, .06, woodM(darker(c, .7)), 0, .75, bz + .04));
@@ -276,6 +287,7 @@
           });
           g.add(box(w - .12, .04, .015, bm, 0, .66, bz + .06), box(.4, .09, d - .12, tm, w/2 - .32, .63, 0));
           pull(g, .16, false, w/2 - .32, .675, d/2 - .06);
+          onTop();
           const my = .745, mz = bz + .15;
           g.add(rbox(.22, .012, .16, bm, 0, my, mz, .004), rod([0, my, mz - .02], [0, my + .2, mz - .03], .012, bm));
           g.add(rbox(.62, .37, .02, '#1d1d1f', 0, my + .12, mz - .04, .006), box(.6, .33, .002, screenMat('#27405c'), 0, my + .15, mz - .029));
@@ -321,6 +333,7 @@
         }
         case 'baycushion':
           g.add(rbox(w, .08, d, fabric(c), 0, .45, 0, .03));
+          onTop();
           g.add(rot(rbox(w - .1, .34, .14, fabric('#ffffff'), 0, .52, bz + .14, .06), .25), rot(rbox(w - .1, .34, .14, fabric('#f0e6d6'), 0, .52, d/2 - .14, .06), -.25));
           g.add(rbox(w*.8, .04, .3, fabric(darker(c, .7)), 0, .53, d*.12, .02), rbox(.28, .015, .2, woodM('#8d7258'), 0, .53, -d*.15, .006), cyl(.035, .03, .06, ceramic(), 0, .545, -d*.15, 20));
           break;
@@ -330,6 +343,7 @@
           [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(([a, b]) => g.add(rod([a*(w/2 - .05), 0, b*(d/2 - .05)], [a*(w/2 - .07), .365, b*(d/2 - .07)], .012, lw, .02)));
           g.add(rbox(w, .035, d, tm, 0, .365, 0, .015), rbox(w - .12, .02, d - .12, woodM(darker(c, .85)), 0, .12, 0, .006));
           g.add(box(.3, .03, .22, '#2f5d62', w*.2, .14, 0), box(.26, .025, .19, '#d9b36c', w*.2, .17, .01));
+          onTop();
           g.add(rbox(.38, .015, .24, woodM('#6b543f'), -w*.2, .4, 0, .006), box(.22, .025, .16, '#e6dccd', -w*.22, .415, 0));
           g.add(lathe([[0, 0], [.025, 0], [.035, .07], [.034, .08]], ceramic({side:THREE.DoubleSide}), -w*.12, .415, .06, 20));
           vase(g, w*.24, .4, -.05, .055, .18, '#e9e2d6', R);
@@ -340,10 +354,6 @@
           legs(g, w, d, .1, blackMetal(), .08, .012);
           g.add(rbox(w, .4, d - .02, sm, 0, .1, -.01, .01));
           fronts(g, -w/2 + .005, .105, w - .01, .39, d/2 - .02, n, 1, sm, 'edge');
-          g.add(rbox(1.45, .84, .025, mat('#18181a', {roughness:.4, metalness:.3}), 0, .95, bz + .03, .004), box(1.43, .81, .002, screenMat(), 0, .962, bz + .0435));
-          g.add(rbox(.9, .06, .09, '#2a2a2c', 0, .5, -.02, .02), box(.86, .045, .002, fabric('#3a3a3c'), 0, .507, .026));
-          vase(g, w/2 - .25, .5, 0, .06, .26, '#d8cfc2', R);
-          g.add(box(.25, .035, .18, '#a9433b', -w/2 + .3, .5, 0), box(.22, .03, .16, '#e6dccd', -w/2 + .3, .535, 0));
           break;
         }
         case 'rug':
@@ -368,6 +378,7 @@
           const tm = mat(c, {roughness:.4}), lw = woodM(darker(c, .55)), ns = Math.max(1, Math.round(w/.62)), top = .75;
           [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(([a, b]) => g.add(rod([a*(w/2 - .08), 0, b*(d/2 - .08)], [a*(w/2 - .1), .715, b*(d/2 - .1)], .016, lw, .026)));
           g.add(rbox(w, .035, d, tm, 0, .715, 0, .012), box(w - .22, .07, d - .22, lw, 0, .645));
+          onTop();
           g.add(box(w*.7, .003, .32, fabric('#b9a58c'), 0, top, 0));
           for (let i = 0; i < ns; i++) [-1, 1].forEach(s => {
             const x = -w/2 + w/ns*(i + .5), z = s*(d/2 - .17);
@@ -380,6 +391,7 @@
         case 'roundtable': {
           const b = Math.min(.25, w*.3), lw = woodM('#4a3e33'), top = .75;
           g.add(lathe([[b, 0], [b, .015], [b*.8, .035], [.06, .12], [.045, .35], [.05, .6], [.12, .69], [.18, .715]], lw, 0, 0, 0, 40), cyl(w/2, w/2, .035, mat(c, {roughness:.4}), 0, .715, 0, 64));
+          onTop();
           const places = App.geom.roundTablePlaces(f.w);
           for (let k = 0; k < places; k++){ const a = k*Math.PI*2/places + .4, rr = w/2 - .17; plate(g, .11, Math.cos(a)*rr, top, Math.sin(a)*rr); }
           vase(g, 0, top, 0, .05, .18, '#e9e2d6', R);
@@ -389,7 +401,9 @@
           const cm = mat(c, {roughness:.45}), stone = mat('#dcd7cf', {roughness:.22}), n = Math.max(1, Math.round(w/.6)), fz = d/2 - .04;
           g.add(box(w - .01, .1, d - .1, '#4a4641', 0, 0, -.05), box(w, .72, d - .04, cm, 0, .1, -.02));
           fronts(g, -w/2, .64, w, .18, fz, n, 1, cm, 'bar'); fronts(g, -w/2, .1, w, .54, fz, n, 1, cm, 'bar', .56);
-          g.add(rbox(w + .01, .04, d, stone, 0, .82, 0, .004), box(w, .62, .01, mat('#efece6', {roughness:.3}), 0, .86, bz + .005));
+          g.add(rbox(w + .01, .04, d, stone, 0, .82, 0, .004));
+          onTop();
+          g.add(box(w, .62, .01, mat('#efece6', {roughness:.3}), 0, .86, bz + .005));
           g.add(box(w, .7, .33, cm, 0, 1.48, bz + .165)); fronts(g, -w/2, 1.48, w, .7, bz + .33, n, 1, cm, 'bar', 1.56);
           g.add(box(w - .04, .01, .02, glowMat('#fff7e6', '#ffe9c4', .8), 0, 1.47, bz + .29));
           for (const side of [-1,1]) lampSource(g,[side*w*.26,1.448,bz+.29],'#ffe5bc',1.55,2.2,[0,-1,.12],1.06);
@@ -409,6 +423,7 @@
             for (let k = 0; k < 5; k++){ const a = k*Math.PI*2/5; g.add(rot(box(.07, .014, .012, '#1c1c1c', x + Math.cos(a)*.1, .874, z + Math.sin(a)*.1), 0, -a)); }
             g.add(cyl(.02, .022, .018, '#222', x, .874, d/2 - .04, 20));
           });
+          onTop();
           g.add(rbox(w, .06, .5, sm, 0, 1.55, bz + .25, .01), box(.3, .72, .26, sm, 0, 1.61, bz + .13));
           g.add(rot(box(w - .02, .3, .008, mat('#15181b', {roughness:.05, metalness:.5}), 0, 1.58, bz + .38), -.9), box(.16, .012, .003, mat('#101214', {emissive:'#6fd0ff', emissiveIntensity:.6}), 0, 1.575, bz + .502));
           break;
@@ -418,6 +433,7 @@
           g.add(box(w, .008, d, st, 0, .862, 0));
           (two ? [-w*.23, w*.23] : [0]).forEach(x => g.add(shell(bw, bd, .02, .015, .04, st, x, .862, .03), box(bw - .03, .002, bd - .03, inner, x, .87, .03), cyl(.03, .03, .003, chrome(), x, .872, .03, 20)));
           const fx = two ? 0 : w*.3, cm = chrome();
+          onTop();
           g.add(cyl(.025, .028, .03, cm, fx, .87, bz + .06, 20), tube([[fx, .9, bz + .06], [fx, 1.12, bz + .06], [fx, 1.17, bz + .1], [fx, 1.14, bz + .18], [fx, 1.08, bz + .2]], .012, cm));
           g.add(rot(box(.012, .012, .09, cm, fx + .035, .98, bz + .09), -.3));
           break;
@@ -449,6 +465,7 @@
           g.add(rbox(w, .45, cd, vm, 0, .33, bz + cd/2, .008));
           fronts(g, -w/2 + .005, .335, w - .01, .44, d/2 - .04, nb, 2, vm, 'edge');
           g.add(rbox(w, .03, d, stone, 0, .78, 0, .006));
+          onTop();
           const rb = Math.min(.19, w/nb*.36);
           for (let i = 0; i < nb; i++){
             const x = nb === 1 ? 0 : (i ? w/4 : -w/4);
@@ -478,6 +495,7 @@
           const cer = ceramic(), h = .56, t = .07, cm = chrome();
           g.add(shell(w, d, h, t, .14, cer), box(w - .1, .12, d - .1, cer, 0, 0, 0), box(w - 2*t + .004, .004, d - 2*t + .004, mat('#bfe0ea', {roughness:.03, transparent:true, opacity:.6}), 0, .4, 0));
           const fx = w/2 - t/2;
+          onTop();
           g.add(tube([[fx, h - .02, 0], [fx, h + .1, 0], [fx - .06, h + .13, 0], [fx - .13, h + .09, 0]], .014, cm));
           [-1, 1].forEach(s => g.add(cyl(.02, .02, .04, cm, fx, h, s*.1, 16)));
           g.add(rot(rbox(.08, .16, .3, cer, -w/2 + t + .06, h - .12, 0, .04), 0, 0, -.5), rbox(.22, .05, .16, fabric('#e9e2d6'), fx - .05, h, d/2 - .1, .02));
@@ -520,6 +538,7 @@
           if (f.topShape || f.height !== undefined){ buildShapedTable(g, f, w, d, c); break; }
           const r = Math.min(w, d)/2, bm = blackMetal();
           g.add(lathe([[r*.55, 0], [r*.55, .012], [.03, .035], [.018, .3], [.025, .5], [.08, .52]], bm, 0, 0, 0, 40), cyl(r, r*.98, .025, mat(c, {roughness:.35}), 0, .52, 0, 48));
+          onTop();
           g.add(box(.16, .02, .12, '#4f6b8a', -r*.25, .545, 0));
           vase(g, r*.35, .545, -r*.1, .035, .12, '#e9e2d6', R, false);
           break;
@@ -542,6 +561,7 @@
           cab.rotation.y = Math.PI; cab.position.z = bz + cd/2; g.add(cab);                    // 柜门朝 -z，+z 侧留出吧台挑空
           g.add(rbox(w, .05, d, stone, 0, .84, 0, .006));
           [-1, 1].forEach(s => g.add(box(.04, .84, d, stone, s*(w/2 - .02), 0, 0)));             // 瀑布式侧板
+          onTop();
           g.add(lathe([[0, 0], [.06, 0], [.14, .06], [.15, .07]], mat('#6b543f', {roughness:.5, side:THREE.DoubleSide}), w*.22, .89, 0, 32));
           for (let k = 0; k < 4; k++) g.add(blob(.04, .04, .04, ['#d98c4a', '#9fbf5a', '#b5463a', '#e6c14f'][k], w*.22 + Math.cos(k*1.6)*.05, .935 + (k === 3 ? .04 : 0), Math.sin(k*1.6)*.05, 14));
           vase(g, -w*.25, .89, -.05, .05, .22, '#e9e2d6', R);
@@ -563,9 +583,18 @@
           break;
         }
         case 'tv': {
-          const th = w*.5625, yb = 1.2 - th/2, z = bz + .03;
-          g.add(rbox(w*.6, th*.6, .03, '#222', 0, yb + th*.2, bz + .015, .01));
-          g.add(rbox(w, th, .025, mat('#18181a', {roughness:.4, metalness:.3}), 0, yb, z + .01, .004), box(w - .016, th - .022, .002, screenMat('#1f2b3a'), 0, yb + .014, z + .0235), box(.04, .006, .002, '#8a8a8e', 0, yb + .004, z + .0235));
+          const th = M(elevation.height), standing = f.placement?.kind === 'surface';
+          const yb = standing ? M(App.furnitureHeight.standHeight) : 0, z = standing ? 0 : bz + .04;
+          if (standing){
+            const foot = App.furnitureHeight.standFootprint(f);
+            g.add(box(M(foot.w), .012, M(foot.d), '#303030'), box(Math.min(w*.18,.22), yb-.012, .032, '#262626', 0, .012));
+          } else {
+            g.add(rbox(w*.6, th*.6, .03, '#222', 0, th*.2, bz + .015, .01));
+          }
+          const trim = Math.min(th*.9 / .022, w*.9 / .016, 1);
+          g.add(rbox(w, th, .025, mat('#18181a', {roughness:.4, metalness:.3}), 0, yb, z, .004),
+            box(w-.016*trim, th-.022*trim, .002, screenMat('#1f2b3a'), 0, yb+.014*trim, z+.0135),
+            box(Math.min(w*.1,.04), .006*trim, .002, '#8a8a8e', 0, yb+.004*trim, z+.0135));
           break;
         }
         case 'aircon': {
@@ -640,6 +669,7 @@
           }
           g.add(rot(box(w*.42, .18, .012, pk, 0, .84, kz + .012), -.25));
           [-.06, 0, .06].forEach(x => g.add(box(.025, .012, .07, mat('#c9a35a', {metalness:.9, roughness:.3}), x, .05, kz + .03)));
+          onTop();
           const mt = cyl(.0, .05, .2, woodM('#5a3e2b'), w*.3, h + .03, bz + bd/2, 4); mt.rotation.y = Math.PI/4; g.add(mt);
           g.add(rot(box(.14, .18, .015, woodM('#c9a27a'), -w*.3, h + .03, bz + .06), -.15), rot(box(.11, .14, .002, '#9fb3c2', -w*.3, h + .05, bz + .07), -.15));
           break;
@@ -657,7 +687,24 @@
         }
         default: g.add(box(w, .8, d, c));
       }
-      g.position.set(wx(f.cx), 0, wz(f.cy));
+      // Convert legacy floor-referenced geometry into body-local coordinates once.
+      // Surface-mounted decorations translate with the top but keep their own dimensions.
+      if (f.type !== 'tv' && (datum.base !== 0 || elevation.height !== datum.height)){
+        const base = M(datum.base), ratio = elevation.height / datum.height;
+        const topShift = M(elevation.height - datum.height) - base;
+        const body = new THREE.Group();
+        for (const [i,child] of [...g.children].entries()){
+          if (i < accessories) body.add(child);
+          else child.position.y += topShift;
+        }
+        body.scale.y = ratio;
+        body.position.y = -base*ratio;
+        g.add(body);
+        for (const [i,source] of (g.userData.emitters ?? []).entries()){
+          source.position.y = i < accessoryLights ? (source.position.y-base)*ratio : source.position.y+topShift;
+        }
+      }
+      g.position.set(wx(f.cx), M(elevation.base), wz(f.cy));
       g.rotation.y = -f.rot * Math.PI/180;       // 平面顺时针旋转 → 绕 Y 轴负向
       g.userData.fid = f.id;
       return g;

@@ -44,6 +44,68 @@ test('drawing import still validates placement and preserves supported geometry'
   ]);
 });
 
+test('drawings preserve relative mounting and reusable assets carry only body dimensions', () => {
+  const bounds = {x:0,y:0,w:4000,h:4000};
+  const cabinet = {type:'tvstand',id:'support',cx:2000,cy:450,w:1800,d:400,rot:0};
+  const placement = {kind:'surface',hostId:cabinet.id,surface:'top',x:0,y:0,rotation:0};
+  const originalHeight = {value:null,source:'ai'};
+  const tv = {type:'tv',name:'TV',cx:2000,cy:450,w:1100,d:70,rot:0,bodyHeight:620,heightSource:'spec',
+    placement,baseElevation:600,baseSource:'drawing',elevationOrigin:{height:originalHeight,base:{value:460,source:'drawing'}}};
+  const imported = validateImportedFurniture([tv,cabinet],bounds);
+  assert.deepEqual(imported[0],tv);
+  assert.equal(imported[1].id,'support');
+  assert.equal(imported[1].cabinetOnly,true);
+  const generated = parsePatch(JSON.stringify({ops:[],furniture:[tv]}));
+  assert.deepEqual(generated.furniture,[{type:'tv',name:'TV',w:1100,d:70,rot:0,bodyHeight:620,heightSource:'spec',
+    elevationOrigin:{height:originalHeight}}]);
+  const invalid = validateImportedFurniture([{...tv,elevationOrigin:{height:{value:0},base:{value:null,source:'unknown'}}}],bounds);
+  assert.deepEqual(invalid[0].elevationOrigin,{base:{value:null}});
+  assert.throws(() => parsePatch(JSON.stringify({ops:[],furniture:[{...tv,bodyHeight:-1}]})), /尺寸/);
+});
+
+test('legacy TV consoles migrate once with the original screen geometry and stable unique IDs', () => {
+  const {migrateLegacyTVStands:migrate}=globalThis.InteriorFurnitureHeight;
+  const old={id:'console',type:'tvstand',cx:1000,cy:2000,w:2000,d:400,rot:90,baseElevation:90,bodyHeight:640};
+  const occupied={id:'tv-console',type:'chair'};
+  const input=[old,occupied], result=migrate(input), [cabinet,tv]=result;
+  assert.deepEqual(cabinet,{...old,cabinetOnly:true});
+  assert.equal(old.cabinetOnly,undefined);
+  assert.deepEqual([tv.type,tv.cx,tv.cy,tv.rot,tv.w,tv.d,tv.bodyHeight,tv.baseElevation],
+    ['tv',1170,2000,90,1450,80,840,1180]);
+  assert.notEqual(tv.id,occupied.id);
+  assert.deepEqual(migrate(input),result);
+  assert.equal(migrate(result),result);
+  assert.equal(result[2],occupied);
+
+  const snapshot=[{type:'tvstand',cx:3590,cy:4430,w:3025,d:215}];
+  const [rawCabinet,rawTV]=migrate(snapshot);
+  assert.ok(rawCabinet.id && rawTV.id && rawCabinet.id!==rawTV.id);
+  assert.deepEqual([rawTV.cx,rawTV.cy,rawTV.baseElevation],[3590,4352.5,950]);
+  assert.deepEqual(migrate(snapshot),[rawCabinet,rawTV]);
+  const fresh=validateImportedFurniture([{...snapshot[0],rot:0}],{x:0,y:0,w:5000,h:5000});
+  assert.equal(migrate(fresh),fresh);
+});
+
+test('legacy screen matching preserves an existing TV and distinguishes separate displays', () => {
+  const {migrateLegacyTVStands:migrate}=globalThis.InteriorFurnitureHeight;
+  const cabinet={id:'c',type:'tvstand',cx:2000,cy:500,w:2400,d:400,rot:0};
+  const tv={id:'display',name:'用户电视',type:'tv',cx:2000,cy:330,w:1450,d:80,rot:0};
+  const mounted={...tv,placement:{kind:'wall',hostId:'wall-123',side:1,along:1000,centerHeight:1200}};
+  const seated={...tv,cy:500,baseElevation:500,placement:{kind:'surface',surface:'top',hostId:'c',x:0,y:0,rotation:0}};
+  for (const existing of [tv,mounted,seated]){
+    const result=migrate([existing,cabinet]);
+    assert.equal(result.length,2);
+    assert.equal(result[0],existing);
+    assert.equal(result[1].cabinetOnly,true);
+  }
+  for (const distinct of [{rot:180},{baseElevation:2000},{cy:1200},{cx:3200}]){
+    const other={...tv,...distinct};
+    const result=migrate([cabinet,other]);
+    assert.equal(result.filter(item=>item.type==='tv').length,2);
+    assert.equal(result[2],other);
+  }
+});
+
 test('catalog types accepted in the browser are supported by the import validator', () => {
   const {FURNITURE_CATALOG, ceilingTypes} = globalThis.InteriorFurnitureCatalog;
   const catalogTypes = [...new Set(FURNITURE_CATALOG.flatMap(category =>

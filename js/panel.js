@@ -37,11 +37,16 @@
   /* ======================= 右侧面板 ======================= */
 
   function renderPanel(){
+    App.furniturePlacementUI?.activePick();
     renderFab();
     const p = App.core.$('#panel');
     if (App.ceilingEditor?.active() && App.store.ui.ceilingPreview){ App.ceilingEditor.renderPanel(); return; }
     if (App.store.ui.sel?.kind === 'furn'){ const f = App.store.getF(App.store.ui.sel.id); if (f){ p.innerHTML = furnPanel(f); bindFurnPanel(f); return; } }
     if (App.ceilingEditor?.active()){ App.ceilingEditor.renderPanel(); return; }
+    if (App.store.ui.sel?.kind === 'window'){
+      const content = App.windowHeight?.panel(App.store.ui.sel);
+      if (content){ p.innerHTML = content; App.windowHeight.bind(App.store.ui.sel); return; }
+    }
     if (App.store.ui.sel?.kind === 'room'){ const r = App.plan.roomDef(App.store.ui.sel.id); if (r){ p.innerHTML = roomPanel(r); bindRoomPanel(); return; } }
     if (App.store.ui.sel?.kind === 'wall'){ const w = App.plan.wallOf(App.store.ui.sel.id); if (w){ p.innerHTML = wallPanel(App.store.ui.sel.id); bindWallPanel(App.store.ui.sel.id); return; } }
     p.innerHTML = overviewPanel(); bindOverview();
@@ -137,12 +142,13 @@
   function renderFab(){
     const fab = App.core.$('#fab'), f = App.store.ui.sel?.kind === 'furn' && App.store.getF(App.store.ui.sel.id), r = App.store.ui.sel?.kind === 'room' && App.plan.roomDef(App.store.ui.sel.id);
     fab.classList.toggle('has-ceiling-item',App.ceilingFurniture.is(f) && !App.store.ui.ceilingPreview);
-    if (!f && !r){ fab.classList.remove('show'); return; }
+    const windowSelected = App.store.ui.sel?.kind === 'window';
+    if (!f && !r && !windowSelected){ fab.classList.remove('show'); return; }
     fab.innerHTML = f
       ? `<span class="name">${App.core.esc(App.core.nm(f.name))}</span><button class="btn" data-a="rotL">↺</button><button class="btn" data-a="rotR">↻ ${App.core.tr('旋转','Rotate')}</button>
        <button class="btn" data-a="dup">${App.core.tr('复制','Duplicate')}</button><button class="btn danger" data-a="del">${App.core.tr('删除','Delete')}</button><span class="sep"></span>
        <button class="btn narrow-only" data-a="prop">${App.core.tr('属性','Properties')}</button><button class="btn" data-a="done">${App.core.tr('完成','Done')}</button>`
-      : `<span class="name">${App.core.esc(App.core.nm(App.store.roomState(r.id).name))}</span><button class="btn narrow-only" data-a="prop">${App.core.tr('房间属性','Room properties')}</button><button class="btn" data-a="done">${App.core.tr('完成','Done')}</button>`;
+      : `<span class="name">${windowSelected ? App.core.tr('窗','Window') : App.core.esc(App.core.nm(App.store.roomState(r.id).name))}</span><button class="btn narrow-only" data-a="prop">${windowSelected ? App.core.tr('窗属性','Window properties') : App.core.tr('房间属性','Room properties')}</button><button class="btn" data-a="done">${App.core.tr('完成','Done')}</button>`;
     fab.classList.add('show');
     fab.querySelectorAll('[data-a]').forEach(b => b.onclick = () => ({
       rotL:() => App.interact.rotateSel(-90), rotR:() => App.interact.rotateSel(90), dup:App.interact.duplicateSel, del:App.interact.deleteSel,
@@ -289,6 +295,7 @@
     <div class="actions"><button class="btn primary" id="enterRoomBtn">${App.core.tr('进入房间','Enter room')}</button></div></section>
   <section><h3>${tr('地面材料','Flooring')} <small>${tr('点击价格修改','Click a price to edit')}</small></h3><div class="mats">${mats}</div>
     <div class="total"><span>${tr('材料估价','Estimated cost')}</span><b data-room-floor-estimate aria-live="polite">${formatYuan(flooringCost(a, info.price))}</b></div></section>
+  ${App.windowHeight?.panel({kind:'room',id:r.id}) || ''}
   ${ceilingRoomSection(r)}
   <section><h3>${App.core.tr('房间效果图','Room render')} ${latest ? `<small>${App.core.tr('最近一张','Latest')}</small>` : ''}</h3>${shotHtml}</section>
   <section><h3>${App.geom.componentCount(inside) ? App.core.tr('房间内家具和构件','Furniture and components in room') : App.core.tr('房间内家具','Furniture in room')} <small>${App.core.tr(`${inside.length} 件`, `${inside.length} items`)}</small></h3>
@@ -347,6 +354,7 @@
     const id = App.store.ui.sel.id;
     const room = App.plan.roomDef(id);
     bindCeilingRoom(room);
+    App.windowHeight?.bind({kind:'room',id});
     App.core.$('#rName').onchange = e => App.store.mutate(() => App.store.roomState(id).name = e.target.value.trim() || App.store.roomState(id).name);
     document.querySelectorAll('#panel [data-mat]').forEach(b => b.onclick = () => App.store.mutate(() => App.store.roomState(id).mat = App.plan.matKey(b.dataset.mat)));
     const estimate = App.core.$('[data-room-floor-estimate]');
@@ -385,9 +393,11 @@
       : f.w*f.d * (circular ? Math.PI/4 : 1);
     return `<section><h3>${component ? App.core.tr('构件属性','Component') : App.core.tr('家具属性','Furniture')}</h3>
     <div class="form">
+      ${App.furniturePlacementUI?.overlapSelector(f) || ''}
       <label class="full">${App.core.tr('名称','Name')}<input id="fName" value="${App.core.esc(App.core.nm(f.name))}"></label>
       <label>${App.core.tr('宽','Width')} (mm)<input type="number" id="fW" value="${f.w}" min="${mounted?1:50}" step="${mounted?'any':10}"></label>
       <label>${App.core.tr('深','Depth')} (mm)<input type="number" id="fD" value="${f.d}" min="${mounted?1:50}" step="${mounted?'any':10}"></label>
+      ${App.furniturePlacementUI?.heightFields(f) || ''}
       <label>${App.core.tr('中心','Center')} X (mm)<input type="number" id="fX" value="${mounted?f.cx:Math.round(f.cx)}" step="${mounted?'any':10}"></label>
       <label>${App.core.tr('中心','Center')} Y (mm)<input type="number" id="fY" value="${mounted?f.cy:Math.round(f.cy)}" step="${mounted?'any':10}"></label>
       <label>${App.core.tr('旋转','Rotation')} (°)<input type="number" id="fR" value="${f.rot}" step="${mounted?'any':15}"></label>
@@ -399,28 +409,31 @@
         <option value="">${App.core.tr('家具库默认','Library default')}</option>
         <option value="rect" ${f.topShape === 'rect' ? 'selected' : ''}>${App.core.tr('矩形','Rectangle')}</option>
         <option value="round" ${f.topShape === 'round' ? 'selected' : ''}>${App.core.tr('圆形','Round')}</option>
-        <option value="oval" ${f.topShape === 'oval' ? 'selected' : ''}>${App.core.tr('椭圆','Oval')}</option></select></label>
-        <label>${App.core.tr('台面高度','Top height')} (mm)<input type="number" id="fHeight" value="${f.height ?? ''}" placeholder="${App.geom.tableHeight(f)}" min="200" max="800" step="any"></label>` : ''}
+        <option value="oval" ${f.topShape === 'oval' ? 'selected' : ''}>${App.core.tr('椭圆','Oval')}</option></select></label>` : ''}
     </div>
     <div class="muted" style="margin-top:8px">${mounted?App.core.tr('顶面投影面积','Ceiling footprint'):App.core.tr('占地面积','Footprint')} ${App.geom.fmt(footprint/1e6)} m²${component
-        ? App.core.tr(` · ${f.parts.length} 个部件 · 最高点 ${Math.round(Math.max(...f.parts.map(p => p.y + p.h)))} mm`,
-          ` · ${f.parts.length} parts · max elevation ${Math.round(Math.max(...f.parts.map(p => p.y + p.h)))} mm`) : ''}</div>
+        ? App.core.tr(` · ${f.parts.length} 个部件`,` · ${f.parts.length} parts`) : ''}</div>
     ${App.interact.furnitureWarnings(f).map(message => `<p class="muted" role="status" style="margin:6px 0 0">${App.core.esc(message)}</p>`).join('')}
     <div class="actions">
       <button class="btn" id="aRot">${App.core.tr('旋转 90°','Rotate 90°')}</button><button class="btn" id="aDup">${App.core.tr('复制','Duplicate')}</button>
       <button class="btn" id="aTop">${App.core.tr('置于顶层','Bring to front')}</button><button class="btn" id="aBot">${App.core.tr('置于底层','Send to back')}</button>
       <button class="btn danger" id="aDel">${App.core.tr('删除','Delete')}</button><button class="btn" id="back">${App.core.tr('← 返回','← Back')}</button>
     </div></section>
+  <section id="fPlacement"><h3>${App.core.tr('正面视图','Front view')}</h3>
+    ${App.furnitureElevation.render(f)}
+    ${App.furniturePlacementUI.placementControls(f)}
+  </section>
   ${mountingPanel(f)}
   <section class="muted" style="font-size:12px">${App.core.tr('拖动移动；拖动上方圆点旋转；拖动右下角方块调整尺寸。开启「贴墙吸附」后靠近墙面会自动贴齐。', 'Drag to move; drag the top dot to rotate; drag the bottom-right square to resize. With "Wall snap" on, items snap flush to nearby walls.')}</section>`;
   }
   function bindFurnPanel(f){
+    App.furniturePlacementUI?.bind(f);
     const mounted=App.ceilingFurniture.is(f);
     const upd=(fn,move=false)=>{
       const current=App.store.getF(f.id);
       if(!current)return;
-      if(!mounted){App.store.mutate(()=>fn(current));return;}
       try{
+        if(!mounted){App.store.mutate(()=>fn(current));return;}
         let next={...current,ceiling:{...current.ceiling}};
         fn(next);
         if(move){
@@ -441,7 +454,9 @@
     App.core.$('#fName').onchange = e => upd(g => g.name = e.target.value.trim() || g.name);
     num('#fW',(g,v)=>g.w=mounted?v:Math.max(50,Math.round(v)));
     num('#fD',(g,v)=>g.d=mounted?v:Math.max(50,Math.round(v)));
-    num('#fX',(g,v)=>g.cx=v,true);num('#fY',(g,v)=>g.cy=v,true);num('#fR',(g,v)=>g.rot=App.geom.norm(v));
+    num('#fX',(g,v)=>{if(mounted)g.cx=v;else App.placement.move(g,v,g.cy);},true);
+    num('#fY',(g,v)=>{if(mounted)g.cy=v;else App.placement.move(g,g.cx,v);},true);
+    num('#fR',(g,v)=>{if(mounted)g.rot=App.geom.norm(v);else App.placement.rotate(g,App.geom.norm(v));});
     const mountZone=App.core.$('#fMountZone');
     if(mountZone)mountZone.onchange=()=>upd(g=>{if(mountZone.value)g.ceiling.zoneId=mountZone.value;else delete g.ceiling.zoneId;});
     for(const [id,key] of [['#fHang','hang'],['#fKelvin','kelvin'],['#fIntensity','intensity'],['#fTilt','tilt']]){
@@ -452,11 +467,6 @@
     if (App.core.$('#fTopShape')) App.core.$('#fTopShape').onchange = e => upd(g => {
       if (e.target.value) g.topShape = e.target.value;
       else delete g.topShape;
-    });
-    if (App.core.$('#fHeight')) App.core.$('#fHeight').onchange = e => upd(g => {
-      const height = e.target.valueAsNumber;
-      if (Number.isFinite(height)) g.height = Math.min(800, Math.max(200, height));
-      else delete g.height;
     });
     App.core.$('#aRot').onclick = () => App.interact.rotateSel(90);
     App.core.$('#aDup').onclick = App.interact.duplicateSel;

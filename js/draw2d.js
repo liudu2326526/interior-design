@@ -60,7 +60,8 @@
     [...rooms.filter(room => room.outdoor), ...rooms.filter(room => !room.outdoor)].forEach(r => {
       const fill = r.outdoor ? '#d3e2c9' : App.geom.patURL(App.store.roomState(r.id).mat);
       const title = App.core.esc(`${App.core.nm(App.store.roomState(r.id).name)} · ${App.geom.fmt(App.geom.roomArea(r))} m²`);
-      const shape = roomShape(r, `class="room" data-room="${App.core.esc(r.id)}" fill="${fill}"`);
+      const surface = App.placement.isSurface(r) ? ' data-support-surface' : '';
+      const shape = roomShape(r, `class="room" data-room="${App.core.esc(r.id)}"${surface} fill="${fill}"`);
       s += `<g role="img" aria-label="${title}"><title>${title}</title>${shape}</g>`;
     });
     const sill = ([a,b,c,d]) => `<rect x="${a}" y="${b}" width="${c-a}" height="${d-b}" fill="#e2dacb" stroke="#b9b0a0" stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
@@ -70,8 +71,9 @@
 
   function furnitureShape(f){ return f.type === 'component' ? App.geom.componentSVG(f) : App.geom.furnSVG(f.type,f.w,f.d,f.color,f); }
   function renderFurn(){
-    const regular = [], mounted = [];
-    for (const f of App.store.state.furniture){
+    const regular=[], mounted=[], items=App.store.state.furniture;
+    const supports=items.map((item,index)=>({item,index})).filter(({item})=>App.placement.isSurface(item));
+    for (const [index,f] of items.entries()){
       const top = App.ceilingFurniture?.is(f);
       if (top && App.store.ui.ceilingPreview) continue;
       const name = App.core.nm(f.name);
@@ -85,12 +87,27 @@
       const shape = top
         ? `<g data-mounted-symbol="${App.core.esc(f.type)}" data-length="${f.w}" data-width="${f.d}" transform="${App.ceilingEditor.symbolScale(f.type,f.w,f.d,App.store.view.s)}"><rect x="-50" y="-50" width="100" height="100" fill="transparent"/>${App.ceilingEditor.fixtureSymbol(f.type,f.color)}</g>`
         : furnitureShape(f);
-      (top ? mounted : regular).push(`<g class="furn" data-fid="${App.core.esc(f.id)}" role="img" aria-label="${title}"
-        transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})"><title>${title}</title>${shape}${label}</g>`);
+      const surface = App.placement.isSurface(f) ? ' data-support-surface' : '';
+      const markup=`<g class="furn" data-fid="${App.core.esc(f.id)}"${surface} role="img" aria-label="${title}"
+        transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})"><title>${title}</title>${shape}${label}</g>`;
+      if (top) mounted.push(markup);
+      else {
+        let order=index;
+        if (f.type==='tv'){
+          const tvTop=App.placement.elevation(f).top;
+          for (const {item,index:hostIndex} of supports){
+            if (hostIndex>index && (item.type==='tvstand' || f.placement?.hostId===item.id) &&
+                App.placement.elevation(item).top<tvTop && App.placement.overlaps(f,item)) order=hostIndex+.5;
+          }
+        }
+        regular.push({markup,order});
+      }
     }
     const visible=App.store.ui.layers.furn?'inline':'none';
     const floor=App.core.$('#gFurn'),ceiling=App.core.$('#gMountedFurniture');
-    floor.setAttribute('display',visible);floor.innerHTML=regular.join('');
+    // Preserve the user's stacking order, with the screen visible over its console.
+    regular.sort((a,b)=>a.order-b.order);
+    floor.setAttribute('display',visible);floor.innerHTML=regular.map(item=>item.markup).join('');
     ceiling.setAttribute('display',visible);ceiling.innerHTML=mounted.join('');
     mountedScale=App.store.view.s;
   }
@@ -121,19 +138,21 @@
     }).join('');
   }
 
-  function openingsMarkup(wins, doors, slides, bounds, showEntry = true){
+  function openingsMarkup(wins, doors, slides, bounds, showEntry = true, selectable = false){
     const WS = 'stroke="#4f7394" stroke-width="1" vector-effect="non-scaling-stroke"';
     let s = '';
-    wins.forEach(([x0,y0,x1,y1,curve]) => {
+    wins.forEach(([x0,y0,x1,y1,curve], index) => {
+      if (selectable) s += `<g data-window-id="win${index}" class="window"><title>${App.core.tr('窗','Window')} ${index + 1}</title>`;
       if (curve){
         s += `<path d="${curveBandPath(curve)}" fill="#f7fbfd" ${WS}/>`;
         for (const t of [-1/6, 1/6]) s += `<path d="${curveLinePath(curve, curve.thickness * t)}" fill="none" ${WS}/>`;
-        return;
+      } else {
+        const w = x1-x0, h = y1-y0;
+        s += `<rect x="${x0}" y="${y0}" width="${w}" height="${h}" fill="#f7fbfd" ${WS}/>`;
+        if (w >= h) [1/3,2/3].forEach(t => s += `<line x1="${x0}" y1="${y0+h*t}" x2="${x1}" y2="${y0+h*t}" ${WS}/>`);
+        else [1/3,2/3].forEach(t => s += `<line x1="${x0+w*t}" y1="${y0}" x2="${x0+w*t}" y2="${y1}" ${WS}/>`);
       }
-      const w = x1-x0, h = y1-y0;
-      s += `<rect x="${x0}" y="${y0}" width="${w}" height="${h}" fill="#f7fbfd" ${WS}/>`;
-      if (w >= h) [1/3,2/3].forEach(t => s += `<line x1="${x0}" y1="${y0+h*t}" x2="${x1}" y2="${y0+h*t}" ${WS}/>`);
-      else [1/3,2/3].forEach(t => s += `<line x1="${x0+w*t}" y1="${y0}" x2="${x0+w*t}" y2="${y1}" ${WS}/>`);
+      if (selectable) s += '</g>';
     });
     const DS = 'stroke="#3d3a34" stroke-width="1" vector-effect="non-scaling-stroke"';
     doors.forEach(d => {
@@ -165,7 +184,7 @@
 
   function renderOpenings(){
     const {WINS, DOORS, SLIDES, BOUNDS} = App.store;
-    App.core.$('#gOpen').innerHTML = openingsMarkup(WINS, DOORS, SLIDES, BOUNDS);
+    App.core.$('#gOpen').innerHTML = openingsMarkup(WINS, DOORS, SLIDES, BOUNDS, true, true);
   }
 
   function renderLabels(){
@@ -247,6 +266,9 @@
         <rect data-handle="size" x="${sx-5*hs*k}" y="${sy-5*hs*k}" width="${10*hs*k}" height="${10*hs*k}" fill="#b5653a"><title>${App.core.tr('拖动调整尺寸','Drag to resize')}</title></rect></g>`;
 
       }
+    } else if (App.store.ui.sel?.kind === 'window'){
+      const win = App.store.WINS[Number(App.store.ui.sel.id.slice(3))];
+      if (win) s += wallShape([...win.slice(0, 4), null, null, win[4]], 'fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke" pointer-events="none"');
     } else if (App.store.ui.sel?.kind === 'room'){
       const r = App.plan.roomDef(App.store.ui.sel.id);
       if (r) s += roomShape(r, 'fill="rgba(181,101,58,.08)" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke" pointer-events="none"');

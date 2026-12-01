@@ -156,6 +156,32 @@ test('checkPlan caps the pairwise room overlap scan for implausible room counts'
   assert.ok(issues.length <= 12);
 });
 
+test('window clearance reaches the drawing reviewer without treating default heights as measured', () => {
+  const plan = basePlan({
+    walls:[[4290,0,4480,2200,'e']],
+    wins:[[4290,190,4480,1510]],
+    rooms:[{id:'bed',name:'北卧室',poly:rect(4480,0,3700,3000)}],
+  });
+  const furniture = [{type:'wardrobe',name:'固定柜体',cx:4790,cy:1345,w:1475,d:600,rot:270}];
+  const check = checkPlan(plan, furniture);
+  const message = buildReviewMessage({plan, furniture, check});
+  assert.match(message, /北卧室[^\n]*固定柜体[^\n]*窗/);
+  assert.match(message, /2200[^\n]*模型默认/);
+  assert.match(message, /窗台[^\n]*未标/);
+  assert.match(message, /"advisories"/);
+
+  plan.windowHeights = {win0:{sill:900,head:2400,sillSource:'drawing',headSource:'drawing'}};
+  const measured = {...furniture[0],baseElevation:0,baseSource:'drawing',heightSource:'drawing'};
+  const findings = globalThis.InteriorWindowFurnitureReview.inspect(plan, [
+    {...measured,bodyHeight:2200},
+    {...measured,bodyHeight:750},
+    {...measured,bodyHeight:2200,cx:7410},
+  ]);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].certainty, 'documented');
+  assert.equal(findings[0].verticalOverlapMm, 1300);
+});
+
 test('buildReviewMessage contains every required section and the output contract', () => {
   const plan = { name: '示例', rooms: [{ id: 'living', name: '客厅' }] };
   const furniture = [{ type: 'bed', name: '床', cx: 1, cy: 2, w: 3, d: 4, rot: 0 }];
@@ -205,9 +231,11 @@ test('parseReviewReply drops fixed on match, drops invalid fixed, truncates summ
   const plan = basePlan();
   const matched = parseReviewReply(JSON.stringify({
     verdict: 'match', summary: '一致', issues: [{ where: '门', detail: '不应保留' }], fixed: { plan: basePlan() },
+    advisories: [{where:'北卧西窗', detail:'柜顶和窗台标高待复尺'}],
   }), { plan, furniture: [] });
   assert.equal(matched.verdict, 'match');
   assert.deepEqual(matched.issues, [], 'match 时不应带 issues');
+  assert.deepEqual(matched.advisories, [{where:'北卧西窗', detail:'柜顶和窗台标高待复尺'}]);
   assert.equal(matched.fixed, null);
 
   const invalid = parseReviewReply(JSON.stringify({
@@ -220,7 +248,7 @@ test('parseReviewReply drops fixed on match, drops invalid fixed, truncates summ
 
   // differ 但既没有 issues 也没有可用 fixed：无法展示任何差异，按不可用处理
   assert.throws(
-    () => parseReviewReply(JSON.stringify({ verdict: 'differ', summary: 'x', issues: [] }), { plan, furniture: [] }),
+    () => parseReviewReply(JSON.stringify({ verdict: 'differ', summary: 'x', issues: [], advisories:['窗台待复尺'] }), { plan, furniture: [] }),
     error => error.name === 'ReviewParseError',
   );
 

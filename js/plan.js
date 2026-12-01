@@ -60,6 +60,7 @@
   /* ---------- Plan 校验 / 安装（与 lib/codex/plan.mjs 的 validatePlan 口径一致） ---------- */
   const WALL_KINDS = ['e', 'b', 'n', 'low'];
   const DEFAULT_WALL_HEIGHT = 2800, DEFAULT_LOW_WALL_HEIGHT = 1000;
+  const doorHead = opening => opening.v === true ? 2400 : 2100;
   const wallHeight = wall => wall[5] ?? (wall[4] === 'low' ? DEFAULT_LOW_WALL_HEIGHT : DEFAULT_WALL_HEIGHT);
 
   /**
@@ -105,16 +106,31 @@
       walls.push(wall);
     });
 
-    const wins = [];
+    const wins = [], windowIndices = new Map();
+    let windowHeights;
     if (Array.isArray(raw.wins)) raw.wins.forEach((w, i) => {
       if (App.geom.isCurvedSpan(w)){
-        if (App.geom.curvedSpan(w)) wins.push(App.geom.arcFields(w));
+        if (App.geom.curvedSpan(w)){ windowIndices.set(i,wins.length); wins.push(App.geom.arcFields(w)); }
         else errors.push(App.core.tr(`弧形窗 ${i} 数据无效`, `Curved window ${i} is invalid`));
         return;
       }
       const r = App.geom.normRect(Array.isArray(w) ? w : w && w.rect);
-      if (r) wins.push(r);
+      if (r){ windowIndices.set(i,wins.length); wins.push(r); }
     });
+
+    if (raw.windowHeights !== undefined){
+      try {
+        const source=App.windowHeight.normalizeMap(raw.windowHeights,raw.wins?.length ?? 0);
+        if (source){
+          windowHeights={};
+          for (const [id,values] of Object.entries(source)){
+            const index=windowIndices.get(Number(id.slice(3)));
+            if (index===undefined) throw new Error('标高对应的窗轮廓无效');
+            windowHeights['win'+index]=values;
+          }
+        }
+      } catch(error){ return {ok:false,plan:null,errors:errors.concat(error.message)}; }
+    }
 
     const doors = [];
     if (Array.isArray(raw.doors)) raw.doors.forEach(d => {
@@ -140,6 +156,7 @@
     });
 
     const rooms = [], ids = new Set();
+    let invalidBay=false;
     if (Array.isArray(raw.rooms)) raw.rooms.forEach((r, i) => {
       if (!r || typeof r !== 'object') return;
       let poly = App.geom.normPoly(r.poly);
@@ -159,7 +176,7 @@
       if (r.outdoor === true){
         room.outdoor = true;
       } else if (r.bay && typeof r.bay === 'object' && !Array.isArray(r.bay)){
-        const {roomId, openingEdges, sillHeight} = r.bay;
+        const {roomId, openingEdges} = r.bay;
         room.bay = {};
         room.counted = false;
         if (typeof roomId === 'string' && roomId.trim() && roomId.trim() !== id) room.bay.roomId = roomId.trim().slice(0, 120);
@@ -167,7 +184,8 @@
           const valid = openingEdges.filter(edge => Number.isInteger(edge) && edge >= 0 && edge < poly.length);
           if (valid.length) room.bay.openingEdges = [...new Set(valid)];
         }
-        if (Number.isFinite(sillHeight) && sillHeight > 0 && sillHeight <= 2500) room.bay.sillHeight = sillHeight;
+        try { Object.assign(room.bay,App.windowHeight.normalizeBay(r.bay)); }
+        catch(error){ errors.push(error.message); invalidBay=true; }
       }
       if (r.arcs !== undefined){
         const edges = new Set(), arcs = [];
@@ -186,6 +204,7 @@
       }
       rooms.push(room);
     });
+    if (invalidBay) return {ok:false,plan:null,errors};
     if (!rooms.length) return {ok:false, plan:null, errors:errors.concat(App.core.tr('方案至少需要一个房间', 'A plan needs at least one room'))};
 
     let bounds = null;
@@ -194,12 +213,21 @@
       if (b.every(Number.isFinite) && b[2] > 0 && b[3] > 0) bounds = {x:b[0], y:b[1], w:b[2], h:b[3]};
     }
 
+    let wallMountIds;
+    if (raw.wallMountIds !== undefined){
+      if (walls.length!==raw.walls?.length) return {ok:false,plan:null,errors:errors.concat('带挂装关系的墙体几何无效')};
+      wallMountIds=App.furnitureHeight.normalizeWallIds(raw.wallMountIds,walls.length);
+    }
     const plan = {
       version: 1,
       name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : App.core.tr('未命名方案', 'Untitled plan'),
       bounds: bounds || planExtentOf({walls, wins, rooms}),
       walls, wins, doors, slides, rooms, materials,
+      ...(windowHeights ? {windowHeights} : {}),
+      ...(wallMountIds ? {wallMountIds} : {}),
     };
+    try { App.windowHeight.validateScene(plan,null,[],true); }
+    catch(error){ return {ok:false,plan:null,errors:errors.concat(error.message)}; }
     return {ok:true, plan, errors};
   }
 
@@ -252,7 +280,7 @@
   const wallOf = id => validWallId(id) ? App.store.WALLS[+id.slice(1)] : null;
 
   Object.assign(App.plan, {
-    FALLBACK_PLAN, DEFAULT_WALL_HEIGHT, wallHeight, sanitizePlan, validWallId, matKey, matInfo,
+    FALLBACK_PLAN, DEFAULT_WALL_HEIGHT, wallHeight, doorHead, sanitizePlan, validWallId, matKey, matInfo,
     roomDef, wallOf, groupSwingDoors,
   });
 })();

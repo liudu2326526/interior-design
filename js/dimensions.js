@@ -427,6 +427,23 @@
     setStatus(tr('已记录原图尺寸', 'Drawing dimension recorded'));
   }
 
+  function windowReviewNotice(result){
+    if (result.windowReviewUnavailable) return tr('贴窗家具复核未完成。','The window and furniture check could not be completed.');
+    const issues = result.windowFurnitureIssues;
+    if (!issues?.length) return '';
+    const first = issues.find(issue => issue.certainty === 'documented') || issues[0];
+    const item = App.store.state.furniture[first.furnitureIndex];
+    const name = item?.name ? nm(item.name) : tr('家具','Furniture');
+    const windowNumber = first.windowIndex + 1;
+    const notice = first.certainty === 'documented'
+      ? tr(`${name}靠近窗 ${windowNumber}，其高度与窗洞范围重叠，请核对摆放。`,
+        `${name} is near window ${windowNumber} and overlaps the opening in height. Check its placement.`)
+      : tr(`${name}靠近窗 ${windowNumber}，请核实家具和窗洞的标高。`,
+        `${name} is near window ${windowNumber}. Verify the furniture and window opening heights.`);
+    const more = issues.length - 1;
+    return more ? notice + tr(` 另有 ${more} 处待核。`,` ${more} more to review.`) : notice;
+  }
+
   function calibrate(move){
     const mark = currentMark();
     if (!mark || !target.reportValidity()) return;
@@ -445,8 +462,9 @@
     const result = action(mark.axis, a, b, value, Number(mark.b.id.slice(1)));
     if (!result.ok) return setStatus(result.error);
     App.io.refit();
-    setStatus(tr(`模型已校准至 ${format(value)} mm，可撤销`,
-      `Model calibrated to ${format(value)} mm. Undo is available.`), value);
+    const success = tr(`模型已校准至 ${format(value)} mm，可撤销`,
+      `Model calibrated to ${format(value)} mm. Undo is available.`);
+    setStatus([success, windowReviewNotice(result)].filter(Boolean).join(' · '), value);
   }
 
   group.addEventListener('click', e => {

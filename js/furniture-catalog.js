@@ -105,9 +105,9 @@
         offer('side-650-oval','sidetable','长椭圆边几','Long oval side table',650,410,'#c3aa8c',{topShape:'oval',height:490}),
       ]),
       group('media','电视柜','Media consoles',[
-        existing('电视柜','tvstand-2400','TV console'),
-        offer('tvstand-1600','tvstand','紧凑电视柜','Compact TV console',1600,410,'#bb9e84'),
-        offer('tvstand-2800','tvstand','通长电视柜','Long TV console',2800,460,'#ada18b'),
+        existing('电视柜','tvstand-2400','TV console',{cabinetOnly:true}),
+        offer('tvstand-1600','tvstand','紧凑电视柜','Compact TV console',1600,410,'#bb9e84',{cabinetOnly:true}),
+        offer('tvstand-2800','tvstand','通长电视柜','Long TV console',2800,460,'#ada18b',{cabinetOnly:true}),
       ]),
       group('rugs','地毯','Rugs',[
         existing('地毯','rug-2400','Area rug'),
@@ -349,12 +349,13 @@
     const ranked = [...bestByType.values()].sort((a,b) => b.score - a.score);
     return ranked.filter(match => match.score === ranked[0].score).slice(0, 6).map(({entry}) => {
       const {type,name,w,d,category,group,options} = entry;
-      const {id,handedness,topShape,height} = options;
+      const {id,handedness,topShape,height,cabinetOnly} = options;
       return {
         type, name, catalogId:id, category, group, defaultSizeMm:{width:w, depth:d},
         ...(handedness ? {handedness} : {}),
         ...(topShape ? {topShape} : {}),
         ...(height ? {height} : {}),
+        ...(cabinetOnly ? {cabinetOnly:true} : {}),
       };
     });
   }

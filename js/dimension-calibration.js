@@ -23,14 +23,30 @@
     return result.plan;
   }
 
-  function applyGeometry(plan, updateState = () => {}){
+  function applyGeometry(plan, updateState, movedWindows){
+    // Moving a wall can also reposition an attached item during commit.
+    const previousPoses = movedWindows && App.store.state.furniture.map(f => [f.cx, f.cy, f.rot]);
     App.store.mutate(() => {
       App.store.installPlan(plan);
-      updateState(App.store.state);
+      updateState?.(App.store.state);
       App.geom.buildDefs();
       App.draw2d.renderDims();
       App.draw2d.renderOpenings();
     });
+    const furniture = App.store.state.furniture;
+    if (!App.windowFurnitureReview || !plan.wins.length || !furniture.length) return {ok:true};
+    try {
+      const findings = App.windowFurnitureReview.inspect(App.store.PLAN,furniture);
+      const affected = movedWindows ? findings.filter(issue => {
+        if (movedWindows.has(issue.windowIndex)) return true;
+        const f = furniture[issue.furnitureIndex], before = previousPoses[issue.furnitureIndex];
+        return f && before && (before[0] !== f.cx || before[1] !== f.cy || before[2] !== f.rot);
+      }) : findings;
+      if (affected.length) return {ok:true, windowFurnitureIssues:affected};
+    } catch {
+      return {ok:true, windowReviewUnavailable:true};
+    }
+    return {ok:true};
   }
 
   function resize(axis, a, b, target){
@@ -91,7 +107,9 @@
       // 家具和构件按实际尺寸保留，只调整它们在户型中的位置。
       furniture = App.store.state.furniture.map(item => {
         const [cx, cy] = point([item.cx, item.cy]);
-        return {...item, cx, cy};
+        const scaled={...item,cx,cy};
+        if (item.placement?.kind==='wall') scaled.placement={...item.placement,along:length(item.placement.along)};
+        return scaled;
       });
       measures = App.store.state.measures.map(item => ({...item, a:measurePoint(item.a), b:measurePoint(item.b)}));
       const previousCeiling = App.store.state.ceiling;
@@ -109,12 +127,11 @@
       return invalidGeometry();
     }
 
-    applyGeometry(nextPlan, state => {
+    return applyGeometry(nextPlan, state => {
       state.furniture = furniture;
       state.measures = measures;
       state.ceiling = ceiling;
     });
-    return {ok:true};
   }
 
   const near = (a, b) => Math.abs(a - b) <= EPSILON;
@@ -161,6 +178,7 @@
     const curvedJoin = rect => sweep.some(area => touches(area, rect));
 
     let nextPlan;
+    const movedWindows = new Set();
     try {
       const movedWall = shift(wall, n, n + 2);
       if (!movedWall.slice(0, 4).every(Number.isFinite) || movedWall[n + 2] - movedWall[n] <= EPSILON) collapse();
@@ -204,8 +222,12 @@
         if (!inBand(rect[n]) || !inBand(rect[n + 2]) || !withinWall(rect)) ambiguousJoin();
         return shift(rect, n, n + 2);
       };
-      const wins = plan.wins.map(win => {
-        if (Array.isArray(win)) return opening(win);
+      const wins = plan.wins.map((win,index) => {
+        if (Array.isArray(win)){
+          const moved = opening(win);
+          if (moved !== win) movedWindows.add(index);
+          return moved;
+        }
         if (curvedJoin(arcBounds(win))) ambiguousJoin();
         return win;
       });
@@ -263,8 +285,7 @@
     } catch (cause) {
       return {ok:false, error:App.core.tr('移动后的房间与天花设计冲突', 'The moved room conflicts with its ceiling design') + ' · ' + cause.message};
     }
-    applyGeometry(nextPlan);
-    return {ok:true};
+    return applyGeometry(nextPlan, undefined, movedWindows);
   }
 
   Object.assign(App.dimensionCalibration, {resize, moveWall});

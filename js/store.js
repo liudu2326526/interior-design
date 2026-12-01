@@ -29,6 +29,7 @@
     DOORS = plan.doors; SLIDES = plan.slides;
     ROOMS = plan.rooms.map(r => r.arcs?.length ? {...r, vertices:r.poly, poly:App.geom.roomOutline(r)} : r);
     MATS = plan.materials; BOUNDS = plan.bounds;
+    App.windowHeight.syncBaySills(plan);
     App.geom.clearMaterialPatterns();
   }
 
@@ -96,11 +97,14 @@
   function fixState(s){
     s = (s && typeof s === 'object') ? s : {};
     const ceiling = App.ceilingModel.normalize(s.ceiling, PLAN.rooms);
-    const furniture = (Array.isArray(s.furniture) ? s.furniture : []).map(App.geom.normalizeFurn).filter(Boolean);
+    const savedFurniture = Array.isArray(s.furniture) ? s.furniture : [];
+    const furniture = App.furnitureHeight.migrateLegacyTVStands(savedFurniture).map(App.geom.normalizeFurn).filter(Boolean);
     Object.assign(s, App.ceilingFurniture.split(ceiling,furniture));
     s.furniture = s.furniture.map(item=>App.ceilingFurniture.place(item,s.ceiling,ROOMS) || item);
     s.rooms = reconcileRooms(s.rooms);
     s.demolished = (Array.isArray(s.demolished) ? s.demolished : []).map(String).filter(App.plan.validWallId);
+    App.placement.resolveAll(s);
+    s.furniture = App.furnitureHeight.migrateLegacyTVStands(s.furniture);
     s.measures = (Array.isArray(s.measures) ? s.measures : []).filter(m => m && m.a && m.b && [m.a.x, m.a.y, m.b.x, m.b.y].every(Number.isFinite));
     s.dimensionMarks = App.dimensions.normalizeMarks(s.dimensionMarks);
     s.walk = normalizeWalk(s.walk);
@@ -137,6 +141,7 @@
     else if (o && Array.isArray(o.furniture)) state = fixState({...o, renders: state.renders, walk:state.walk});   // 兼容旧格式快照
   }
   function commit(before){
+    App.placement.resolveAll(state);
     ui.ceilingPreview = null;
     undoStack.push(before);
     if (undoStack.length > 150) undoStack.shift();
@@ -153,6 +158,7 @@
     if (sel.kind === 'furn') return !!getF(sel.id);
     if (sel.kind === 'room') return !!App.plan.roomDef(sel.id);
     if (sel.kind === 'wall') return !!App.plan.wallOf(sel.id);
+    if (sel.kind === 'window') return typeof sel.id === 'string' && /^win(0|[1-9]\d*)$/.test(sel.id) && Number(sel.id.slice(3)) < WINS.length;
     return false;
   }
   function validateSel(){ if (ui.sel && !selOk(ui.sel)) ui.sel = null; }
@@ -160,7 +166,7 @@
 
   Object.assign(App.store, {
     PLAN_KEY, installPlan, roomState, defaultState, fixState, ui, view, undoStack, redoStack, save, snap,
-    commit, mutate, afterHistory, undo, redo, selOk, validateSel, getF,
+    commit, mutate, restore, afterHistory, undo, redo, selOk, validateSel, getF,
   });
   Object.defineProperties(App.store, {
     PLAN: {get: () => PLAN},

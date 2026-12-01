@@ -159,14 +159,21 @@
       plan:{...snapshot.plan, rooms:rooms.map(room => room?.outdoor === true ? {...room, counted:false} : room)},
     };
   }
+  function migrateSnapshot(snapshot){
+    const result = normalizeOutdoorAreas(snapshot);
+    const furniture = result?.state?.furniture;
+    if (!Array.isArray(furniture)) return result;
+    const separated = App.furnitureHeight.migrateLegacyTVStands(furniture);
+    return separated === furniture ? result : {...result, state:{...result.state,furniture:separated}};
+  }
   function migrateSavedProject(row){
     if (row?.snapshot && !row.schemes?.length){
       row = projectWithFirstScheme(row, row.snapshot, 'saved');
     }
     if (!row?.schemes?.length) return row;
-    const baseline = normalizeOutdoorAreas(row.baseline);
+    const baseline = migrateSnapshot(row.baseline);
     const schemes = row.schemes.map(scheme => {
-      const snapshot = normalizeOutdoorAreas(scheme.snapshot);
+      const snapshot = migrateSnapshot(scheme.snapshot);
       return snapshot === scheme.snapshot ? scheme : {...scheme, snapshot};
     });
     if (baseline === row.baseline && schemes.every((scheme, i) => scheme === row.schemes[i])) return row;
@@ -311,7 +318,7 @@
           if (!leavingProject) selectedProject = written;
         }
       }
-      const result = loadProjectScene(scheme.snapshot);
+      const result = loadProjectScene(migrateSnapshot(scheme.snapshot));
       if (!result.ok) return result;
 
       saveSchemeHistory();
@@ -445,7 +452,7 @@
   function importSnapshot(snapshot){
     const result = App.plan.sanitizePlan(snapshot?.plan);
     if (!result.ok || (snapshot.state != null && (typeof snapshot.state !== 'object' || Array.isArray(snapshot.state)))) return null;
-    return {version:2, plan:result.plan, state:App.core.deepCopy(snapshot.state || {})};
+    return migrateSnapshot({version:2, plan:result.plan, state:App.core.deepCopy(snapshot.state || {})});
   }
   async function openImportedProject(data){
     const invalid = () => {
@@ -674,8 +681,7 @@
     // 只要不是正在复核，就给一个主动触发的入口（包括已有差异、复核失败、还没复核）。
     const rerunButton = row.jobId && (row.phase === 'done' || row.phase === 'saved') && !reviewBusy
       ? button('rerun', App.core.tr('重新复核', 'Run review again')) : '';
-    const reviewReady = (review?.state === 'differ' && !projectReviewApplied(row)) ||
-      (review?.state === 'match' && row.baseline?.state?.ceilingMeta);
+    const reviewReady = review?.state === 'match' || (review?.state === 'differ' && !projectReviewApplied(row));
     const reviewButton = row.phase === 'saved' && row.jobId && reviewReady
       ? button('review', App.core.tr('查看图纸复核', 'View drawing review')) : '';
     const rename = button('rename', App.core.tr('重命名','Rename'));

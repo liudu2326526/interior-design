@@ -96,7 +96,11 @@
 
 地面材料默认 8 种（键名固定）：`wood` 橡木地板、`walnut` 胡桃木地板、`tile800` 800 地砖、`tile600` 600 地砖、`marble` 大理石、`antislip` 300 防滑砖、`terrazzo` 水磨石、`carpet` 满铺地毯。上下文 `plan.materials` 里额外出现的键也可以直接用；不在其中的键不要编。
 
-新增或移动家具时：放在房间 `poly` 范围内、不要压在墙上、不要与已有家具重叠；位置拿不准就选房间中心或留空处，并在 `reply` 里说明。
+新增或移动家具时按旋转后的占地、实体高度和安装方式核对。电视与下方柜体、台面与其上的物件允许在平面上重叠。「在沙发对面的墙上加电视」应找墙面朝向客厅的一侧，沿墙对齐柜体或沙发中心，将初始平面中心放在该侧。用下列操作表达安装关系；不要将电视推到柜前空地。目标或墙段无法可靠确定时请用户选中物件或指出目标。预览中说明选择的墙或柜面以及估算的高度。
+- 新加电视可传本次唯一的 `id`，然后在同一批中使用 `{"op":"placeFurniture","id":"tv-new","mode":"wall","hostId":"w0","centerHeight":1200}`。墙 ID 用当前 Plan.walls 的 w 加索引。示例的高度和编号须按当前方案确定。
+- 放到已有柜面用 `{"op":"placeFurniture","id":"电视id","mode":"surface","hostId":"柜子id"}`；放在飘窗台的窗垫额外传 `"surface":"bay"`，hostId 为飘窗房间 ID。移至自由标高用 `mode:"free",baseElevation:毫米`。电视和电视柜是独立对象。请求中有「这台电视」或当前方案已有对应电视时，优先编辑它。
+- 可用 `editScene` 设置 `state.furniture` 的 `bodyHeight`（本体高；电视为屏幕机身高）及 `heightSource`。已有台面或墙面引用的物件用 placeFurniture 改安装关系。落地物件可设置 `baseElevation` 和 `baseSource`，毫米。来源为 drawing/spec/ai/user，估算标 ai。
+- 窗在 `plan.windowHeights` 中按 win0、win1 对应 wins 下标，保存 `{sill,head,sillSource,headSource,origin:{sill,head,sillSource,headSource}}`。来源 drawing/ai/user。对已有字段保留原始 origin。飘窗台面积与进深沿用房间轮廓，改台面使用 `room.bay.sillHeight`，关联玻璃下沿随台面。
 
 ### 3.1 天花板设计
 

@@ -1,8 +1,6 @@
 # 接口契约（所有子任务共同遵守）
 
-项目根：`/Users/macbook/Documents/trae_projects/interior-design-studio`
-派生自 `../interior-design/floorplan-3d/index.html`（2674 行，原生 JS 单文件，Three.js r160 走 CDN）。
-不引入构建工具、框架、TypeScript。Node 25，`package.json` 为 `"type":"module"`。
+在仓库根目录运行服务。项目使用原生 JS 和由 CDN 加载的 Three.js r160，不引入构建工具、框架或 TypeScript。服务使用 Node 20+，`package.json` 为 `"type":"module"`。
 
 ## 运行
 
@@ -10,7 +8,7 @@
 node server.mjs        # 127.0.0.1:4173（PORT 可覆盖），静态服务 + /api + /files
 ```
 
-页面在 `file://` 下也要能打开（降级：对话/效果图不可用），`fetch` 失败时用内置空方案。
+通过 `file://` 打开页面时可使用本地 2D 和 3D 编辑功能。对话、效果图和图纸识别依赖服务，读取默认方案失败时使用内置空户型。
 
 ## 目录
 
@@ -19,14 +17,19 @@ index.html          页面样式、DOM、Three.js importmap 与脚本入口
 js/                 2D/3D 编辑器、界面交互、项目和 AI 接口的原生 JS 脚本
 server.mjs          HTTP/SSE 桥接、静态服务、文件落盘
 lib/codex/*         从 baocut 移植的精简 codex app-server 客户端
-data/empty-plan.json  默认空户型（已存在）
+data/empty-plan.json  默认空户型
 prompts/patch.md    对话改方案的提示词与输出契约
 prompts/render.md   效果图生成提示词
 prompts/plan-import.md  图纸解析提示词
+prompts/plan-verify.md  图纸复核提示词
+prompts/ceiling-import.md  天花识别提示词
 docs/contract.md    本文件
-projects/           运行期产出（renders、导入文件、项目 JSON）
-workdir/            codex 临时工作目录（图纸解析）
+projects/           运行期效果图（本机为 renders/，公网为 public-ai/remote-owner/）
+workdir/            直接调用图纸识别接口时使用的工作目录
+deploy/             公网网关、转发和服务配置
 ```
+
+后台图纸任务单独存放在 `STUDIO_IMPORT_JOBS_DIR` 下，见 §5 的后台图纸识别接口。
 
 ## 1. 方案 Plan
 
@@ -36,12 +39,18 @@ type Rect = [x0:number, y0:number, x1:number, y1:number]
 type ArcBand = { from:Point, to:Point, sweep:number, thickness:number }
 type WallKind = 'e' | 'b' | 'n' | 'low'
 
+type ElevationSource = "drawing" | "ai" | "user"
+type WindowLevels = {sill:number, head:number, sillSource:ElevationSource, headSource:ElevationSource}
+type WindowHeight = WindowLevels & {origin:WindowLevels}
+
 type Plan = {
   version: 1,
   name: string,
   bounds: { x:number, y:number, w:number, h:number },
   walls: ([...Rect, kind:WallKind, height?:number] | (ArcBand & {kind:WallKind, height?:number}))[],
   wins: (Rect | ArcBand)[],
+  windowHeights?: Record<string, WindowHeight>,   // win0 等当前窗索引
+  wallMountIds?: Record<string, string>,          // 当前墙编号到持久挂装 ID
   doors: { name:string, rect:Rect, h:Point, c:Point, o:Point, len:number, entry?:boolean }[],
   slides: { rect:Rect, v:boolean }[],
   rooms: { id:string, name:string, poly:Point[], arcs?:{edge:number,sweep:number}[], mat:string, at?:Point, counted?:boolean,
@@ -55,8 +64,9 @@ type Plan = {
 - 墙体可单独指定 `height`（mm）。省略时，矮墙默认 1000 mm，其他墙默认 2800 mm。剖切视图按显示高度裁切。
 - `rooms[].arcs` 中的 `edge` 从零开始，指 `poly[i]` 与 `poly[(i+1)%poly.length]` 之间的边，`sweep` 与墙窗的角度规则相同。每条边至多一个弧段，折线和圆弧端点只记一次。面积包含圆弧边围出的面积。
 - `at` 是房间标签位置。`counted:false` 表示不计入套内使用面积，独立于区域类型。室外露台和花园用 `outdoor:true`，在地平面显示。图面确认的飘窗台用 `bay`，其中 `roomId` 关联室内房间，`openingEdges` 指向飘窗轮廓上朝向室内的开口边，`sillHeight` 为已知窗台高度（mm）。
+- 本层完成地面为标高零点，长度单位 mm。窗高记录含 `sill`、`head`、`sillSource`、`headSource` 及一份保存原值和来源的 `origin`。来源为 `drawing`、`ai` 或 `user`。玻璃与飘窗台面相接时，玻璃下沿取 `bay.sillHeight`；台面的 `sillSource` 和 `origin` 支持恢复初值。平面标定保留垂直尺寸。
 - 编辑器由 `PLAN` 驱动，`WALLS/WINS/DOORS/SLIDES/ROOMS/MATS` 随方案加载同步更新，供渲染和查找使用。
-- 125-C 户型作为“示例方案”保留为 `data/125c-plan.json`（由任务 1 生成），默认加载 `data/empty-plan.json`。
+- 125-C 户型作为示例方案保存在 `data/125c-plan.json`。默认加载 `data/empty-plan.json`。
 
 ## 2. 会话状态 State
 
@@ -124,16 +134,19 @@ type ProjectFile = {
 
 `interior-plan-v1`、`interior-state-v1` 和 `interior-renders-v1` 保存最近活动场景的浏览器缓存，`interior-active-project-v1` 记录缓存所属的项目和方案。
 
+设计 JSON 使用 `{version:2, plan, state}`，保存当前方案的户型、家具、尺寸标注和天花等设计数据。完整项目 JSON 使用上述 v3 结构，各方案的漫游和效果图记录位于 `snapshot.state.walk` 与 `snapshot.state.renders`。
+
 ## 3. 页面运行时 API（`window.Studio`）
 
-由任务 1 实现，后续任务只调用：
+编辑器通过以下运行时接口操作方案：
 
 ```js
 window.Studio = {
   getPlan(),                 // 深拷贝
   getState(),                // 深拷贝
-  applyPlan(plan, opts),     // 校验 + 替换 PLAN，重建 2D/3D，入撤销栈
+  applyPlan(plan, opts),      // 校验 + 替换 PLAN，重建 2D/3D，默认入撤销栈
   applyOps(ops),             // 见下；整体作为一个撤销步骤；返回 { applied, skipped, errors }
+  prepareCeilingEdit(changes), // 校验天花修改并返回预览数据
   getSelection(),            // { kind:'furn'|'room'|'wall'|null, id }
   select(sel),               // 更新画布选中项及属性面板
   flyToRoom(id),
@@ -147,6 +160,8 @@ window.Studio = {
 ```
 
 `applyOps` 在 2D 坐标里操作；`dx/dy` 与家具坐标同向（mm）。
+
+编辑器还提供 `undo()`、`redo()` 和 `projectJSON()` 便捷方法。`projectJSON()` 返回内存中当前方案的 v2 快照，效果图记录位于 `state.renders`。
 
 ## 4. 对话补丁协议
 
@@ -177,7 +192,8 @@ codex 的最终回答必须是**一个 JSON 对象**（允许包在 ```json 围�
 ```
 
 - `action` 是 `add`、`replace` 或 `remove`。新增和替换带 `value`，路径里的数字代表从零起算的数组索引，末尾的 `"-"` 表示追加。
-- `plan` 支持名称、范围、墙体、门窗、推拉门、房间和材质。 `state` 支持家具和构件（含 `parts`）、房间覆盖、拆墙记录和测量线。
+- `plan` 支持名称、范围、墙体、门窗、推拉门、房间和材质。`state` 支持家具和构件（含 `parts`）、房间覆盖、拆墙记录、测量线和 `ceiling`。纯 `state.ceiling` 的助手改动在页面预览后由用户确认应用。
+- `placeFurniture` 将已有家具设为自由放置（`mode:"free", baseElevation`）、放在柜面（`mode:"surface",hostId`）、放在飘窗台（再加 `surface:"bay"`）或挂墙（`mode:"wall",hostId:"w0",centerHeight`）。可用同批 `addFurniture` 的唯一 ID 引用新电视。带挂装的批次作为一步提交和撤销，安装目标失效时整批还原。
 - 同一条 `editScene` 的变更按顺序对临时副本执行，整体校验后写入并可一次撤销。对话等待期间若方案又被编辑，此前生成的索引补丁会被拦截。
 
 规则：
@@ -188,16 +204,11 @@ codex 的最终回答必须是**一个 JSON 对象**（允许包在 ```json 围�
 
 ## 5. HTTP API
 
-全部只监听 127.0.0.1。
+本机服务和公网网关均监听 `127.0.0.1`。公网使用网关提供的已认证入口，路径随部署前缀调整。
 
 ### `GET /api/health`
 
-```json
-{ "ok": true,
-  "codex": { "found": true, "version": "0.159.0", "path": "/opt/homebrew/bin/codex",
-             "account": { "email": "..." } | null, "models": ["..."] },
-  "projectRoot": "/.../interior-design-studio" }
-```
+本机返回 `ok`、`projectRoot` 和 `codex`。`codex` 包含 `found`、`installed`、`loggedIn`、`compatible`、`version`、`minVersion`、`path`、`account`、`models`，必要时附上 `detail`。可用 `?force=1` 重新探测。公网认证后只返回 `{ "ok": true, "codex": { "found": true } }` 这种精简结构，`found` 反映服务的实际可用状态。
 
 ### `POST /api/chat` → `text/event-stream`
 
@@ -242,8 +253,7 @@ SSE 事件（`data: <json>\n\n`）：
   "note": "可选补充描述" }
 ```
 
-事件：`status`（多次）、`{"type":"image","url":"/files/renders/xxx.png","prompt":"..."}`、`error`、`done`。
-服务端保存图片到 `projects/renders/<uuid>.png`。
+SSE 包含 `status`、`image`、`error` 和 `done` 事件。`image` 事件返回 `url` 和 `prompt`。本机图片存到 `projects/renders/`，经 `/files/renders/` 读取。公网图片存到 `projects/public-ai/remote-owner/`，经已认证网关的 `/files/public-ai/remote-owner/` 读取。
 
 ### `POST /api/export/dwg` → `image/vnd.dwg`
 
@@ -253,7 +263,7 @@ SSE 事件（`data: <json>\n\n`）：
 
 ### `POST /api/ceiling-import` → JSON
 
-请求携带当前项目的 `plan` 和 `ceiling`，以及 `mode`（`drawing` 或 `photo`）、`roomId`、`files`（`{name,data}`，`data` 为 Base64）和可选 `note`。图纸模式可对照整张底图，照片模式需要指定房间。公网入口通过 `/api/jobs/ceiling-import` 提交。
+请求携带当前项目的 `plan` 和 `ceiling`，以及 `mode`（`drawing` 或 `photo`）、`roomId`、`files`（`{name,data}`，`data` 为 Base64）和可选 `note`。图纸模式接受图片、PDF 首页和 CAD 图纸，可对照整张底图。照片模式只接受图片，需要指定房间。公网入口通过 `/api/jobs/ceiling-import` 提交。
 
 图纸和照片原件归档到 `STUDIO_UPLOAD_ARCHIVE_DIR/ceiling/`。返回 `{aligned,alignment,warnings,estimated,items}`。`items` 是当前项目坐标中的候选对象，有对齐及估算说明。页面验证用户选中的候选后，通过一次 `editScene` 更新天花层。
 
@@ -287,8 +297,8 @@ type DrawingCeilingMeta = {
 ### `/api/jobs/plan-import` → 后台图纸识别
 
 - `POST /api/jobs/plan-import` 接收同样的文件 JSON，可附 `projectName`，入队后返回 `202` 和任务 `id`。归档保留天花图的文件用途，服务重启后重新复核仍能区分两类原图。
-- `GET /api/jobs/plan-import` 返回当前访问范围的近期任务和进行中任务，含 `id`、`name`、`phase`、`review`、`progress` 和毫秒时间戳。可重复传 `id` 查询仍有归档的旧任务。新任务先归档原图再入队，`sourceArchived` 表示已归档。
-- `GET /api/jobs/<id>?cursor=0` 同样提供进度元数据，并返回 `done`、`status`、`chunks` 和下一游标。完成时 `chunks` 中是识别结果 JSON，失败时 `error` 提供失败信息。
+- `GET /api/jobs/plan-import` 返回 `{ jobs: [...] }`。每项含 `id`、`name`、`phase`、`review`、`progress` 和毫秒时间戳。可重复传 `id` 查询仍有归档的旧任务。新任务先归档原图再入队，`sourceArchived` 表示已归档。
+- `GET /api/jobs/<id>?cursor=0` 同样提供进度元数据，并返回 `done`、`status`、`mediaType`、`chunks` 和下一游标。成功完成时 `chunks` 中是识别结果 JSON 字符串，无结果时 `mediaType` 为 `null`，失败时 `error` 提供失败信息。
 - `DELETE /api/jobs/<id>` 取消任务。公网通过已认证网关访问，项目成果按本机与公网访问范围隔离。
 
 识别成功后服务端会自动复核一次（默认开启），先核对户型，再在复核后的户型坐标中核对天花。原图方案核对可见图纸证据，生成方案核对布局和安装面。若修正会令已有天花失效且无法重新对齐，保留识别底稿并报告冲突。结果记录在任务的 `review` 字段。
@@ -326,6 +336,7 @@ type JobReviewDetail = {
   state: "match" | "differ",
   summary: string,                                // ≤ 120 字
   issues: ReviewIssue[],                          // 最多 8 条；match 时为 []
+  advisories?: ReviewIssue[],                     // 最多 8 条，记录需补资料的窗边待核事项
   fixed: { plan: Plan, furniture: ImportedFurniture[], ceiling?: object, ceilingMeta?: DrawingCeilingMeta } | null,
   ceilingMeta?: DrawingCeilingMeta,                // 独立天花复核结果
   delta: ReviewDelta,                             // fixed 相对原识别结果的变化
@@ -344,12 +355,14 @@ pending / running 期间服务重启 → unavailable（同时删除 review.json�
 ```
 
 - `GET /api/jobs/<id>/review`：无请求体。`match` 或 `differ` 时返回 `200` 和 `JobReviewDetail`；`pending`、`running`、`unavailable`、任务不存在或不属于当前访问范围时返回 `404`（`{error}`），前端据此轮询。
-- `POST /api/jobs/<id>/review`：无请求体。服务端从归档读取原件，并沿用识别时保存的用户备注。返回 `202 {ok:true}` 后异步复核，模型回合最长 60 分钟，结果通过上面的 `GET` 轮询。任务不存在或已过期、识别未完成、复核进行中返回 `409`。原件缺失或未启用复核返回 `404`。codex 不可用返回 `503`。
+- `POST /api/jobs/<id>/review`：无请求体。服务端从归档读取原件，没有归档时尝试使用旧工作目录，并沿用识别时保存的用户备注。返回 `202 {ok:true}` 后异步复核，模型回合最长 60 分钟，结果通过上面的 `GET` 轮询。任务不存在或已过期、识别未完成、复核进行中返回 `409`。原件缺失或未启用复核返回 `404`。codex 不可用返回 `503`。
 - 项目初次打开时可将复核修正作为确认底稿。已保存项目的复核页面比较项目底稿和修正后的户型，用户可以用修正版新建一套方案。
+- 窗边待核事项适用于 `match` 和 `differ`，不会计入图面差异或生成修正。识别预览和尺寸校准也会检查家具沿窗洞的投影及已知标高。高度来源不足时，只提示补核窗台、窗顶或柜体高度。
 - 复核失败后，任务 `review.state` 变为 `unavailable`，项目卡片显示复核未完成，复核结果 `GET` 返回 `404`。`STUDIO_PLAN_REVIEW=off` 时不再启动自动复核（任务的 `review` 保持 `null`），`POST` 返回 `404`，已存在的复核结果仍可读取。
-- 任务和结果保存在 `~/.interior-design-studio/import-jobs`，可设置 `STUDIO_IMPORT_JOBS_DIR`。已归档的任务将源文件放在各自的 `source/`，原件和结果可长期按任务 ID 读取。默认历史列表返回 7 天内每个访问范围最近 32 条完成任务，以及进行中的任务。原图归档独立于工作副本和服务重启。打开和编辑后的项目由浏览器保存。
+- 任务存放在 `~/.interior-design-studio/import-jobs`，可设置 `STUDIO_IMPORT_JOBS_DIR`。各任务的 ID 目录下有 `job.json`。原图归档在 `source/`，识别使用 `work/` 工作副本，成功产出的识别和复核结果分别为 `result.json` 和 `review.json`。默认历史列表返回每个访问范围内 7 天内活动的最近 32 条已结束任务，以及进行中的任务。原图归档独立于工作副本和服务重启，已归档任务的现有识别和复核结果仍可用 ID 查询。打开和编辑后的项目由浏览器保存。
 
 ```ts
+type ElevationValue = {value:number|null,source?:"spec"|"drawing"|"ai"|"user"}
 type ImportedFurniture = {
   type: string                 // 家具库类型或 component
   name: string
@@ -362,6 +375,15 @@ type ImportedFurniture = {
   handedness?: "left" | "right" // cornersofa 在旋转前的短段方向
   topShape?: "rect" | "round" | "oval" // coffeetable 或 sidetable 的台面轮廓
   height?: number             // coffeetable 或 sidetable 的台面离地高度（mm）
+  bodyHeight?: number         // 本体高度；电视为机身高度
+  baseElevation?: number      // 自由放置的底标高，关联表面时为最近一次解析的世界标高
+  heightSource?: "spec" | "drawing" | "ai" | "user"
+  baseSource?: "spec" | "drawing" | "ai" | "user"
+  placement?: {kind:"wall",hostId:string,along:number,side:1|-1,centerHeight:number}
+            | {kind:"surface",hostId:string,surface:"top"|"bay",x:number,y:number,rotation:number}
+  elevationOrigin?: {height?: ElevationValue, base?: ElevationValue} // 首次覆盖前的值及来源，value:null 表示沿用模型默认
+  placementLost?: true        // 原安装面已移除
+  cabinetOnly?: true          // 电视柜独立标记，缺失时旧方案加载会拆出原屏幕
   parts?: ComponentPart[]     // type === "component" 时至少有一个部件
 }
 
@@ -404,24 +426,21 @@ type PlanImportResponse = {
 
 ### `GET /files/*`
 
-映射到 `projects/`，只读，防路径穿越。
+本机映射到 `projects/`，只读。公网网关仅提供经过认证的公网效果图读取。
 
-## 6. codex 集成（从 baocut 移植）
+### 公网 AI 轮询
 
-参考源码（只读，不要修改）：
+公网通过 `POST /api/jobs/chat`、`POST /api/jobs/render` 和 `POST /api/jobs/ceiling-import` 提交与本机接口相同的请求体，返回 `202 { id }`。使用 `GET /api/jobs/<id>?cursor=0` 开始读取，后续请求沿用响应的 `cursor`。响应还包含 `chunks`、`done`、`status`、`mediaType`，上游响应头到达前 `mediaType` 为 `null`，失败时可能包含 `error`。按顺序拼接 `chunks` 后按 `mediaType` 处理 SSE 或 JSON。使用 `DELETE /api/jobs/<id>` 取消。图纸识别继续使用持久化的后台图纸接口。
 
-- `../baocut/packages/agent-drivers/src/codex/codex-binary.ts`（定位可执行文件、登录态）
-- `codex-protocol.ts`（JSON-RPC 消息类型）
-- `rpc-connection.ts`（stdio 行分隔 JSON-RPC）
-- `codex-session.ts`（thread/turn 生命周期）
-- `codex-driver.ts`（版本 0.158.0 下限）
+## 6. codex 集成
 
-要求：
+当前客户端实现见 `lib/codex/`，由 `server.mjs` 按任务创建会话。
 
-- `codex app-server` 每会话常驻；`initialize` → `thread/start` → `turn/start`；按 `turn/completed` 收尾。
-- 对话会话：`approvalPolicy:'never'`、`sandbox:'read-only'`，`developerInstructions` 读 `prompts/patch.md`。
-- 渲染会话：允许 `image_gen` 工具；`sandbox:'workspace-write'`，cwd 为项目根；提示词读 `prompts/render.md`。
-- 图纸解析会话：`sandbox:'workspace-write'`，cwd 为本次 `workdir/import-*/`，提示词读 `prompts/plan-import.md`。
+- 客户端通过 `initialize`、`thread/start`、`turn/start` 建立会话和回合，按 `turn/completed` 收尾。对话按 `sessionId` 复用会话，其余任务按次创建并释放会话。各会话使用 `approvalPolicy:'never'`。
+- 对话使用 `sandbox:'read-only'`，提示词来自 `prompts/patch.md`。
+- 渲染使用 `sandbox:'workspace-write'`，提示词来自 `prompts/render.md`。本机以仓库根目录运行，公网以任务临时目录运行。配置图像服务时，渲染会话注入 `image_gen` 动态工具。
+- 图纸识别使用 `sandbox:'workspace-write'`，提示词来自 `prompts/plan-import.md`。直接调用使用仓库的 `workdir/import-*/`，后台任务使用任务的 `work/` 目录。
+- 图纸复核和天花识别使用 `sandbox:'read-only'`，分别读取 `prompts/plan-verify.md` 和 `prompts/ceiling-import.md`。
 - 找不到 codex / 未登录时，`/api/health` 返回 `found:false`，其余 API 返回明确错误，页面给出提示。
 - 前端所有网络失败都要可恢复，不打断 2D/3D 编辑。
 
@@ -429,5 +448,5 @@ type PlanImportResponse = {
 
 - 界面文案沿用现有 `tr('中文','English')` / `data-en` 机制，中英双语。
 - 不改变现有视觉风格（配色/字号/圆角）。
-- 不改 `LICENSE`；不执行 `git commit` / `git push`。
+- 保留 `LICENSE` 文件。执行 `git commit` 或 `git push` 需用户明确授权。
 - `js/` 使用普通脚本，跨文件调用通过 `App` 中对应的命名空间。脚本按初始化顺序在 `index.html` 中加载。

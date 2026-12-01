@@ -1853,7 +1853,7 @@ async function runPlanReview({
     if (!probe.found) return await unavailable();
 
     const rendered = path.join(workDirectory, 'review-plan.png');
-    await fsp.writeFile(rendered, renderPlanPng(plan), { mode: 0o600 });
+    await fsp.writeFile(rendered, renderPlanPng({...plan, furniture}), { mode: 0o600 });
     if (signal.aborted) return await unavailable();
 
     const inputs = preparedInputs ?? await collectReviewInputs(workDirectory, signal);
@@ -1923,6 +1923,7 @@ async function runPlanReview({
       state: reviewed.verdict,
       summary: reviewed.summary,
       issues: reviewed.issues,
+      advisories: reviewed.advisories,
       fixed: reviewed.fixed,
       delta: reviewDelta(plan, furniture, reviewed.fixed?.plan ?? plan, reviewed.fixed?.furniture ?? furniture),
       ...(ceilingMeta ? {ceilingMeta} : {}),

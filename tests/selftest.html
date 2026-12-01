@@ -294,6 +294,20 @@ async function main(){
       assert(/A[\d.]+/.test(doc.querySelector('#gRooms path[data-room="curved"]').getAttribute('d')), '房间边界未绘制圆弧');
       assert(doc.querySelector('#subtitle').textContent.includes('4.57 m²'), '房间面积应包含圆弧弓形');
       assert(JSON.parse(win().localStorage.getItem('interior-plan-v1')).rooms[0].arcs[0].sweep === 90, '圆弧边未写入项目存储');
+      const {dimensions,geom,store} = win().App;
+      const markCount = store.state.dimensionMarks.length;
+      try {
+        const arc = store.WALLS[1][6];
+        dimensions.addPoint(geom.curvePoint(arc, .5, arc.thickness/2));
+        dimensions.addPoint([1000,2000]);
+        const mark = store.state.dimensionMarks.at(-1);
+        assert(store.state.dimensionMarks.length === markCount + 1 && mark?.a.id === 'w1' && mark?.b.id === 'w0',
+          '弧墙和直墙应能共同作为尺寸端点');
+      } finally {
+        dimensions.clearDraft();
+        dimensions.closeEditor();
+        if (store.state.dimensionMarks.length > markCount) S.undo();
+      }
     } finally { S.undo(); }
     assert(JSON.stringify(S.projectJSON()) === JSON.stringify(original), '撤销未恢复原方案');
     return '弧形墙窗、房间轮廓、面积、存储和撤销';
@@ -331,6 +345,40 @@ async function main(){
     } finally { S.undo(); }
     assert(JSON.stringify(S.projectJSON()) === JSON.stringify(original), '撤销未恢复原项目');
     return '逐房预览、转角侧、台面形状和高度可保存与撤销';
+  });
+
+  await check('importReview.windowClearances', async () => {
+    const w = win(), importer = w.App.importer;
+    const $ = selector => w.document.querySelector(selector);
+    const plan = {...studio().getPlan(),
+      walls:[[4290,0,4480,2200,'e']], wins:[[4290,190,4480,1510]], windowHeights:{},
+      rooms:[{id:'bed',name:'北卧室',poly:[[4480,0],[8180,0],[8180,3000],[4480,3000]]}],
+    };
+    const furniture = [{type:'wardrobe',name:'固定柜体',cx:4790,cy:1345,w:1475,d:600,rot:270}];
+    const fetch = w.fetch;
+    try {
+      w.fetch = (url, options) => String(url).endsWith('/api/jobs/window-check-ui-test/review')
+        ? Promise.resolve(new w.Response(JSON.stringify({state:'match', issues:[], fixed:null,
+          advisories:[{where:'北卧西窗', detail:'请补拍同一扇窗的立面'}]}))) : fetch.call(w, url, options);
+      assert(importer.impOpenResult({plan, furniture}, () => null,
+        {jobId:'window-check-ui-test',reviewState:'match'}), '无法打开窗边核对预览');
+      const status = $('#impWindowChecks');
+      assert(!status.hidden && status.textContent.includes('固定柜体') && status.textContent.includes('2200'), '首轮预览缺少窗边提示');
+      assert(await waitFor(() => status.textContent.includes('请补拍同一扇窗的立面'), 1000, 20), '复核相符时未显示待核事项');
+      assert(!$('#impReview').hidden && $('#impReview .imp-review-head').textContent.includes('相符') &&
+        $('#impReview .imp-review-map svg'), '复核相符时未显示底稿图');
+      assert(importer.impState.review.state === 'match' && !$('#impReview .imp-review-issues') &&
+        $('#impReview .imp-review-seg button:nth-child(2)').disabled && !$('#impReview .imp-review-foot'),
+        '待核事项被当成差异或生成了修正操作');
+      $('#impReview .imp-review-expand').click();
+      assert($('#impView').classList.contains('on') && $('#impViewCanvas svg') &&
+        $('#impViewSeg button:nth-child(2)').disabled, '相符底稿无法打开大图');
+      $('#impViewClose').click();
+      assert(importer.impState.result.furniture[0].bodyHeight === undefined, '待核提示把默认柜高写进识别结果');
+    } finally {
+      importer.impClose();
+      w.fetch = fetch;
+    }
   });
 
   await check('importReview.ceilingSourcesAndVariants', async () => {
@@ -430,6 +478,154 @@ async function main(){
     } finally { S.undo(); }
     assert(JSON.stringify(S.projectJSON()) === JSON.stringify(original),'撤销未恢复原项目');
     return '室外地坪和弧形飘窗分别保留，开口和标高随项目保存';
+  });
+
+  await check('furniture.verticalPlacement', () => {
+    const S=studio(), app=win().App, $=sel=>win().document.querySelector(sel);
+    const before=app.store.snap(), previousUndo=[...app.store.undoStack], previousRedo=[...app.store.redoStack];
+    const tv=()=>app.store.getF('height-tv'), cabinet=()=>app.store.getF('height-cab');
+    const apply=ops=>{const r=S.applyOps(ops);assert(r.applied===ops.length,JSON.stringify(r));};
+    function change(selector,value){
+      const input=$(selector); assert(input,'未显示属性 '+selector);
+      input.value=value; input.dispatchEvent(new (win().Event)('change',{bubbles:true}));
+    }
+    try{
+      const plan=dimensionFixture(S.getPlan());
+      plan.wins=[[3800,0,5500,240]];
+      plan.rooms.push({id:'sill',name:'飘窗',bay:{roomId:'west',openingEdges:[2],sillHeight:450},
+        poly:[[600,-600],[2400,-600],[2400,0],[600,0]],mat:'wood'});
+      assert(S.applyPlan(plan,{clearFurniture:true,freshState:true}).ok,'测试户型未安装');
+      apply([{op:'addFurniture',type:'tvstand',id:'height-cab',cx:1600,cy:600,w:2200,d:450,rot:0},
+        {op:'addFurniture',type:'tv',id:'height-tv',cx:1600,cy:450,w:1200,d:90,rot:0}]);
+      S.select({kind:'furn',id:tv().id}); $('#placeSurface').click();
+      change('#placementHost','item:height-cab');
+      assert(tv().placement?.surface==='top' && app.placement.elevation(tv()).base===500,'柜面底座未贴合');
+      S.select({kind:'furn',id:cabinet().id}); change('#fBodyHeight','650');
+      apply([{op:'moveFurniture',id:cabinet().id,cx:1900,cy:740},{op:'rotateFurniture',id:cabinet().id,rot:90}]);
+      assert(tv().cx===1900 && tv().cy===740 && tv().rot===90 && tv().baseElevation===650,'柜子移动、转向或标高未传给电视');
+      const seated=S.projectJSON();
+      app.store.mutate(()=>app.placement.restoreElevation(cabinet(),'height'));
+      assert(app.placement.elevation(cabinet()).height===500 && tv().baseElevation===500,'恢复柜体默认高度未联动');
+      S.undo();assert(tv().baseElevation===650,'恢复原高度不可撤销');
+      apply([{op:'placeFurniture',id:tv().id,mode:'wall',hostId:'w0',centerHeight:1200}]);
+      const wallTV={...tv()}, hostId=tv().placement.hostId;
+      assert(app.placement.elevation(tv()).base===862.5 && tv().cy===285 && tv().rot===0,'壁挂侧、屏底或屏幕朝向不正确');
+      apply([{op:'moveFurniture',id:cabinet().id,cx:1400,cy:850}]);
+      assert(tv().cx===wallTV.cx && tv().cy===wallTV.cy,'壁挂电视跟随柜子移动');
+      apply([{op:'editScene',changes:[{action:'add',path:['plan','walls',0],value:[-640,-640,-440,-140,'n']}]}]);
+      assert(S.getPlan().wallMountIds.w1===hostId && tv().cx===wallTV.cx,'墙重排后挂错墙');
+      const mounted=S.projectJSON();
+      apply([{op:'placeFurniture',id:tv().id,mode:'wall',hostId:'w1',side:-1,centerHeight:1200}]);
+      assert(tv().rot===180 && tv().cy===-45,'切换安装侧未改变壁挂电视朝向和进深');
+      S.undo();
+
+      const tooHigh=S.applyOps([{op:'placeFurniture',id:tv().id,mode:'wall',hostId:'w1',centerHeight:1200,bodyHeight:3000}]);
+      assert(!tooHigh.applied && tv().cx===wallTV.cx && tv().bodyHeight===undefined,'无效的机身高度被应用');
+
+      apply([{op:'demolishWall',id:'w1'}]);
+      assert(tv().placementLost && !tv().placement && tv().baseElevation===wallTV.baseElevation,'解除挂载丢失原位置');
+      S.undo(); assert(tv().placement.hostId===hostId,'撤销未恢复原挂载');
+      const blocked=S.applyOps([{op:'moveFurniture',id:tv().id,cx:4600,cy:400},
+        {op:'placeFurniture',id:tv().id,mode:'wall',hostId:'w1',centerHeight:1400}]);
+      assert(!blocked.applied && tv().cx===wallTV.cx,'窗洞上的挂装应整批撤销');
+      for (const snap of [seated,mounted]){
+        app.store.restore(JSON.stringify(snap));
+        const restored=S.projectJSON();
+        assert(restored.state.furniture.find(f=>f.type==='tv').placement.hostId===snap.state.furniture.find(f=>f.type==='tv').placement.hostId,'JSON 往返丢失安装面');
+      }
+      apply([{op:'addFurniture',type:'baycushion',id:'height-cushion',cx:1600,cy:600,w:800,d:380,rot:0},
+        {op:'placeFurniture',id:'height-cushion',mode:'surface',hostId:'sill',surface:'bay'}]);
+      S.select({kind:'room',id:'sill'});change('#baySillHeight','620');
+      assert(app.store.getF('height-cushion').baseElevation===620,'垫底没有随飘窗台面升高');
+      S.select({kind:'window',id:'win0'});change('#windowSill','700');change('#windowHead','2250');
+      assert(S.getPlan().windowHeights.win0.sill===700 && app.windowHeight.values(0).head===2250,'窗高未保存');
+      S.undo();assert(app.windowHeight.values(0).head===2400,'撤销窗顶失败');
+    } finally {
+      app.store.restore(before); app.store.ui.sel=null;
+      app.store.undoStack.splice(0,Infinity,...previousUndo);app.store.redoStack.splice(0,Infinity,...previousRedo);
+      app.store.afterHistory();
+    }
+    return '高度、两种电视摆法、墙重排、窗洞、窗台与导入撤销';
+  });
+
+  await check('furniture.legacyTelevisionAndConsole', () => {
+    const S=studio(), App=win().App, $=selector=>win().document.querySelector(selector);
+    const before=App.store.snap(), undo=[...App.store.undoStack], redo=[...App.store.redoStack];
+    const legacy={id:'legacy-console',type:'tvstand',name:'电视柜',cx:3590,cy:4430,w:3025,d:215,rot:0};
+    try {
+      App.store.state=App.store.fixState({...S.getState(),furniture:[legacy]});
+      App.draw2d.renderAll();
+      const [cabinet,tv]=S.getState().furniture;
+      assert(cabinet.id===legacy.id && cabinet.cabinetOnly && cabinet.w===3025 && cabinet.d===215,
+        '旧电视柜的 ID 或尺寸发生变化');
+      assert(tv?.type==='tv' && tv.id!==cabinet.id && tv.cx===3590 && tv.cy===4352.5 && tv.baseElevation===950 && !tv.placement,
+        '旧内嵌屏没有按原坐标和标高成为独立电视');
+      assert($('[data-fid="'+cabinet.id+'"]') && $('[data-fid="'+tv.id+'"]'), '2D 没有两个独立对象');
+      S.select({kind:'furn',id:cabinet.id});
+      assert($('#fBaseElevation')?.closest('section')===$('#fW')?.closest('section') &&
+        $('#fBodyHeight')?.closest('section')===$('#fW')?.closest('section'), '高度未移进家具属性');
+      S.applyOps([{op:'moveFurniture',id:cabinet.id,dx:300,dy:200}]);
+      assert(App.store.getF(tv.id).cx===tv.cx && App.store.getF(tv.id).cy===tv.cy, '移动旧柜会带动独立电视');
+      S.applyOps([{op:'deleteFurniture',id:tv.id}]);
+      const exported=S.projectJSON();
+      assert(App.store.fixState(exported.state).furniture.length===1, '电视删除后又从柜子生成');
+      S.undo();
+      assert(App.store.getF(tv.id)?.type==='tv', '撤销未恢复独立电视');
+      const newConsole={...legacy,id:'new-console',cx:5500};
+      const result=S.applyOps([{op:'editScene',changes:[
+        {action:'add',path:['state','furniture','-'],value:newConsole}
+      ]}]);
+      assert(result.applied===1 && App.store.getF(newConsole.id).cabinetOnly &&
+        S.getState().furniture.filter(item=>item.type==='tv').length===1, '添加新柜时出现了隐式的电视');
+    } finally {
+      App.store.restore(before);
+      App.store.ui.sel=null;
+      App.store.undoStack.splice(0,Infinity,...undo);
+      App.store.redoStack.splice(0,Infinity,...redo);
+      App.store.afterHistory();
+    }
+    return '旧柜迁移、单独编辑和删除、撤销、项目 JSON 与新柜';
+  });
+
+  await check('furniture.frontElevation', () => {
+    const S=studio(), w=win(), App=w.App, $=selector=>w.document.querySelector(selector);
+    const before=App.store.snap(), undo=[...App.store.undoStack], redo=[...App.store.redoStack];
+    const measure=id=>App.furnitureElevation.measure(App.store.getF(id));
+    const select=id=>{
+      S.select({kind:'furn',id});
+      const svg=$('#furnitureElevation');
+      assert(svg?.querySelector('[data-elevation-item]'), '家具属性没有正面图');
+      return svg;
+    };
+    try {
+      assert(S.applyPlan(dimensionFixture(S.getPlan()),{clearFurniture:true,freshState:true}).ok,'正面图测试户型未加载');
+      App.ceilingFurniture.applyRoom('west',{baseHeight:3050,zones:[{id:'front-dropped',name:'局部吊顶',
+        poly:[[500,500],[2650,500],[2650,2600],[500,2600]],drop:320,color:'#eceae4'}]});
+      const added=S.applyOps([
+        {op:'addFurniture',id:'front-sofa',type:'sofa',name:'测试沙发',cx:1500,cy:1500,w:1800,d:780,rot:0,baseElevation:30,bodyHeight:790},
+        {op:'addFurniture',id:'front-tv',type:'tv',name:'测试电视',cx:1400,cy:2900,w:1000,d:80,rot:0,baseElevation:900,bodyHeight:550},
+        {op:'addFurniture',id:'front-light',type:'pendant',name:'测试吊灯',cx:1520,cy:1380,w:350,d:350,rot:0,ceiling:{roomId:'west',hang:480}},
+      ]);
+      assert(added.applied===3,JSON.stringify(added));
+      const sofa=measure('front-sofa'), tv=measure('front-tv'), light=measure('front-light');
+      const sofaView=select('front-sofa');
+      assert(sofa.roomId==='west' && sofa.base===30 && sofa.top===820 && sofa.width===1800 &&
+        sofa.roomCeiling===3050 && sofa.finishedCeiling===2730,'沙发或两条顶面标高不正确');
+      assert(sofaView.textContent.includes('测试沙发') && sofaView.querySelector('[data-level="floor"]') &&
+        sofaView.querySelector('[data-level="ceiling"]') && sofaView.querySelector('[data-level="finish"]'),'正面图缺少名称或标高');
+      assert(tv.roomCeiling===3050 && (tv.finishedCeiling===3050 || tv.finishedCeiling===null) &&
+        !select('front-tv').querySelector('[data-level="finish"]'),'无吊顶覆盖位置显示了吊顶完成面');
+      assert(light.top>=2730-5 && light.top<=2730+5 && light.base<2280 &&
+        select('front-light').textContent.includes('测试吊灯'),'吊灯正面图缺少安装标高或吊长');
+      App.ceilingFurniture.applyRoom('west',{baseHeight:3150});
+      assert(measure('front-light').finishedCeiling===2830 && $('#furnitureElevation').textContent.includes('3150'),
+        '修改房间原顶高度后正面图未刷新');
+    } finally {
+      App.store.restore(before); App.store.ui.sel=null;
+      App.store.undoStack.splice(0,Infinity,...undo); App.store.redoStack.splice(0,Infinity,...redo);
+      App.store.afterHistory();
+    }
+    return '普通家具、电视、吊灯、房顶与局部吊顶同步';
   });
 
   await check('applyOps.editScene', () => {
@@ -1107,6 +1303,37 @@ async function main(){
     assert(projects.sceneSignature(topOnlyEdit) !== signature, '复核应用状态未纳入天花编辑');
     assert(await projects.switchScheme(first) && JSON.stringify(S.projectJSON()) === JSON.stringify(beforeReview), '修正写入了原方案');
     return '顶面对象与估算来源随项目保存，户型复核保留兼容灯位，原方案仍可独立编辑';
+  });
+
+  await check('projects.floorOnlyMatchReview', async () => {
+    const w = win(), {projects,importer} = w.App;
+    const $ = selector => w.document.querySelector(selector);
+    const plan = {...dimensionFixture(studio().getPlan()), name:'纯户型复核相符'};
+    const id = 'selftest-floor-match', jobId = 'import-selftest-floor-match', createdAt = Date.now();
+    const review = {state:'match', summary:'窗户与原图相符', issues:[], fixed:null, updatedAt:createdAt};
+    const fetch = w.fetch;
+    try {
+      w.fetch = (url, options) => String(url).endsWith(`/api/jobs/${jobId}/review`)
+        ? Promise.resolve(new w.Response(JSON.stringify(review))) : fetch.call(w, url, options);
+      assert(await projects.putProject({id,jobId,name:plan.name,phase:'done',result:{plan,furniture:[]},review,
+        createdAt,updatedAt:createdAt}), '无法保存纯户型识别任务');
+      projects.openProjects(id);
+      $(`[data-project-id="${id}"] [data-project-action="preview"]`).click();
+      $('#impApply').click();
+      assert(await waitFor(() => projects.activeProjectId === id, 3000), '纯户型未保存为项目');
+      assert(!projects.getActiveProject().baseline.state.ceilingMeta, '测试项目应无天花复核信息');
+      projects.openProjects(id);
+      const openReview = $(`[data-project-id="${id}"] [data-project-action="review"]`);
+      assert(openReview, '相符的纯户型项目缺少复核入口');
+      openReview.click();
+      assert(await waitFor(() => $('#impReview .imp-review-summary')?.textContent === review.summary, 1000, 20),
+        '已保存项目无法读取相符报告');
+      assert($('#impReview .imp-review-seg button').textContent === '项目底稿' && $('#impReview .imp-review-map svg'),
+        '已保存项目的对比图没有显示底稿');
+    } finally {
+      importer.impClose();
+      w.fetch = fetch;
+    }
   });
 
   finished = true;

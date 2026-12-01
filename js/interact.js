@@ -23,7 +23,17 @@
     const candidate={...item,...patch};
     const placed=mounted(candidate)?App.ceilingFurniture.placeEdited(candidate):candidate;
     if (!placed){ placementHint(); App.panel.renderPanel(); return false; }
-    App.store.mutate(()=>Object.assign(item,placed));
+    try {
+      App.store.mutate(()=>{
+        if (mounted(item)) Object.assign(item,placed);
+        else {
+          if (patch.cx !== undefined || patch.cy !== undefined) App.placement.move(item, candidate.cx, candidate.cy);
+          if (patch.rot !== undefined) App.placement.rotate(item, candidate.rot);
+          for (const [key,value] of Object.entries(patch)) if (!['cx','cy','rot'].includes(key)) item[key] = value;
+          App.placement.resolveAll();
+        }
+      });
+    } catch (error){ App.core.toast(error.message); return false; }
     if(mounted(placed)&&App.ceilingEditor?.active()) select({kind:'furn',id:item.id});
     return true;
   }
@@ -34,7 +44,9 @@
   function deleteSel(){ if (App.store.ui.sel?.kind==='furn'){ const id = App.store.ui.sel.id; App.store.ui.sel = null; App.store.mutate(() => App.store.state.furniture = App.store.state.furniture.filter(f => f.id !== id)); } }
   function duplicateSel(){
     if (App.store.ui.sel?.kind !== 'furn') return;
-    const f = App.store.getF(App.store.ui.sel.id), n = {...f, id:App.geom.uid(), cx:f.cx+200, cy:f.cy+200};
+    const f = App.store.getF(App.store.ui.sel.id), n = {...App.core.deepCopy(f), id:App.geom.uid()};
+    if (n.placement) App.placement.detach(n);
+    n.cx += 200; n.cy += 200;
     const copy = mounted(n) ? (App.ceilingFurniture.placeEdited(n) || App.ceilingFurniture.placeEdited({...n,cx:f.cx,cy:f.cy})) : n;
     if(!copy){placementHint();return;}
     App.store.ui.sel = {kind:'furn', id:copy.id}; App.store.mutate(() => App.store.state.furniture.push(copy));
@@ -62,7 +74,8 @@
   }
   function samePlacement(f, other){
     return f.id !== other.id && samePlane(f, other) && f.type === other.type && f.w === other.w && f.d === other.d &&
-      f.rot % 180 === other.rot % 180 && Math.hypot(f.cx - other.cx, f.cy - other.cy) < 1;
+      f.rot % 180 === other.rot % 180 && Math.hypot(f.cx - other.cx, f.cy - other.cy) < 1 &&
+      (mounted(f) || Math.abs(App.placement.elevation(f).base-App.placement.elevation(other).base)<1);
   }
   function insideFloor(f, rooms = App.store.ROOMS){
     if (!rooms.length) return true;
@@ -88,6 +101,7 @@
     if (App.store.state.furniture.some(other => samePlacement(f, other))){
       notes.push(tr('这里有一件同样的家具完全重叠', 'An identical item overlaps this one.'));
     }
+    if (!mounted(f)) notes.push(...App.placement.warnings(f));
     return notes;
   }
   function reportPlacement(f, message){
@@ -157,6 +171,7 @@
   }
 
   function setTool(t){
+    if (App.furniturePlacementUI?.activePick()) App.furniturePlacementUI.cancelPick();
     App.dimensions.toggleTool(t === 'dimension');
     App.store.ui.tool = t; App.store.ui.mA = null; App.store.ui.mCur = null;
     App.core.svg.setAttribute('class', 'tool-' + t);
@@ -268,6 +283,10 @@
       if(item)Object.assign(item,d.original);
       App.draw2d.renderAll();return;
     }
+    if (!cancel && !d.moved && d.tapId && d.tapId!==d.id){
+      select({kind:'furn',id:d.tapId});
+      return;
+    }
     if (d.moved){
       App.store.commit(d.before); App.draw2d.renderAll();
       const f=App.store.getF(d.id);
@@ -292,6 +311,15 @@
     }
     if (pinch) return;
     const p = toMM(e), t = e.target;
+    if (App.furniturePlacementUI?.activePick()){
+      const elements = document.elementsFromPoint(e.clientX,e.clientY);
+      const hosts = elements.map(node=>node.closest('#plan [data-fid]')?.dataset.fid).filter(Boolean);
+      const supportId = hosts.find(id=>id!==App.store.ui.sel?.id && App.placement.isSurface(App.store.getF(id)));
+      const room = elements.map(node=>node.closest('#plan [data-room]')?.dataset.room).find(id=>id && App.placement.isSurface(App.plan.roomDef(id)));
+      const wall = elements.map(node=>node.closest('#plan [data-wall]')?.dataset.wall).find(Boolean);
+      App.furniturePlacementUI.pickTarget({furnId:supportId, roomId:room, wallId:wall});
+      return;
+    }
     const handle=t.closest('[data-handle]'), hit=t.closest('[data-fid]');
     const editingMounted=App.ceilingEditor?.context()?.tool==='select' &&
       !App.store.ui.ceilingPreview && mounted(App.store.getF(hit?.dataset.fid || (handle && App.store.ui.sel?.id)));
@@ -316,10 +344,17 @@
       drag = {kind:h.dataset.handle, id:App.store.ui.sel.id, sx:e.clientX, sy:e.clientY, start:p, before:App.store.snap(), moved:false};
     } else if (App.store.ui.tool === 'demolish' && t.closest('[data-wall]')){
       toggleWall(t.closest('[data-wall]').dataset.wall); return;
+    } else if (App.store.ui.tool === 'select' && t.closest('[data-window-id]')){
+      select({kind:'window',id:t.closest('[data-window-id]').dataset.windowId});
+      return;
     } else if (App.store.ui.tool === 'select' && t.closest('[data-fid]')){
-      const f = App.store.getF(t.closest('[data-fid]').dataset.fid);
-      if (App.store.ui.sel?.id !== f.id) select({kind:'furn', id:f.id});
-      drag = {kind:'move', id:f.id, sx:e.clientX, sy:e.clientY, ox:p.x-f.cx, oy:p.y-f.cy, before:App.store.snap(), moved:false};
+      const hits = App.furniturePlacementUI.rememberHits(e.clientX,e.clientY);
+      const selected = App.store.ui.sel?.kind === 'furn' && App.store.ui.sel.id;
+      const f = App.store.getF(hits.includes(selected) ? selected : t.closest('[data-fid]').dataset.fid);
+      select({kind:'furn', id:f.id});
+      // A tap selects the visible object. A drag can move the underlying item
+      // explicitly selected from the overlap list at the same point.
+      drag = {kind:'move', id:f.id, tapId:hits[0], sx:e.clientX, sy:e.clientY, ox:p.x-f.cx, oy:p.y-f.cy, before:App.store.snap(), moved:false};
     } else {
       const room = t.closest('[data-room]');
       drag = {kind:'pan', sx:e.clientX, sy:e.clientY, x0:App.store.view.x0, y0:App.store.view.y0, room:room && room.dataset.room, roomPoint:[p.x,p.y], moved:false};
@@ -367,7 +402,7 @@
     }
     const target = App.store.getF(drag.id); if (!target) return;
     if (!drag.moved && !far) return;             // 轻点家具不应让它抖动一下
-    const f=drag.original?{...target}:target;
+    const f={...target};
     if (drag.kind === 'move'){
       if (drag.original){
         f.cx = p.x - drag.ox;
@@ -399,6 +434,13 @@
       drag.invalid = !placed;
       if(!placed)return;
       Object.assign(target,placed);
+    } else {
+      try {
+        if (drag.kind === 'size') { target.w = f.w; target.d = f.d; }
+        if (drag.kind === 'rot') App.placement.rotate(target,f.rot);
+        else App.placement.move(target,f.cx,f.cy);
+        App.placement.resolveAll();
+      } catch (error){ if (!drag.error) App.core.toast(error.message); drag.error = true; return; }
     }
     drag.moved = true;
     App.draw2d.renderFurn(); App.draw2d.renderSel();
@@ -429,6 +471,9 @@
     if (e.defaultPrevented || e.target.closest?.('input,select,textarea,[contenteditable],dialog[open]')) return;
     if (App.view3d?.walking()) return;
     const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+    if (k === 'escape' && App.furniturePlacementUI?.activePick()){
+      e.preventDefault(); App.furniturePlacementUI.cancelPick(); App.panel.renderPanel(); return;
+    }
     if (mod && k === 'z'){ e.preventDefault(); e.shiftKey ? App.store.redo() : App.store.undo(); return; }
     if (mod && k === 'y'){ e.preventDefault(); App.store.redo(); return; }
     if (App.ceilingEditor?.active() && App.ceilingEditor.key(e)) return;
