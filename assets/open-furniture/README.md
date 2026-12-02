@@ -15,6 +15,8 @@
 
 逐件作者、来源链接、许可与模型文件见 [源目录数据](../../data/open-furniture/)。属 Free Art License 的改编模型继续按原许可提供，并可通过目录的来源链接取得原件。各 GLB 可单独下载和使用。摆放模型后，属性面板也提供作者和许可链接。
 
+本目录清单所列的 GLB 转换与网页优化由 `interior-design-studio`（`liudu2326526/interior-design`）项目完成。各原作者及具体修改记录见逐件目录和 GLB 中的署名数据。
+
 目录更新后，在项目根运行 `node tooling/build-open-furniture-catalog.mjs` 生成浏览器索引。运行 `node tooling/open-furniture-counts.mjs --verify-files` 可重算类型数量，并检查登记的模型文件。
 
 中文名称沿用家具库的写法。导入旧方案时会更新仍使用旧目录默认名称的项目条目，保留自定义名称和已有编辑。英文名称仍可用于搜索及英语界面。见 [渲染检查与修复](../../docs/open-furniture-render-audit.md)。
