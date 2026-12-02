@@ -65,6 +65,18 @@ test('the exterior measurement includes the extremum of curved room edges', () =
   assert.equal(result.status, 'pass');
 });
 
+test('the exterior extent ignores sub-micrometre geometry noise without hiding measurable differences', () => {
+  const scene = candidate(37200.000171);
+  const result = validateSourceReport(completedReport(scene, [widthCheck()]), { sources, candidate: scene });
+  assert.equal(result.checks.at(-1).actual, 37200);
+  assert.equal(result.status, 'pass');
+
+  const offset = candidate(37200.01);
+  assert.equal(validateSourceReport(completedReport(offset, [widthCheck()]), {
+    sources, candidate: offset,
+  }).status, 'mismatch');
+});
+
 test('a pass requires every uploaded source and all five professional domains', () => {
   const scene = candidate();
   const raw = completedReport(scene);
