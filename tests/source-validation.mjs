@@ -148,6 +148,56 @@ test('an estimated ceiling can be present in the candidate without claiming reco
   assert.equal(validateSourceReport(completedReport(scene), { sources, candidate: scene }).status, 'needs_review');
 });
 
+test('a generated MEP draft with documented source absence does not count as original recognition', () => {
+  const scene = {
+    ...candidate(),
+    mep: { devices: [{ id: 'draft-socket' }] },
+    mepMeta: { source: 'generated', recognitionSource: 'absent',
+      evidence: [{ file, location: '平面图区', description: '未见专业符号。' }] },
+  };
+  const context = { sources, candidate: scene };
+  const absent = completedReport(scene);
+  assert.equal(validateSourceReport(absent, context).status, 'pass');
+
+  const misattributed = completedReport(scene);
+  Object.assign(misattributed.checks.find(check => check.domain === 'mep'), {
+    status: 'match', modelId: 'draft-socket', expected: '一个图示插座', actual: '一个生成插座',
+  });
+  const result = validateSourceReport(misattributed, context);
+  assert.equal(result.status, 'needs_review');
+  assert.equal(result.checks.find(check => check.domain === 'mep').status, 'uncertain');
+  assert.notEqual(sourceCandidateVersion({ ...scene, mep: { devices: [] } }), absent.candidateVersion);
+  assert.notEqual(sourceCandidateVersion({ ...scene, mepMeta: { ...scene.mepMeta, recognitionSource: 'unavailable' } }),
+    absent.candidateVersion);
+});
+
+test('generated MEP keeps unresolved source signals visible even without editable recognized items', () => {
+  const scene = {
+    ...candidate(),
+    mep: { devices: [{ id: 'draft-socket' }] },
+    mepMeta: { source: 'generated', recognitionSource: 'unavailable',
+      evidence: [{ file, location: '厨房', description: '可见管线符号，含义未对齐。' }] },
+  };
+  const find = candidate => validateSourceReport(completedReport(candidate), { sources, candidate });
+  assert.equal(find(scene).status, 'needs_review');
+  assert.match(find(scene).summary, /原图水电信息仍需核对/);
+
+  scene.mepMeta.recognitionSource = 'absent';
+  scene.mepMeta.evidence[0].objectId = 'source-run';
+  assert.equal(find(scene).status, 'needs_review');
+
+  delete scene.mepMeta.evidence[0].objectId;
+  scene.mepMeta.unresolved = [{ objectId: 'source-run', reason: '缺少标高' }];
+  assert.equal(find(scene).status, 'needs_review');
+  delete scene.mepMeta.unresolved;
+
+  const mep = { name: '专业水电图.png', kind: 'mep' };
+  const raw = completedReport(scene);
+  raw.sources.push({ name: mep.name, checked: true, evidence: '已看过专业图纸。' });
+  raw.checks.find(check => check.domain === 'mep').source.file = mep.name;
+  assert.equal(validateSourceReport(raw, { sources: [...sources, mep], candidate: scene }).status, 'needs_review');
+});
+
 test('only reports that echo the correct candidate version can pass', () => {
   const scene = candidate();
   const raw = completedReport(scene);

@@ -468,6 +468,10 @@ async function main(){
     const review = {state:'differ',issues:[{where:'北墙',detail:'修正图纸'}],fixed:fix};
     const mep = {version:1,devices:[{id:'from-drawing',kind:'socket',mount:'floor',x:1600,y:1400,elevation:300}]};
     const mepMeta = {source:'drawing',alignment:'同一条墙线对齐'};
+    const generatedMep = {...mep, circuits:[{id:'weak-draft',kind:'weak',deviceIds:[]}]};
+    const generatedMeta = {source:'generated',warnings:['待核入户给水点'],evidence:[{
+      file:'户型原图.png', location:'主卫淋浴区', description:'可见星形符号，含义待确认',
+    }]};
     const fixedReport = {status:'mismatch',candidateVersion:'b'.repeat(64),summary:'修正版图纸总宽有差异',sources:[],checks:[{
       domain:'structure',status:'mismatch',source:{file:'户型原图.png',location:'第 1 页顶部尺寸链'},field:'外轮廓总宽',expected:37200,actual:37410,
       dimension:{scope:'exterior',axis:'x',value:37200},
@@ -490,20 +494,48 @@ async function main(){
       app.importer.impClose();
 
       fix.sourceValidation = fixedReport;
+      fix.mep = generatedMep;
+      fix.mepMeta = generatedMeta;
       assert(open() && await waitFor(() => reportBox.dataset.status === 'mismatch',1000,20), '修正版的差异未显示');
       assert(['户型原图.png','第 1 页顶部尺寸链','原图 37200 mm','模型 37410 mm'].every(s => reportBox.textContent.includes(s)), '尺寸差异缺少原图位置或读数');
-      assert($('#impMepDetails').textContent.includes('1 个点位'), '识别的水电点位未留在预览中');
+      const source = $('#impMepDetails');
+      assert(['水电估算草案','1 个新增点位','1 个建议回路','待核入户给水点','主卫淋浴区','可见星形符号'].every(s => source.textContent.includes(s)),
+        '修正版水电估算草案未显示待核事项、图纸线索或点位与回路数量');
       $('#impReview .imp-review-foot .primary').click();
       assert($('#impApply').textContent.includes('待核'), '有原图差异仍作为已确认结果打开');
       $('#impApply').click();
       assert(await waitFor(() => snapshot,1000,20) && snapshot.state.mep.devices.some(d=>d.id === 'from-drawing') &&
-        snapshot.state.sourceValidation.candidateVersion === fixedReport.candidateVersion, '识别水电或本版校验资料未随方案保存');
+        snapshot.state.mep.circuits.some(c=>c.id === 'weak-draft') && snapshot.state.mepMeta.evidence[0].location === '主卫淋浴区' &&
+        snapshot.state.sourceValidation.candidateVersion === fixedReport.candidateVersion, '水电草案、来源线索或本版校验资料未随方案保存');
+
+      const ceiling = {baseHeight:2800,rooms:{west:{fixtures:[{id:'auto-light',type:'downlight',x:1500,y:1300}]}}};
+      const blank = app.io.snapshotFromRecognition(plan, [], {ceiling});
+      blank.state.mep = app.mepModel.normalize(undefined, blank.plan, blank.state);
+      assert(blank.state.mep.devices.some(d=>d.furnitureId === 'auto-light'), '测试底稿未建立自动关联灯具');
+      const fromBlank = app.io.snapshotFromRecognition(plan, [], {mep:generatedMep,mepMeta:generatedMeta,fallbackSnapshot:blank});
+      assert(fromBlank.state.mep.devices.some(d=>d.id === 'from-drawing') && fromBlank.state.mep.devices.some(d=>d.furnitureId === 'auto-light') &&
+        fromBlank.state.mepMeta.source === 'generated', '仅含自动灯具的方案未纳入修正版水电草案');
+
+      blank.state.mep.settings.supply.mainBreakerA = 40;
+      const custom = app.io.snapshotFromRecognition(plan, [], {mep:generatedMep,mepMeta:generatedMeta,fallbackSnapshot:blank});
+      assert(custom.state.mep.settings.supply.mainBreakerA === 40 && !custom.state.mep.circuits.length && !custom.state.mepMeta,
+        '修正版替换了手动水电参数，或错误附上草案来源');
 
       const current = structuredClone(snapshot);
-      current.state.mep.devices.push({...current.state.mep.devices.find(d=>d.id === 'from-drawing'),id:'manual-device',x:1700});
-      const corrected = app.io.snapshotFromRecognition(plan, [], {mep,mepMeta,sourceValidation:fixedReport,fallbackSnapshot:current});
-      assert(corrected.state.mep.devices.some(d=>d.id === 'manual-device') && !corrected.state.sourceValidation,
-        '修正版从已编辑场景继承时遗失人工点位或带入了旧候选报告');
+      current.plan.wallMountIds = {w0:'wall-manual-test'};
+      current.state.mep.devices.push(app.mepPlacement.place(current.plan, current.state, {
+        id:'manual-device',kind:'socket',x:1700,y:270,placement:{kind:'wall',hostId:'wall-manual-test'},
+      }));
+      const newPlan = {...plan,wallMountIds:{w0:'wall-draft-test',w1:'wall-manual-test'}};
+      const corrected = app.io.snapshotFromRecognition(newPlan, [], {mep,mepMeta,sourceValidation:fixedReport,fallbackSnapshot:current});
+      assert(corrected.state.mep.devices.some(d=>d.id === 'manual-device' && !d.placementInvalid && d.placement.hostId === 'wall-manual-test') &&
+        corrected.plan.wallMountIds.w0 === 'wall-manual-test' && !corrected.plan.wallMountIds.w1 &&
+        corrected.state.mepMeta.source === 'generated' && !corrected.state.sourceValidation,
+        '修正版从已编辑场景继承时遗失人工点位或挂墙关系、错误替换来源或带入了旧候选报告');
+      const alteredPlan = {...newPlan,walls:[[-100,0,6200,240,'e'],...plan.walls.slice(1)]};
+      const altered = app.io.snapshotFromRecognition(alteredPlan, [], {mep,mepMeta,fallbackSnapshot:current});
+      assert(altered.state.mep.devices.some(d=>d.id === 'manual-device' && d.pending && d.placementInvalid) &&
+        !Object.values(altered.plan.wallMountIds || {}).includes('wall-manual-test'), '原墙改变后人工点位未进入待核，反而挂装到其他墙面');
     } finally {
       app.importer.impClose();
       w.fetch = fetch;

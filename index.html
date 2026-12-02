@@ -740,14 +740,14 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
 .imp-rooms small{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .imp-room-review{display:grid;gap:6px}
 .imp-room-review svg{display:block;width:100%;height:190px;border:1px solid var(--line);border-radius:8px;background:#f5f1eb}
-.imp-ceiling-details,.imp-window-checks,.imp-source-validation{display:grid;gap:4px;font-size:11.5px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
-.imp-ceiling-details[hidden],.imp-window-checks[hidden],.imp-review-seg[hidden],.imp-source-validation[hidden]{display:none}
-.imp-ceiling-details b,.imp-window-checks b,.imp-source-validation b{color:var(--ink)}
-.imp-ceiling-details p,.imp-ceiling-details ul,.imp-window-checks ul,.imp-source-validation p,.imp-source-validation ul{margin:0}
-.imp-ceiling-details ul,.imp-window-checks ul,.imp-source-validation ul{padding-inline-start:16px}
+.imp-ceiling-details,.imp-window-checks,.imp-source-validation,.mep-source-details{display:grid;gap:4px;font-size:11.5px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.imp-ceiling-details[hidden],.imp-window-checks[hidden],.imp-review-seg[hidden],.imp-source-validation[hidden],.mep-source-details[hidden]{display:none}
+.imp-ceiling-details b,.imp-window-checks b,.imp-source-validation b,.mep-source-details b{color:var(--ink)}
+.imp-ceiling-details p,.imp-ceiling-details ul,.imp-window-checks ul,.imp-source-validation p,.imp-source-validation ul,.mep-source-details p,.mep-source-details ul{margin:0}
+.imp-ceiling-details ul,.imp-window-checks ul,.imp-source-validation ul,.mep-source-details ul{padding-inline-start:16px}
 .imp-source-validation{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 .imp-source-validation[data-status="mismatch"] strong{color:#8e2f22}
-.imp-source-validation summary{cursor:pointer;color:var(--ink)}
+.imp-source-validation summary,.mep-source-details summary{cursor:pointer;color:var(--ink)}
 .imp-exp{font-size:12px;color:var(--muted);line-height:1.5;max-height:96px;overflow:auto;white-space:pre-wrap;
   border-left:2px solid var(--line);padding-left:8px;word-break:break-word}
 .imp-err{display:none;font-size:12px;color:#8e2f22;background:#fbeae7;border:1px solid #f0c9c2;border-radius:8px;
@@ -941,6 +941,7 @@ body.mep-draw #plan{cursor:crosshair}
 #mepLibrary h4,#mepInspector h4,#mepChecks h4{position:static;padding:0;margin:0 0 7px;color:var(--ink);letter-spacing:0}
 .mep-section{padding:10px 0;border-bottom:1px solid var(--line)}
 .mep-section:first-child{padding-top:0}
+#mepDraftSource{margin:7px 0 10px}
 .mep-note{margin:5px 0;color:var(--muted);font-size:12px;line-height:1.5}
 .mep-actions,.mep-filters{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
 .mep-actions .btn,.mep-filters .btn{border:1px solid var(--line);white-space:normal}
@@ -1202,6 +1203,7 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
     <section id="mepLibrary" aria-labelledby="mepLibraryTitle" hidden>
       <section class="mep-section">
         <h3 id="mepLibraryTitle" data-en="MEP design">水电设计</h3>
+        <div id="mepDraftSource" class="mep-source-details" hidden></div>
         <div id="mepFilters" class="mep-filters"></div>
       </section>
       <section class="mep-section only2d">
@@ -1484,7 +1486,7 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
     <div id="impBody" hidden>
       <div class="imp-plan"><span id="impPlanName"></span><small id="impPlanSrc"></small></div>
       <section class="imp-source-validation" id="impSourceValidation" aria-labelledby="impSourceValidationTitle" hidden></section>
-      <div class="imp-ceiling-details" id="impMepDetails" hidden></div>
+      <div class="mep-source-details" id="impMepDetails" hidden></div>
       <div class="imp-review" id="impReview" hidden></div>
       <div class="imp-stats" id="impStats"></div>
       <div class="imp-window-checks" id="impWindowChecks" role="status" hidden></div>
@@ -1612,9 +1614,9 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
 <script src="./js/panel.js?v=18"></script>
 <script src="./js/interact.js?v=24"></script>
 <script src="./js/ceiling-editor.js?v=8"></script>
-<script src="./js/io.js?v=16"></script>
+<script src="./js/io.js?v=17"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
-<script src="./js/import.js?v=13"></script>
+<script src="./js/import.js?v=14"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
 <script src="./js/assistant.js?v=15"></script>
 <script src="./js/schemes-compare.js?v=3"></script>
@@ -1623,6 +1625,6 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
 <script src="./js/tour.js?v=2"></script>
 <script src="./js/view3d-models.js?v=7"></script>
 <script src="./js/view3d.js?v=26"></script>
-<script src="./js/mep-editor.js?v=2"></script>
+<script src="./js/mep-editor.js?v=3"></script>
 </body>
 </html>

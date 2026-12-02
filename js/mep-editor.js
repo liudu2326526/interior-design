@@ -176,6 +176,7 @@
           'Show pipes and adjust transparency to inspect routing · filter by system · T returns to plan editing');
       $('#mepDeviceSearch').placeholder = tr('搜索水电设备','Search MEP devices');
       $('#mepDeviceSearch').setAttribute('aria-label', $('#mepDeviceSearch').placeholder);
+      App.importer.renderMepSource($('#mepDraftSource'), mep(), state().mepMeta, true);
       renderFilters();
       renderCatalog();
       renderCommands();

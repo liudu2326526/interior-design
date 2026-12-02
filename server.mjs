@@ -29,6 +29,7 @@ import { readImageCurveEvidence } from './lib/raster-import-evidence.mjs';
 import { verifyImportCollaboration } from './lib/codex/import-collaboration.mjs';
 import { sourceCandidateVersion, unavailableSourceReport, validateSourceReport } from './lib/codex/source-validation.mjs';
 import { buildDrawingMep } from './lib/drawing-mep.mjs';
+import { buildMepDraft } from './lib/drawing-mep-draft.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PROJECTS = path.join(ROOT, 'projects');
@@ -1891,7 +1892,7 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
     const waterElectric = buildDrawingMep({
       plan, furniture, ...ceiling, recognition: mepRecognition, hasExplicitMep, sources,
     });
-    const candidate = {plan, furniture, ...ceiling, ...waterElectric};
+    const candidate = withMepDraft({plan, furniture, ...ceiling, ...waterElectric}, sources);
     const sourceValidation = await checkDrawingSources({
       probe, workDirectory: importDir, sources, candidate, signal,
       onProgress: text => onProgress?.('validating', text),
@@ -1914,6 +1915,22 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
 }
 
 // ---------------------------------------------------------------- 图纸复核
+
+function withMepDraft(candidate, sources) {
+  const {mep, mepMeta, ...layout} = candidate;
+  const replaceDraft = mepMeta?.source === 'generated';
+  if (sources.some(source => source.kind === 'mep') || (mep && !replaceDraft)) return candidate;
+  // A corrected layout may no longer support the baseline draft's placements.
+  const previousDraft = replaceDraft ? {mep:null} : {};
+  try {
+    return {...layout, ...previousDraft, ...buildMepDraft({...layout, mepMeta})};
+  } catch (error) {
+    console.warn('水电草案生成未完成：', errorMessage(error));
+    const {recognitionSource, recognitionWarnings, estimated, generatedCount, ...sourceMeta} = mepMeta ?? {};
+    return {...layout, ...previousDraft, mepMeta:{...sourceMeta, source:recognitionSource ?? sourceMeta.source ?? 'unavailable',
+      warnings:[...new Set([...(recognitionWarnings ?? sourceMeta.warnings ?? []), '水电草案生成未完成。'])]}};
+  }
+}
 
 /** 只读文件头，用来判断工作目录里的文件是不是图片。 */
 async function readHeader(file, length = 16) {
@@ -2058,13 +2075,13 @@ async function runPlanReview({
     signal.throwIfAborted();
     if (result.sourceValidation && reviewed.fixed) {
       const fixed = reviewed.fixed;
-      const candidate = {
+      const candidate = withMepDraft({
         plan: fixed.plan, furniture: fixed.furniture,
         ceiling: fixed.ceiling ?? result.ceiling,
         ceilingMeta: fixed.ceilingMeta ?? ceilingMeta ?? result.ceilingMeta,
         ...(result.mep ? {mep: result.mep} : {}),
         ...(result.mepMeta ? {mepMeta: result.mepMeta} : {}),
-      };
+      }, inputs.sources);
       const sourceValidation = await checkDrawingSources({
         probe, workDirectory, sources: inputs.sources, candidate, previousReport: result.sourceValidation,
         signal, onProgress: text => onProgress('comparing', text),

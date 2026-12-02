@@ -341,27 +341,43 @@
   }
 
   // 跨识别版本只继承唯一且几何相同的墙。未能匹配的设备保留为待复核。
-  function preserveWallMountIds(plan, previous){
+  function preserveWallMountIds(plan, previous, preferExisting = false){
     if (!previous?.wallMountIds) return;
     const before = uniqueWallValues(previous.walls), after = uniqueWallValues(plan.walls);
-    const addresses = {...plan.wallMountIds}, assigned = new Set(Object.values(addresses));
-    for (const [address, id] of Object.entries(previous.wallMountIds)){
+    const priorAddresses = Object.entries(previous.wallMountIds);
+    const priorIds = new Set(priorAddresses.map(([, id]) => id));
+    const addresses = Object.fromEntries(Object.entries(plan.wallMountIds || {}).filter(([, id]) => !preferExisting || !priorIds.has(id)));
+    const assigned = new Set(Object.values(addresses));
+    for (const [address, id] of priorAddresses){
       const wall = previous.walls[Number(address.slice(1))];
       const key = spanKey(wall), next = after.get(key);
       if (!wall || before.get(key) !== wall || !next || JSON.stringify(next) !== JSON.stringify(wall) || assigned.has(id)) continue;
       const newAddress = 'w' + plan.walls.indexOf(next);
-      if (addresses[newAddress]) continue;
+      if (addresses[newAddress] && !preferExisting) continue;
+      assigned.delete(addresses[newAddress]);
       addresses[newAddress] = id;
       assigned.add(id);
     }
     if (Object.keys(addresses).length) plan.wallMountIds = addresses;
+    else if (preferExisting) delete plan.wallMountIds;
+  }
+
+  function hasExistingMep({plan, state}){
+    if (['drawing','generated'].includes(state.mepMeta?.source)) return true;
+    const model = App.mepModel;
+    const current = model.normalize(state.mep, plan, state);
+    // Run the automatic light links through the same reader before comparing persisted data.
+    const defaults = model.normalize(model.normalize(undefined, plan, state), plan, state);
+    return JSON.stringify(current) !== JSON.stringify(defaults);
   }
 
   function snapshotFromRecognition(plan, furniture, {ceiling, ceilingMeta, mep, mepMeta, sourceValidation, fallbackSnapshot} = {}){
     const result = App.plan.sanitizePlan(plan);
     if (!result.ok) return null;
+    const currentMep = fallbackSnapshot?.state?.mep;
+    const retainMep = Boolean(currentMep && (!mep || hasExistingMep(fallbackSnapshot)));
     preserveConfirmedRoomTypes(result.plan, fallbackSnapshot?.plan);
-    preserveWallMountIds(result.plan, fallbackSnapshot?.plan);
+    preserveWallMountIds(result.plan, fallbackSnapshot?.plan, retainMep);
     const recognized = drawingFurniture(furniture);
     const mounted = App.ceilingFurniture;
     let projected;
@@ -379,13 +395,13 @@
     if (previous) state.ceiling = previous.ceiling;
     const meta = previous ? previous.ceilingMeta : drawingCeilingMeta(ceilingMeta);
     if (meta) state.ceilingMeta = meta;
-    if (fallbackSnapshot?.state?.mep){
-      state.mep = App.core.deepCopy(fallbackSnapshot.state.mep);
-      state.mep = App.mepModel.reconcile(fallbackSnapshot, result.plan, state);
+    if (retainMep){
+      state.mep = App.mepModel.reconcile(fallbackSnapshot, result.plan, {...state, mep:currentMep});
     } else if (mep){
       state.mep = App.mepModel.normalize(mep, result.plan, state);
     }
-    if (mepMeta) state.mepMeta = App.core.deepCopy(mepMeta);
+    const retainedMeta = retainMep ? fallbackSnapshot.state.mepMeta : mepMeta;
+    if (retainedMeta) state.mepMeta = App.core.deepCopy(retainedMeta);
     if (sourceValidation && !fallbackSnapshot) state.sourceValidation = App.core.deepCopy(sourceValidation);
     return {version:2, plan:result.plan, state};
   }
@@ -423,6 +439,7 @@
     if (opts.freshState){
       App.store.state.demolished = []; App.store.state.measures = []; App.store.state.rooms = {};
       delete App.store.state.mep;
+      delete App.store.state.mepMeta;
     }
     App.store.state = App.store.fixState(App.store.state);
     App.store.ui.sel = null; App.store.ui.mA = App.store.ui.mCur = null;

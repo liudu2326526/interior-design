@@ -443,7 +443,7 @@
       ceiling: fixed.ceiling === undefined && baseline.ceiling ? App.ceilingModel.normalize(baseline.ceiling, fixed.plan.rooms) : fixed.ceiling,
       ceilingMeta: fixed.ceilingMeta || baseline.ceilingMeta,
       mep: fixed.mep === undefined ? baseline.mep : fixed.mep,
-      mepMeta: fixed.mepMeta || baseline.mepMeta,
+      mepMeta: fixed.mepMeta ?? (fixed.mep === undefined ? baseline.mepMeta : undefined),
     };
   }
 
@@ -864,15 +864,62 @@
     box.append(label, list);
   }
 
+  function renderMepSource(container, mep, meta, editor = false){
+    const {tr} = App.core;
+    const expanded = new Set([...container.querySelectorAll('details[open]')].map(details => details.dataset.details));
+    container.replaceChildren();
+    container.hidden = editor ? !meta : !mep && !meta;
+    if (container.hidden) return;
+    const append = (parent, tag, value) => {
+      if (typeof value !== 'string' || !value.trim()) return;
+      const node = document.createElement(tag);
+      node.textContent = value;
+      parent.append(node);
+    };
+    const addDetails = (kind, label, values) => {
+      const list = document.createElement('ul');
+      for (const value of values) append(list, 'li', value);
+      if (!list.childElementCount) return;
+      const details = document.createElement('details');
+      details.dataset.details = kind;
+      details.open = expanded.has(kind);
+      append(details, 'summary', label(list.childElementCount));
+      details.append(list);
+      container.append(details);
+    };
+    const generated = meta?.source === 'generated';
+    append(container, 'b', generated ? tr('水电估算草案', 'Estimated MEP draft')
+      : editor ? tr('水电图纸来源', 'MEP source drawings') : tr('水电识别', 'MEP recognition'));
+    if (generated) append(container, 'p', tr('点位与回路按户型估算，可编辑，需对照水电专图或现场确认。',
+      'Device and circuit estimates are editable. Verify them against MEP drawings or on site.'));
+    else if (meta?.source === 'absent') append(container, 'p', tr('原图未发现可辨认的水电设计。', 'No identifiable MEP design was found in the source.'));
+    else if (meta?.source === 'unavailable') append(container, 'p', tr('水电图面依据或位置仍待确认。', 'MEP evidence or placement still needs confirmation.'));
+    if (mep && !editor){
+      const count = key => Array.isArray(mep[key]) ? mep[key].length : 0;
+      const devices = count('devices'), runs = count('runs'), circuits = count('circuits');
+      const linked = devices ? mep.devices.filter(device => device?.furnitureId).length : 0;
+      const stats = generated ? [tr(`${devices - linked} 个新增点位`, `${devices - linked} new devices`),
+        linked ? tr(`${linked} 个关联灯位`, `${linked} linked ceiling lights`) : '',
+        tr(`${circuits} 个建议回路`, `${circuits} suggested circuits`)] : [tr(`${devices} 个点位`, `${devices} devices`)];
+      stats.push(tr(`${runs} 段管线`, `${runs} runs`));
+      append(container, 'p', stats.filter(Boolean).join(' · '));
+    }
+    append(container, 'p', meta?.alignment);
+    addDetails('warnings', () => generated ? tr('估算依据与待核项', 'Draft assumptions and pending checks')
+      : tr('查看待核项', 'See pending checks'), Array.isArray(meta?.warnings) ? meta.warnings : []);
+    const evidence = Array.isArray(meta?.evidence) ? meta.evidence.map(item => [item?.file, item?.location, item?.description]
+      .filter(value => typeof value === 'string' && value.trim()).join(' · ')) : [];
+    addDetails('evidence', count => tr(`原图水电线索 · ${count} 处`, `Source drawing evidence · ${count} items`), evidence);
+  }
+
   function impRenderRecognitionDetails(view){
     const {tr} = App.core;
     const box = impEls.sourceValidation, mepBox = impEls.mepDetails;
     if (!box || !mepBox) return;
     const open = box.querySelector('details')?.open ?? true;
     box.replaceChildren();
-    mepBox.replaceChildren();
     box.hidden = mepBox.hidden = !view;
-    if (!view) return;
+    if (!view){ mepBox.replaceChildren(); return; }
 
     const {shown, variant} = view;
     const report = shown.sourceValidation;
@@ -928,23 +975,7 @@
     impEls.resultHint.textContent = pending ? tr('可先打开底稿检查和编辑，原图一致性仍待验收。', 'Open the draft to inspect or edit it while source validation is pending.')
       : tr('确认后会保存项目底稿并打开方案一。', 'Confirm the baseline to save the project and open the first design.');
 
-    const {mep, mepMeta} = shown;
-    mepBox.hidden = !mep && !mepMeta;
-    if (mepBox.hidden) return;
-    append(mepBox, 'b', tr('水电识别', 'MEP recognition'));
-    if (mepMeta?.source === 'absent') append(mepBox, 'p', tr('原图未发现可辨认的水电设计。', 'No identifiable MEP design was found in the source.'));
-    else if (mepMeta?.source === 'unavailable') append(mepBox, 'p', tr('水电图面依据或位置仍待确认。', 'MEP evidence or placement still needs confirmation.'));
-    if (mep){
-      const devices = Array.isArray(mep.devices) ? mep.devices.length : 0;
-      const runs = Array.isArray(mep.runs) ? mep.runs.length : 0;
-      append(mepBox, 'p', tr(`${devices} 个点位 · ${runs} 段管线`, `${devices} devices · ${runs} runs`));
-    }
-    append(mepBox, 'p', mepMeta?.alignment);
-    if (Array.isArray(mepMeta?.warnings)){
-      const list = document.createElement('ul');
-      for (const warning of mepMeta.warnings) append(list, 'li', warning);
-      if (list.childElementCount) mepBox.append(list);
-    }
+    renderMepSource(mepBox, shown.mep, shown.mepMeta);
   }
 
   function impReviewRender(){
@@ -1071,6 +1102,8 @@
       } else {
         hint.textContent = App.core.tr('从修正后的户型与家具开始设计。', 'Start designing from the corrected floor plan and furniture.');
       }
+      if (fixed?.mep) hint.textContent += ' ' + App.core.tr('当前方案已有的水电布置和参数会保留。',
+        'Existing MEP layouts and settings are carried forward.');
     } else if (differs){
       const keep = impReviewButton(App.core.tr('保留原识别', 'Keep recognized'), false, () => {
         impReviewStop();
@@ -1325,6 +1358,6 @@
   }
 
   Object.assign(App.importer, {
-    impState, impOpen, impClose, impOpenResult, impRelang, impInit, impReviewMap, impFileB64,
+    impState, impOpen, impClose, impOpenResult, impRelang, impInit, impReviewMap, impFileB64, renderMepSource,
   });
 })();
