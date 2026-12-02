@@ -10,6 +10,11 @@
   function placementHint(){
     App.core.toast(App.core.tr('顶装家具的完整轮廓需落在可安装的顶面内', 'The full item needs to fit on a valid ceiling surface'));
   }
+  function canPlaceCeilingItem(){
+    if (!App.store.ui.ceilingPreview) return true;
+    App.core.toast(App.core.tr('先应用或取消天花预览，再摆放家具', 'Apply or cancel the ceiling preview before placing furniture'));
+    return false;
+  }
   function select(sel){
     App.store.ui.sel = App.store.selOk(sel) ? {kind:sel.kind, id:sel.id} : null;
     App.store.ui.dimensionRoomPoint = App.store.ui.sel?.kind === 'room' ? sel.point : null;
@@ -136,28 +141,48 @@
     return false;
   }
   function addItem(entry, x, y, { automatic = false, room, surface } = {}){
+    const model = App.openFurnitureModels?.get(App.geom.catalogItemDetails(entry)?.modelId);
+    if (model?.opening){ void App.wallDesign.activate(model.id); return null; }
     const cx = Math.round(x/10)*10, cy = Math.round(y/10)*10;
     let f = App.geom.placeCatalogItem(entry, cx, cy);
     if (!f) return null;
     if (mounted(f)){
-      if (App.store.ui.ceilingPreview){
-        App.core.toast(App.core.tr('先应用或取消天花预览，再摆放家具', 'Apply or cancel the ceiling preview before placing furniture'));
-        return null;
-      }
+      if (!canPlaceCeilingItem()) return null;
       if (surface?.roomId) f.ceiling = {...f.ceiling, roomId:surface.roomId, ...(surface.zoneId ? {zoneId:surface.zoneId} : {})};
       f = App.ceilingFurniture.placeEdited(f, {snap:true});
       if (!f){ placementHint(); return null; }
+    } else if (surface?.host){
+      try { App.placement.onSurface(f,surface.host,surface.centered ? undefined : [x,y]); }
+      catch (error){ App.core.toast(error.message); return null; }
     } else {
       pushOut(f);
     }
-    const moved = automatic && separateRepeatedPlacement(f, room);
+    const moved = automatic && !surface?.host && separateRepeatedPlacement(f, room);
     App.store.ui.sel = {kind:'furn', id:f.id};
     const {type, name, w, d} = f;
     App.store.mutate(() => type === 'rug' ? App.store.state.furniture.unshift(f) : App.store.state.furniture.push(f));
     if (mounted(f)) select({kind:'furn', id:f.id});
-    const message = App.core.tr(`已添加「${name}」${w}×${d}`, `Added "${App.core.nm(name)}" ${w}×${d}`);
+    const message = surface?.host
+      ? App.core.tr(`已放在「${surface.host.name}」上`, `Placed on "${App.core.nm(surface.host.name)}"`)
+      : App.core.tr(`已添加「${name}」${w}×${d}`, `Added "${App.core.nm(name)}" ${w}×${d}`);
     reportPlacement(f, moved ? message + App.core.tr(' · 已避开重叠', ' · Moved to avoid overlap') : message);
     return f;
+  }
+  function mountCeilingModel(item){
+    const model = App.openFurnitureModels?.get(item?.modelId);
+    if (!model?.ceilingMount || mounted(item) || !canPlaceCeilingItem()) return false;
+    const candidate = App.geom.normalizeFurn({...item,type:model.ceilingMount,ceiling:{hang:0}});
+    const placed = App.ceilingFurniture.placeEdited(candidate);
+    if (!placed){
+      App.core.toast(App.core.tr('请先把灯具移到可安装顶面下方，再安装。','Move the fixture under a valid ceiling surface before mounting.'));
+      return false;
+    }
+    App.store.mutate(() => {
+      App.store.state.furniture = App.store.state.furniture.map(f => f.id === item.id ? placed : f);
+    });
+    select({kind:'furn',id:placed.id});
+    App.core.toast(App.core.tr('已安装到顶面，可撤销。','Mounted to the ceiling. You can undo this change.'));
+    return true;
   }
   function toggleWall(id){
     const w = App.plan.wallOf(id);
@@ -171,6 +196,7 @@
   }
 
   function setTool(t){
+    const wasWall = App.store.ui.tool === 'wall';
     if (App.furniturePlacementUI?.activePick()) App.furniturePlacementUI.cancelPick();
     App.dimensions.toggleTool(t === 'dimension');
     App.store.ui.tool = t; App.store.ui.mA = null; App.store.ui.mCur = null;
@@ -178,12 +204,17 @@
     document.querySelectorAll('#tools .btn').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
     syncModeHint();
     App.draw2d.renderMeasure();
+    if (t === 'wall' || wasWall){
+      App.wallDesign?.toolChanged(t === 'wall');
+      App.panel.renderPanel();
+    }
   }
   function syncModeHint(){
     const hints = {select:'',
       measure:App.core.COARSE ? App.core.tr('按住拖出测量线，或依次点两点 · 靠近墙面自动吸附 · 点「选择」退出', 'Hold and drag a line, or tap two points · snaps to walls · tap "Select" to exit')
         : App.core.tr('点击两点（或按住拖动）测量距离 · 靠近墙面自动吸附 · Shift 锁定水平/垂直 · Esc 取消', 'Click two points (or drag) to measure · snaps to walls · Shift locks horizontal/vertical · Esc cancels'),
       demolish:App.core.tr('点击灰色非承重墙标记拆除，再次点击恢复 · 黑色承重墙不可拆', 'Click a grey non-bearing wall to remove it, click again to restore · black bearing walls cannot be removed'),
+      wall:App.core.tr('点击墙体新增门窗 · 点击现有门窗换款', 'Select a wall to add an opening, or select an opening to restyle it'),
       dimension:App.core.tr('依次点两处墙面或房间边缘，添加水平或竖直尺寸 · Esc 退出', 'Pick two wall faces or room edges to add a horizontal or vertical dimension · Esc to exit')};
     const h = App.core.$('#modehint'); h.textContent = hints[App.store.ui.tool]; h.classList.toggle('show', !!hints[App.store.ui.tool]);
   }
@@ -317,7 +348,7 @@
       const supportId = hosts.find(id=>id!==App.store.ui.sel?.id && App.placement.isSurface(App.store.getF(id)));
       const room = elements.map(node=>node.closest('#plan [data-room]')?.dataset.room).find(id=>id && App.placement.isSurface(App.plan.roomDef(id)));
       const wall = elements.map(node=>node.closest('#plan [data-wall]')?.dataset.wall).find(Boolean);
-      App.furniturePlacementUI.pickTarget({furnId:supportId, roomId:room, wallId:wall});
+      App.furniturePlacementUI.pickTarget({furnId:supportId, roomId:room, wallId:wall, point:p});
       return;
     }
     const handle=t.closest('[data-handle]'), hit=t.closest('[data-fid]');
@@ -328,6 +359,7 @@
       App.core.svg.setPointerCapture(e.pointerId);
       return;
     }
+    if (App.wallDesign?.isActive() && App.wallDesign.pick(t,p)) return;
     if (App.store.ui.tool === 'dimension'){
       drag = {kind:'dimension', point:[p.x,p.y], sx:e.clientX, sy:e.clientY, moved:false};
       App.core.svg.setPointerCapture(e.pointerId);
@@ -509,9 +541,56 @@
   const library = App.core.$('#lib'), librarySearch = App.core.$('#libSearch');
   const categoryMenu = App.core.$('#libCategoryMenu'), groupMenu = App.core.$('#libGroupMenu');
   const categoryCurrent = App.core.$('#libCategoryCurrent'), groupCurrent = App.core.$('#libGroupCurrent');
-  const categories = App.core.$('#libCategories'), groups = App.core.$('#libGroups');
+  const sources = App.core.$('#libSources'), categories = App.core.$('#libCategories'), groups = App.core.$('#libGroups');
   const libraryCards = App.core.$('#libItems');
-  let libraryCategory = '', libraryGroup = '', libraryEntries = [];
+  const modelType = App.core.$('#libModelType'), openProvider = App.core.$('#libOpenProvider');
+  const libraryPageSize = 48;
+  let librarySource = 'default', libraryCategory = 'all', libraryGroup = '', libraryEntries = [], libraryPage = 0;
+
+  const allCategories = {id:'all',name:'全部',en:'All categories',groups:[]};
+  const otherCategory = {id:'other',name:'其他模型',en:'Other models',groups:[]};
+  const otherGroup = {id:'other',name:'其他',en:'Other'};
+  const furnitureCategories = [allCategories, ...App.geom.FURNITURE_CATALOG, otherCategory];
+  const openProviders = App.openFurnitureModels?.category.groups || [];
+  const sourceFilters = [
+    ['all','全部来源','All sources'], ['default','默认模型','Default models'],
+    ['open-models','开源模型','Open models'], ['my-assets','我的素材','My assets'],
+  ];
+  const nativeGroups = new Map();
+  const defaultLibrary = App.geom.FURNITURE_CATALOG.flatMap(category => category.groups.flatMap(group =>
+    group.items.map(entry => {
+      const [type] = entry;
+      const groups = nativeGroups.get(type) || [];
+      if (!groups.some(placement => placement.group === group)) groups.push({category,group});
+      nativeGroups.set(type,groups);
+      return {entry,detail:App.geom.catalogItemDetails(entry),placements:[{category,group}]};
+    })
+  ));
+  const openCategories = new Map([
+    ['卧室','bedroom'], ['客厅','living'], ['餐厅','dining'], ['餐具','dining'], ['厨房','kitchen'],
+    ['食物与厨具','kitchen'], ['卫浴','bath'], ['卫浴用品','bath'], ['家电','appliances'],
+    ['电子与家电','appliances'], ['冰箱','appliances'], ['烤箱','appliances'], ['灯具','ceiling'],
+    ['顶装灯具','ceiling'], ['台灯','study'], ['书房办公','study'], ['办公文具','study'],
+    ['收纳','entry'], ['容器与收纳','entry'], ['置物架','entry'], ['橱柜','kitchen'], ['吊柜','kitchen'],
+    ['餐边柜','dining'],
+  ]);
+  function modelPlacements(type, model){
+    const categoryId = openCategories.get(model?.category);
+    const typePlacements = nativeGroups.get(type) || [];
+    // These two fallback types are shared by several rooms in the default catalog.
+    const primaryRoom = type === 'cabinet' ? 'entry' : type === 'armchair' ? 'living' : null;
+    const placements = primaryRoom ? typePlacements.filter(({category}) => category.id === (categoryId || primaryRoom)) : typePlacements;
+    if (categoryId && !placements.some(placement => placement.category.id === categoryId)){
+      const category = furnitureCategories.find(item => item.id === categoryId);
+      return [...placements,{category,group:otherGroup}];
+    }
+    return placements.length ? placements : [{category:otherCategory,group:otherGroup}];
+  }
+  const openLibrary = openProviders.flatMap(provider => provider.items.map(entry => {
+    const detail = App.geom.catalogItemDetails(entry);
+    const model = App.openFurnitureModels.get(detail.modelId);
+    return {entry,detail,model,provider,placements:modelPlacements(detail.type,model)};
+  }));
 
   const libraryMenus = [categoryMenu, groupMenu].filter(Boolean);
   const LIB_MENUS_KEY = 'huxing-lib-menus';
@@ -526,10 +605,7 @@
     } catch(e) {}
   });
 
-  function libraryShape(details){
-    const {type,w,d,color} = details;
-    return type === 'component' ? App.geom.componentSVG(details) : App.geom.furnSVG(type, w, d, color, details);
-  }
+  const libraryShape = details => App.draw2d.furnitureShape(details);
 
   function libraryFilter(kind, id, name, selected){
     return `<button type="button" class="btn${selected ? ' on' : ''}" data-lib-${kind}="${App.core.esc(id)}" aria-controls="libItems" aria-pressed="${selected}">${App.core.esc(name)}</button>`;
@@ -538,85 +614,162 @@
   function buildLib(){
     const { $, esc, nm, tr } = App.core;
     const assets = App.customFurniture?.list?.() || [];
-    const catalog = [...App.geom.FURNITURE_CATALOG, {id:'my-assets',name:'我的素材',en:'My assets',
-      groups:[{id:'assets',name:'素材',en:'Assets',items:assets}]}];
-    const category = catalog.find(item => item.id === libraryCategory) || catalog[0];
-    const selectedGroup = category.groups.find(group => group.id === libraryGroup);
-    libraryCategory = category.id;
-    if (!selectedGroup) libraryGroup = '';
+    const category = furnitureCategories.find(item => item.id === libraryCategory);
     const query = librarySearch.value.normalize('NFKC').toLowerCase().match(/\S+/gu) || [];
     const active = document.activeElement?.dataset;
-    librarySearch.placeholder = tr('搜索全部家具', 'Search all furniture');
+    const browsingModels = librarySource === 'open-models';
+    const providerId = openProvider.value;
+    openProvider.parentElement.hidden = !browsingModels;
+    openProvider.innerHTML = `<option value="">${tr('全部开源项目','All open-source projects')}</option>` + openProviders.map(provider =>
+      `<option value="${esc(provider.id)}">${esc(provider.name)}</option>`).join('');
+    if (openProviders.some(provider => provider.id === providerId)) openProvider.value = providerId;
+    const catalog = [];
+    if (librarySource === 'all' || librarySource === 'default') catalog.push(...defaultLibrary);
+    if (librarySource === 'all' || browsingModels) catalog.push(...openLibrary.filter(item => !browsingModels ||
+      !openProvider.value || item.provider.id === openProvider.value));
+    if (librarySource === 'all' || librarySource === 'my-assets') catalog.push(...assets.map(entry => ({
+      entry,detail:entry,model:App.openFurnitureModels?.get(entry.modelId),placements:modelPlacements(entry.type),
+    })));
+    const categoryGroups = [...category.groups];
+    if (categoryGroups.length && (libraryGroup === otherGroup.id || catalog.some(item => !item.model?.opening &&
+        item.placements.some(placement => placement.category === category && placement.group === otherGroup)))) categoryGroups.push(otherGroup);
+    const selectedGroup = categoryGroups.find(group => group.id === libraryGroup);
+
+    librarySearch.placeholder = librarySource === 'all' ? tr('搜索全部家具','Search all furniture') : tr('搜索当前来源','Search this source');
     librarySearch.setAttribute('aria-label', librarySearch.placeholder);
     categories.setAttribute('aria-label', tr('家具大类', 'Furniture categories'));
     groups.setAttribute('aria-label', tr('家具子类', 'Furniture subcategories'));
     if (categoryCurrent) categoryCurrent.textContent = query.length ? '' : tr(category.name, category.en);
     if (groupCurrent) groupCurrent.textContent = selectedGroup ? tr(selectedGroup.name, selectedGroup.en) : tr('全部', 'All');
-    categories.innerHTML = catalog.map(item =>
+    sources.innerHTML = sourceFilters.map(([id,name,en]) => libraryFilter('source',id,tr(name,en),id === librarySource)).join('');
+    categories.innerHTML = furnitureCategories.filter(item => item !== otherCategory || librarySource !== 'default' || category === otherCategory).map(item =>
       libraryFilter('category', item.id, tr(item.name, item.en), !query.length && item.id === libraryCategory)).join('');
     // Whether subcategories apply is separate from whether the user prefers to see their panel.
-    const hideGroups = query.length > 0 || category.groups.length <= 1;
+    const hideGroups = query.length > 0 || categoryGroups.length <= 1;
     if (groupMenu) groupMenu.hidden = hideGroups;
     else groups.hidden = hideGroups;
     groups.innerHTML = hideGroups ? '' : libraryFilter('group', '', tr('全部', 'All'), !libraryGroup) +
-      category.groups.map(group => libraryFilter('group', group.id, tr(group.name, group.en), group.id === libraryGroup)).join('');
+      categoryGroups.map(group => libraryFilter('group', group.id, tr(group.name, group.en), group.id === libraryGroup)).join('');
 
-    libraryEntries = [];
-    for (const item of query.length ? catalog : [category]){
-      for (const group of item.groups){
-        if (!query.length && libraryGroup && group.id !== libraryGroup) continue;
-        for (const entry of group.items){
-          const detail = App.geom.catalogItemDetails(entry);
-          if (!detail) continue;
-          const name = Array.isArray(entry) ? tr(detail.name, detail.en || nm(detail.name)) : detail.name;
-          const matches = [detail.name, detail.en, name, detail.type, item.name, item.en, group.name, group.en]
-            .join(' ').normalize('NFKC').toLowerCase();
-          if (query.every(word => matches.includes(word))) libraryEntries.push({entry, detail, name});
-        }
+    const types = new Map();
+    const matchesFilter = [];
+    const matchingOpenings = [];
+    for (const {entry,detail,model,provider,placements} of catalog){
+      if (!query.length && category !== allCategories && !placements.some(placement => placement.category === category &&
+          (!selectedGroup || placement.group === selectedGroup))) continue;
+      const rawTypeLabel = model?.typeLabel || model?.category;
+      const typeLabel = globalThis.InteriorFurnitureCatalog.typeNames[detail.type] || App.openFurnitureModels?.localizedType(rawTypeLabel) || detail.type;
+      const name = Array.isArray(entry) ? tr(detail.name, detail.en || nm(detail.name)) : detail.name;
+      const {mode,canRest,canSupport} = App.surfaceRules.classify(detail);
+      const placementLabel = canRest || canSupport ? App.surfaceRules.label(mode) : '';
+      if (query.length){
+        const labels = placements.flatMap(({category,group}) => [category.name,category.en,group.name,group.en]);
+        const matches = [detail.name, detail.en, name, detail.type, ...labels, placementLabel, provider?.name, model?.category, typeLabel, rawTypeLabel, model?.id]
+          .join(' ').normalize('NFKC').toLowerCase();
+        if (!query.every(word => matches.includes(word))) continue;
       }
+      if (model?.opening){
+        if (query.length) matchingOpenings.push(model.id);
+        continue;
+      }
+      if (browsingModels){
+        const displayType = types.get(typeLabel) || {count:0, en:rawTypeLabel || nm(typeLabel)};
+        displayType.count++;
+        types.set(typeLabel,displayType);
+      }
+      matchesFilter.push({entry, detail, name, model, typeLabel, placementLabel, mode, canRest});
     }
+    const selectedType = !query.length && types.has(modelType?.value) ? modelType.value : '';
+    if (modelType){
+      modelType.parentElement.hidden = !browsingModels || query.length > 0 || types.size <= 1;
+      const options = [...types].sort(([a],[b]) => a.localeCompare(b, 'zh-Hans'));
+      modelType.innerHTML = `<option value="">${tr('所有模型类型','All model types')}</option>` +
+        options.map(([type,{count,en}]) => `<option value="${esc(type)}">${esc(tr(type,en))} (${count})</option>`).join('');
+      modelType.value = selectedType;
+    }
+    const entries = selectedType ? matchesFilter.filter(entry => entry.typeLabel === selectedType) : matchesFilter;
+    const pages = Math.ceil(entries.length / libraryPageSize);
+    libraryPage = Math.max(0, Math.min(libraryPage, pages - 1));
+    libraryEntries = entries.slice(libraryPage * libraryPageSize, (libraryPage + 1) * libraryPageSize);
     const description = $('#libStatus');
-    description.textContent = query.length ? tr(`搜索结果 · ${libraryEntries.length} 件`, `Search results · ${libraryEntries.length}`) : '';
+    const wallLibraryLink = $('#wallLibraryLink');
+    if (wallLibraryLink){
+      wallLibraryLink.hidden = !(browsingModels && !query.length && category === allCategories) && !matchingOpenings.length;
+      wallLibraryLink.dataset.modelId = matchingOpenings.length === 1 ? matchingOpenings[0] : '';
+    }
+    description.textContent = query.length ? tr(`搜索结果 · ${entries.length} 件`, `Search results · ${entries.length}`)
+      : browsingModels ? tr(`${entries.length} 件 · 尺寸为模型参考值`, `${entries.length} items · Reference dimensions`) : '';
     $('#libHint').hidden = !libraryEntries.length;
     if (libraryEntries.length){
       const hint = esc(tr('点击添加，或拖到平面图中摆放', 'Click to add, or drag to a position on the plan'));
-      libraryCards.innerHTML = `<div class="lib-grid">${libraryEntries.map(({detail, name}, i) => {
+      const mountHint = esc(tr('点击安装到顶面，或拖动指定位置','Click to mount to the ceiling, or drag to a position'));
+      const tabletopHint = esc(tr('点击添加，或拖到台面上叠放','Click to add, or drag onto a support surface'));
+      const bayHint = esc(tr('点击添加，或拖到飘窗台上','Click to add, or drag onto a bay sill'));
+      const nav = pages > 1 ? `<nav class="lib-page" aria-label="${tr('模型结果分页','Model result pages')}">
+        <button type="button" class="btn" data-lib-page="-1" ${libraryPage === 0 ? 'disabled' : ''}>${tr('上一页','Previous')}</button>
+        <span aria-live="polite">${libraryPage + 1} / ${pages}</span>
+        <button type="button" class="btn" data-lib-page="1" ${libraryPage === pages - 1 ? 'disabled' : ''}>${tr('下一页','Next')}</button></nav>` : '';
+      libraryCards.innerHTML = `${nav}<div class="lib-grid">${libraryEntries.map(({detail, name, model, placementLabel, mode, canRest}, i) => {
         const {w,d} = detail, pad = Math.max(w,d)*.08;
-        return `<button class="item" type="button" data-key="${i}" title="${hint}">
-          ${mounted(detail)?App.ceilingEditor.toolThumbnail(detail.type):`<svg viewBox="${-w/2-pad} ${-d/2-pad} ${w+2*pad} ${d+2*pad}" aria-hidden="true">${libraryShape(detail)}</svg>`}
-          <b>${esc(name)}</b><small>${w}×${d} mm</small></button>`;
+        const modelKey = model ? ` data-model-id="${esc(model.id)}"` : '';
+        const size = model ? `${w}×${d}×${model.h} mm` : `${w}×${d} mm`;
+        const symbol = mounted(detail) ? App.ceilingEditor.toolThumbnail(detail.type)
+          : `<svg viewBox="${-w/2-pad} ${-d/2-pad} ${w+2*pad} ${d+2*pad}" aria-hidden="true">${libraryShape(detail)}</svg>`;
+        const art = model?.previewUrl ? `<span class="lib-model-preview">${symbol}<img src="${esc(model.previewUrl)}" alt="" loading="lazy" decoding="async" draggable="false"></span>` : symbol;
+        const placementHint = mode === 'bay' ? bayHint : canRest ? tabletopHint : hint;
+        return `<button class="item" type="button" data-key="${i}"${modelKey} title="${mounted(detail) ? mountHint : placementHint}">
+          ${art}
+          <b>${esc(name)}</b><small>${size}</small>${model ? `<small>${esc(model.source)} · ${mounted(detail) ? tr('顶面安装','Ceiling mount') : tr('参考尺寸','Reference size')}</small>` : ''}
+          ${placementLabel ? `<small>${esc(placementLabel)}</small>` : ''}</button>`;
       }).join('')}</div>`;
     } else {
-      const emptyAssets = !query.length && category.id === 'my-assets';
+      const emptyAssets = !query.length && librarySource === 'my-assets' && !assets.length;
       const message = emptyAssets ? tr('还没有保存的素材。', 'No saved assets yet.') : tr('没有找到家具。', 'No matching furniture.');
       const create = emptyAssets && App.core.PUBLIC_ACCESS !== 'guest' && App.assistant.startFurnitureCreation
         ? `<button class="btn chip" id="libCreateAsset" type="button">${tr('在助手创建', 'Create with Assistant')}</button>` : '';
       libraryCards.innerHTML = `<div class="lib-empty"><p>${message}</p>${create}</div>`;
     }
+    if (active?.libSource !== undefined) sources.querySelector(`[data-lib-source="${CSS.escape(active.libSource)}"]`)?.focus({preventScroll:true});
     if (active?.libCategory !== undefined) categories.querySelector(`[data-lib-category="${CSS.escape(active.libCategory)}"]`)?.focus({preventScroll:true});
     if (active?.libGroup !== undefined) groups.querySelector(`[data-lib-group="${CSS.escape(active.libGroup)}"]`)?.focus({preventScroll:true});
   }
 
   function openCeilingLibrary(){
-    libraryCategory='ceiling';libraryGroup='';librarySearch.value='';
+    librarySource='default';libraryCategory='ceiling';libraryGroup='';librarySearch.value='';libraryPage=0;
     buildLib();App.panel.drawer('lib',true);
     library.scrollIntoView({block:'start'});
     const focus = categoryMenu?.open === false ? App.core.$('#libCategoryToggle') : categories.querySelector('[data-lib-category="ceiling"]');
     focus?.focus({preventScroll:true});
   }
-  librarySearch.addEventListener('input', buildLib);
+  function resetLibraryPage(){ libraryPage = 0; buildLib(); }
+  libraryCards.addEventListener('load', event => event.target.closest?.('.lib-model-preview')?.classList.add('ready'),true);
+  librarySearch.addEventListener('input', resetLibraryPage);
+  modelType?.addEventListener('change', resetLibraryPage);
+  openProvider.addEventListener('change', resetLibraryPage);
   library.addEventListener('click', e => {
     const button = e.target.closest('button');
     if (!button) return;
-    if (button.dataset.libCategory !== undefined){
+    if (button.dataset.libSource !== undefined){
+      librarySource = button.dataset.libSource;
+      resetLibraryPage();
+    } else if (button.dataset.libCategory !== undefined){
       libraryCategory = button.dataset.libCategory;
       libraryGroup = ''; librarySearch.value = '';
-      buildLib();
+      if (modelType) modelType.value = '';
+      resetLibraryPage();
     } else if (button.dataset.libGroup !== undefined){
       libraryGroup = button.dataset.libGroup;
+      resetLibraryPage();
+    } else if (button.dataset.libPage !== undefined){
+      libraryPage += Number(button.dataset.libPage);
       buildLib();
+      const target = libraryCards.querySelector(`[data-lib-page="${button.dataset.libPage}"]:enabled`)
+        || libraryCards.querySelector('[data-lib-page]:enabled');
+      target?.focus({preventScroll:true});
     } else if (button.id === 'libCreateAsset') {
       App.assistant.startFurnitureCreation?.();
+    } else if (button.id === 'wallLibraryLink') {
+      void App.wallDesign?.activate(button.dataset.modelId);
     } else if (e.detail === 0 && button.dataset.key !== undefined) {
       // 指针轻点已在 pointerup 放置，保留按钮的键盘和辅助技术激活。
       placeLibraryAsset(libraryEntries[Number(button.dataset.key)]?.entry);
@@ -633,15 +786,22 @@
     if (item) libDrag = {el, entry:item.entry, detail:item.detail, id:e.pointerId, sx:e.clientX, sy:e.clientY, ghost:null};
   });
   // 屏幕坐标 → 户型坐标（mm）。室内视角读实际安装面，鸟瞰取地面投影。
-  function dropPoint(x, y, item){
+  function dropPoint(x, y, item, detectSurface=false){
     const r = App.core.$('#stage').getBoundingClientRect();
     if (x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
     if (document.elementFromPoint(x, y)?.closest('aside.open,#fab,#walkOverlay,#joy,#walkExit')) return null;
+    const canRest = detectSurface && App.surfaceRules.classify(item).canRest;
     if (App.io.is3D()){
       const surface=mounted(item) && App.view3d?.ceilingAt?.(x,y);
-      return surface || App.view3d?.groundAt(x,y) || null;
+      const tabletop=canRest && App.view3d?.surfaceAt?.(x,y);
+      return surface || tabletop || App.view3d?.groundAt(x,y) || null;
     }
-    const p = toMM({clientX:x, clientY:y}); return {x:p.x, y:p.y, s:App.store.view.s};
+    const p = toMM({clientX:x, clientY:y});
+    const result = {x:p.x, y:p.y, s:App.store.view.s};
+    if (canRest && App.store.ui.layers.furn){
+      result.host = App.placement.surfaceAt([p.x,p.y]);
+    }
+    return result;
   }
   addEventListener('pointermove', e => {
     if (!libDrag || e.pointerId !== libDrag.id) return;
@@ -665,7 +825,7 @@
     if (d.ghost){
       d.ghost.remove();
       if (!ok) return;
-      const p = dropPoint(e.clientX, e.clientY, d.detail);
+      const p = dropPoint(e.clientX, e.clientY, d.detail, true);
       if (p) addItem(d.entry, p.x, p.y, {surface:p});
       else if(mounted(d.detail))placementHint();
       else if (App.io.is3D() && e.clientX > App.core.$('#stage').getBoundingClientRect().left) App.core.toast(App.core.tr('请拖到地面上', 'Drop it on the floor'));
@@ -678,6 +838,13 @@
     // 轻点：放到选中房间中心，否则放到画面中心（3D 取屏幕中心对应的地面位置）
     const detail=App.geom.catalogItemDetails(entry),isMounted=mounted(detail),sel=App.store.ui.sel;
     const selectedRoom=sel?.kind==='room'?sel.id:null;
+    const host=sel?.kind==='furn' ? App.store.getF(sel.id) : App.plan.roomDef(selectedRoom);
+    const placement = App.surfaceRules.classify(detail);
+    if (placement.canRest && App.placement.isSurface(host) && (placement.mode !== 'bay' || host.poly)){
+      const added = addItem(entry,host.cx ?? 0,host.cy ?? 0,{surface:{host,centered:true}});
+      if (added) App.panel.closeDrawers();
+      return added;
+    }
     const roomId=isMounted?(App.ceilingEditor?.context()?.roomId || (App.io.is3D()&&App.view3d?.roomId?.()) || selectedRoom):selectedRoom;
     const def=roomId && App.plan.roomDef(roomId);
     let p=null;
@@ -710,6 +877,6 @@
 
   Object.assign(App.interact, {
     select, updateFurniture, rotateSel, deleteSel, duplicateSel, pushOut, furnitureWarnings, toggleWall, setTool, syncModeHint, applyView,
-    fitView, zoomCenter, setRatio, snapMove, snapPoint, buildLib, openCeilingLibrary, placeLibraryAsset,
+    fitView, zoomCenter, setRatio, snapMove, snapPoint, buildLib, openCeilingLibrary, placeLibraryAsset, mountCeilingModel,
   });
 })();

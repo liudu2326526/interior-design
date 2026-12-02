@@ -192,10 +192,14 @@
         return;
       }
       if (anim || opt.mode !== 'orbit' || !tap) return;
+      if (App.furniturePlacementUI.activePick()?.kind==='surface'){
+        const hit=surfaceAt(e.clientX,e.clientY);
+        const target=hit?.host;
+        const info=target ? {...(target.poly ? {roomId:target.id} : {furnId:target.id}),point:{x:hit.x,y:hit.y}} : {};
+        if (App.furniturePlacementUI.pickTarget(info)) return;
+      }
       const h=pick(e,true), ids=h?.furnitureHits?.map(hit=>hit.fid) || [];
-      const supportId=App.furniturePlacementUI.activePick() ?
-        ids.find(id=>id!==App.store.ui.sel?.id && App.placement.isSurface(App.store.getF(id))) : h?.fid;
-      if (App.furniturePlacementUI.pickTarget({furnId:supportId,roomId:h?.room,wallId:h?.wallId,wallSide:h?.wallSide})) return;
+      if (App.furniturePlacementUI.pickTarget({furnId:h?.fid,roomId:h?.room,wallId:h?.wallId,wallSide:h?.wallSide,point:h?.point})) return;
       App.furniturePlacementUI.setHits(ids);
       if (h?.door){ if (e.button === 0) toggleDoor(h.door); }
       else if (h?.windowId) App.interact.select({kind:'window',id:h.windowId});
@@ -282,8 +286,204 @@
     materials:{get glassMat(){ return glassMat; }, get frameMat(){ return frameMat; }},
   });
 
+  /* ======================= 外部家具模型 ======================= */
+  const MAX_IDLE_FURNITURE_MODELS = 24;
+  const MODEL_EXTENT_EPSILON = 1e-7; // metres, to ignore round-off on planar meshes
+  const furnitureModels = new Map();
+  const sceneModelIds = new Set();
+  const openingModelIds = new Set();
+  const fixtureModelIds = new Set();
+  const sharedModelGeometries = new WeakSet();
+  const reflectiveModelMaterials = new Set();
+  let furnitureModelLoader;
+
+  function disposeFurnitureModel(model){
+    const geometries = new Set(), materials = new Set(), textures = new Set(), bitmaps = new Set();
+    model.traverse(object => {
+      if (object.geometry) geometries.add(object.geometry);
+      if (Array.isArray(object.material)) object.material.forEach(m => materials.add(m));
+      else if (object.material) materials.add(object.material);
+    });
+    for (const material of materials){
+      reflectiveModelMaterials.delete(material);
+      for (const value of Object.values(material)){
+        if (value?.isTexture && value !== envTex) textures.add(value);
+      }
+      material.dispose();
+    }
+    for (const texture of textures){
+      const image = texture.source.data;
+      if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap) bitmaps.add(image);
+      texture.dispose();
+    }
+    for (const bitmap of bitmaps) bitmap.close();
+    for (const geometry of geometries) geometry.dispose();
+  }
+
+  function trimFurnitureModels(){
+    const idle = [...furnitureModels].filter(([id, entry]) =>
+      !entry.pending && !sceneModelIds.has(id) && !openingModelIds.has(id) && !fixtureModelIds.has(id));
+    for (const [id, entry] of idle.slice(0, Math.max(0, idle.length - MAX_IDLE_FURNITURE_MODELS))){
+      furnitureModels.delete(id);
+      if (entry.template) disposeFurnitureModel(entry.template.model);
+    }
+  }
+
+  function fitFurnitureModel(group, f, template){
+    const {model, clone, size, origin, id} = template;
+    const scaled = new THREE.Group();
+    scaled.userData.modelId = id;
+    const scale = (length, extent) => extent > MODEL_EXTENT_EPSILON ? M(length) / extent : 1;
+    scaled.scale.set(scale(f.w, size.x), scale(App.placement.elevation(f).height, size.y), scale(f.d, size.z));
+    const instance = clone ? clone(model) : model.clone(true);
+    instance.position.sub(origin);
+    scaled.add(instance);
+    // Keep the furniture root and its placement, pick target and emitters.
+    clearGroup(group);
+    group.add(scaled);
+  }
+
+  function resetSceneModels(owner, usedIds){
+    usedIds.clear();
+    for (const entry of furnitureModels.values()){
+      for (const [group, task] of entry.pending || []) if (task.owner === owner) entry.pending.delete(group);
+    }
+  }
+
+  function useSceneModel(asset, group, size, owner, usedIds, done){
+    usedIds.add(asset.id);
+    const entry = loadFurnitureModel(asset);
+    if (!entry.template){ entry.pending?.set(group,{size,owner,done}); return; }
+    fitFurnitureModel(group, size, entry.template);
+    done?.(group);
+  }
+
+  function loadFurnitureModel(asset){
+    const cached = furnitureModels.get(asset.id);
+    if (cached){
+      furnitureModels.delete(asset.id);
+      furnitureModels.set(asset.id, cached);
+      return cached;
+    }
+
+    const pending = new Map();
+    const entry = {pending};
+    furnitureModels.set(asset.id, entry);
+    furnitureModelLoader ??= import('three/addons/loaders/GLTFLoader.js').then(({GLTFLoader}) => new GLTFLoader());
+    entry.ready = furnitureModelLoader.then(loader => loader.loadAsync(asset.url)).then(async ({scene: model}) => {
+      if (asset.yaw) model.rotation.y += THREE.MathUtils.degToRad(asset.yaw);
+      model.updateMatrixWorld(true);
+      const bounds = new THREE.Box3().setFromObject(model, true);
+      const size = bounds.getSize(new THREE.Vector3());
+      const extents = size.toArray();
+      if (!extents.every(Number.isFinite) || extents.filter(value => value > MODEL_EXTENT_EPSILON).length < 2){
+        disposeFurnitureModel(model);
+        throw new Error('Furniture model has invalid bounds');
+      }
+      const origin = bounds.getCenter(new THREE.Vector3());
+      origin.y = bounds.min.y;
+      let rigged = false;
+      model.traverse(mesh => {
+        if (mesh.isSkinnedMesh) rigged = true;
+        if (mesh.geometry) sharedModelGeometries.add(mesh.geometry);
+        if (!mesh.isMesh) return;
+        mesh.castShadow = mesh.receiveShadow = true;
+        for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]){
+          if (!material.isMeshStandardMaterial || (material.metalness <= 0 && material.roughness >= .4)) continue;
+          material.envMap = envTex;
+          material.userData.env = material.metalness > .5 ? 1 : .5;
+          material.envMapIntensity = material.userData.env*envK;
+          reflectiveModelMaterials.add(material);
+        }
+      });
+      const clone = rigged ? (await import('three/addons/utils/SkeletonUtils.js')).clone : null;
+      entry.template = {model, clone, size, origin, id:asset.id};
+      for (const [group, {size, done}] of pending){
+        fitFurnitureModel(group, size, entry.template);
+        done?.(group);
+      }
+      if (pending.size && active && opt.night) updateRoomLights(true);
+    }).catch(error => {
+      entry.error = error;
+      console.warn('Could not load furniture model', asset.id, error);
+    }).finally(() => {
+      entry.pending = null;
+      trimFurnitureModels();
+    });
+    return entry;
+  }
+
+  let furniturePreview;
+  async function previewFurnitureModel(id, {canvas, size=144, direction=[1,.72,1]} = {}){
+    const asset = App.openFurnitureModels?.get(id);
+    if (!asset) throw new Error(`Unknown furniture model: ${id}`);
+    init();
+    const entry = loadFurnitureModel(asset);
+    await entry.ready;
+    if (!entry.template) throw entry.error || new Error(`Furniture model unavailable: ${id}`);
+
+    if (!furniturePreview){
+      const scene = new THREE.Scene();
+      const light = new THREE.DirectionalLight(0xfff9f1, 1.35);
+      light.position.set(3, 5, 4);
+      scene.add(light, new THREE.HemisphereLight(0xf8fbff, 0xdad0bd, .8));
+      const target = new THREE.WebGLRenderTarget(size, size, {colorSpace:THREE.SRGBColorSpace});
+      furniturePreview = {scene, target, camera:new THREE.OrthographicCamera(), group:new THREE.Group()};
+      scene.add(furniturePreview.group);
+    }
+    const {scene:previewScene, camera:previewCamera, group, target} = furniturePreview;
+    fitFurnitureModel(group, {w:asset.w,d:asset.d,bodyHeight:asset.h,type:asset.type}, entry.template);
+    group.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(group, true);
+    const extent = bounds.getSize(new THREE.Vector3());
+    const center = bounds.getCenter(new THREE.Vector3());
+    const range = extent.length();
+    const look = new THREE.Vector3(...direction).normalize();
+    previewCamera.position.copy(center).addScaledVector(look, range * 2);
+    previewCamera.lookAt(center);
+    previewCamera.updateMatrixWorld();
+    const span = axis => Math.abs(axis.x)*extent.x + Math.abs(axis.y)*extent.y + Math.abs(axis.z)*extent.z;
+    const frame = .59 * Math.max(span(new THREE.Vector3().setFromMatrixColumn(previewCamera.matrixWorld,0)),
+      span(new THREE.Vector3().setFromMatrixColumn(previewCamera.matrixWorld,1)));
+    Object.assign(previewCamera,{left:-frame,right:frame,top:frame,bottom:-frame,near:range*.01,far:range*4});
+    previewCamera.updateProjectionMatrix();
+
+    const previous = renderer.getRenderTarget();
+    const clearColor = renderer.getClearColor(new THREE.Color()), clearAlpha = renderer.getClearAlpha();
+    target.setSize(size,size);
+    const pixels = new Uint8Array(size*size*4);
+    try {
+      renderer.setRenderTarget(target);
+      renderer.setClearColor(0,0);
+      renderer.render(previewScene,previewCamera);
+      const {triangles,calls} = renderer.info.render;
+      renderer.readRenderTargetPixels(target,0,0,size,size,pixels);
+      if (canvas){
+        canvas.width = canvas.height = size;
+        const context = canvas.getContext('2d');
+        const image = context.createImageData(size,size);
+        for (let y=0; y<size; y++){
+          const offset = (size-y-1)*size*4;
+          image.data.set(pixels.subarray(offset,offset+size*4),y*size*4);
+        }
+        context.putImageData(image,0,0);
+      }
+      return {id:asset.id,size:extent.toArray(),nativeSize:entry.template.size.toArray(),triangles,calls};
+    } finally {
+      clearGroup(group);
+      renderer.setRenderTarget(previous);
+      renderer.setClearColor(clearColor,clearAlpha);
+    }
+  }
+
   /* ======================= 建筑 ======================= */
-  function clearGroup(g){ g.traverse(o => { if (o.geometry) o.geometry.dispose(); }); g.clear(); }
+  function clearGroup(g){
+    g.traverse(o => {
+      if (o.geometry && !sharedModelGeometries.has(o.geometry)) o.geometry.dispose();
+      if (o.isSkinnedMesh) o.skeleton?.dispose();
+    });
+    g.clear();
+  }
   function wallBox([x0, y0, x1, y1], yb, yt, m){
     if (yt <= yb) return;
     const o = new THREE.Mesh(new THREE.BoxGeometry(M(x1-x0), yt-yb, M(y1-y0)), m || [wallMat, wallMat, capMat, wallMat, wallMat, wallMat]);
@@ -371,21 +571,26 @@
     });
   }
 
-  function wallSpan(span, bottom, top, wallId){
+  function wallSpan(span, bottom, top, wallId, doorLintelIds=[]){
     const begin=archUp.children.length;
     if (span.curve) curvedWall(span.curve,bottom,top);
     else wallBox(span.rect,bottom,top);
-    if (wallId) for (let i=begin;i<archUp.children.length;i++) archUp.children[i].userData.wallId=wallId;
+    for (let i=begin;i<archUp.children.length;i++){
+      const {userData}=archUp.children[i];
+      if (wallId) userData.wallId=wallId;
+      if (doorLintelIds.length) userData.doorLintelIds=doorLintelIds;
+    }
   }
 
-  function buildOpenings({walls,wallIds,bays,heights}, windows, cut){
+  function buildOpenings({walls,wallIds,bays,heights}, windows, floorOpenings, models, cut){
     const wallSpans = walls.map((wall,i) => ({
       wallId:wallIds[i],
       rect:wall,curve:wall[6],top:visibleWallHeight(wall,cut),wall,cuts:[],
     }));
     const glazing = windows.map((rect,i) => {
       const {sill,head,limit,bayId}=heights[i];
-      return {rect,curve:rect[4],sill:M(sill),head:M(head),bayId,windowId:'win'+i,
+      const windowId='win'+i;
+      return {rect,curve:rect[4],sill:M(sill),head:M(head),bayId,windowId,cut:models[windowId]?.cut,
         top:opt.cut===FULL_WALL_MODE ? M(limit) : Math.min(M(limit),cut)};
     });
     const mouths = bays.flatMap(bay => {
@@ -395,36 +600,47 @@
         rect,curve:rect[4],sill:M(bay.sill),head,top:openingTop(rect,walls,cut),bay:true,
       }));
     });
-    const openings = [...glazing,...mouths];
+    const openings = [...glazing,...mouths,...floorOpenings.values()];
     for (const opening of openings){
       opening.supports = wallSpans.flatMap(span => {
+        if (opening.cut){
+          const [bounds]=App.plan.wallOpeningSpans(span.wall,[opening.rect]);
+          if (!bounds) return [];
+          const axis=alongAxis(span.rect), start=span.rect[axis], length=span.rect[axis+2]-start;
+          span.cuts.push({range:bounds.map(p=>(p-start)/length),opening});
+          return [{range:[0,1],span}];
+        }
         const range = openingRange(opening,span);
         if (!range) return [];
         const wallRange = openingRange(span,opening);
         if (wallRange) span.cuts.push({range:wallRange,opening});
         return [{range,span}];
       });
-      const heights = opening.supports.filter(({span}) => span.wall[4] !== 'low' && span.wall[5] !== undefined)
+      const heights = opening.supports.filter(({span}) => opening.cut || span.wall[4] !== 'low' && span.wall[5] !== undefined)
         .map(({span}) => span.top);
       if (heights.length) opening.top = Math.min(opening.top,...heights);
     }
     for (const span of wallSpans){
+      const leavesFloorGap=span.cuts.some(({opening}) => opening.doorId);
       for (const {from,to,cuts:part} of openingSections(span.cuts)){
         const piece = spanPart(span,from,to);
+        const doorLintelIds=part.map(({opening})=>opening.doorId).filter(Boolean);
+        if (leavesFloorGap && !doorLintelIds.length) colliders.push(piece);
         // A transom may overlap a lower window in plan with a solid band between them.
         const intervals=part.map(({opening})=>[opening.bay ? 0 : opening.sill,opening.head])
           .sort((a,b)=>a[0]-b[0]);
         let bottom=0;
         for (const [sill,head] of intervals){
-          if (sill>bottom) wallSpan(piece,bottom,Math.min(sill,span.top),span.wallId);
+          if (sill>bottom) wallSpan(piece,bottom,Math.min(sill,span.top),span.wallId,doorLintelIds);
           bottom=Math.max(bottom,head);
         }
-        wallSpan(piece,bottom,span.top,span.wallId);
+        wallSpan(piece,bottom,span.top,span.wallId,doorLintelIds);
       }
-      colliders.push({rect:span.rect,curve:span.curve});
+      if (!leavesFloorGap) colliders.push({rect:span.rect,curve:span.curve});
     }
     // 旧方案将墙在洞口处断开；仅在没有宿主墙的区段补窗台和过梁。
     for (const opening of openings){
+      if (opening.cut) continue;
       for (const {from,to,cuts} of openingSections(opening.supports)){
         if (cuts.length) continue;
         const piece = spanPart(opening,from,to);
@@ -432,7 +648,31 @@
         wallSpan(piece,opening.head,opening.top);
       }
     }
-    return glazing;
+    return glazing.filter(opening=>!opening.cut || opening.supports.length);
+  }
+
+  function mountOpeningModel(style, rect, base, height, pickData, ready){
+    const asset=style?.modelId && location.protocol!=='file:' && App.openFurnitureModels?.get(style.modelId);
+    if (!asset || !(height > 0)) return null;
+    const axis=alongAxis(rect), depth=1-axis;
+    const group=new THREE.Group();
+    group.visible=false;
+    group.position.set(wx((rect[0]+rect[2])/2),base,wz((rect[1]+rect[3])/2));
+    group.rotation.y=axis ? -Math.PI/2 : 0;
+    archUp.add(group);
+    const size={type:'box',w:rect[axis+2]-rect[axis],d:Math.min(asset.d,rect[depth+2]-rect[depth]),bodyHeight:height*1000};
+    useSceneModel(asset,group,size,archUp,openingModelIds,loaded=>{
+      loaded.traverse(part=>Object.assign(part.userData,pickData));
+      ready(loaded);
+      selKey=null;
+    });
+    return group;
+  }
+
+  function showClosedOpening(model, fallback, progress){
+    if (!model?.children.length) return;
+    model.visible=progress < .012;
+    for (const part of fallback) part.visible=!model.visible;
   }
 
   function doorLabel(door){
@@ -603,6 +843,29 @@
     }
     return lensMaterials.get(key);
   }
+  function mountFixtureModel(root,fixture,mount,sites){
+    const asset=fixture.modelId && location.protocol!=='file:' && App.openFurnitureModels?.get(fixture.modelId);
+    if (!asset?.ceilingMount) return;
+    const bodyHeight=fixture.bodyHeight ?? asset.h;
+    const hang=M(fixture.hang ?? 0), depth=hang+M(bodyHeight);
+    const builtIn=root.children.slice(), model=new THREE.Group();
+    // Open models are floor-centered. Use the top of the scaled model as the fixture's mount point.
+    model.position.y=-depth;
+    root.add(model);
+    const size={type:fixture.type,w:fixture.length ?? asset.w,d:fixture.width ?? asset.d,bodyHeight};
+    useSceneModel(asset,model,size,ceilingG,fixtureModelIds,loaded=>{
+      for (const part of builtIn){ clearGroup(part); root.remove(part); }
+      // Match the built-in fixtures: their fittings do not shadow nearby room light sources.
+      loaded.traverse(part=>{ if (part.isMesh) part.castShadow=false; });
+      if (hang > 0){
+        const hanger=new THREE.Mesh(new THREE.CylinderGeometry(.003,.003,hang,12),mat('#454545',{roughness:.6}));
+        hanger.position.y=-hang/2;
+        root.add(hanger);
+      }
+      for (const site of sites) site.position.y=Math.max(.002,mount-depth-.018);
+      selKey=null;
+    });
+  }
   function fixtureMesh(room,group,f,mount,implicit=false){
     const type=f.type, root=new THREE.Group(), pitch=(f.tilt??0)*Math.PI/180;
     root.position.set(wx(f.x),mount,wz(f.y)); root.rotation.y=-(f.rotation??0)*Math.PI/180;
@@ -752,11 +1015,12 @@
       cylinder(radius*.44,.003,0,-depth-.006,luminous);
       offset=depth+.011;
     }
-    registerFixtureLights(room,root,f,mount,offset,length,implicit);
+    const sites=registerFixtureLights(room,root,f,mount,offset,length,implicit);
+    mountFixtureModel(root,f,mount,sites);
   }
   function registerFixtureLights(room, root, fixture, mount, offset, length, implicit){
     const type=fixture.type, level=(fixture.intensity??100)/100;
-    if (!level || !['downlight','spot','pendant','linear','track'].includes(type)) return;
+    if (!level || !['downlight','spot','pendant','linear','track'].includes(type)) return [];
     const color='#'+warmLight(fixture.kelvin).getHexString();
     const pitch=(fixture.tilt??0)*Math.PI/180, rotation=root.rotation.y;
     const directed=!implicit && ['track','spot','downlight'].includes(type);
@@ -779,10 +1043,10 @@
       });
     }
     const power=implicit ? 10 : ({spot:20,track:14,downlight:16,pendant:9,linear:8})[type];
-    for (const position of positions){
-      lightSites.push({roomId:room.id,position,direction,color,fixture:!implicit,power:level*power/(type==='linear'?positions.length:1),
-        range:directed?9:7,angle:type==='downlight'?.67:.39});
-    }
+    const sites=positions.map(position=>({roomId:room.id,position,direction,color,fixture:!implicit,
+      power:level*power/(type==='linear'?positions.length:1),range:directed?9:7,angle:type==='downlight'?.67:.39}));
+    lightSites.push(...sites);
+    return sites;
   }
   function ceilingEdge(group,def,zones,edge,base){
     const zone=zones.find(z=>z.id===edge.zoneId);
@@ -947,6 +1211,8 @@
     const previousDoors = new Map(doorPlanRev === App.store.planRev ? doors.map(d => [d.key, d.open]) : []);
     doorPlanRev = App.store.planRev;
     doorG.clear(); showWalkDoor(null); lastDoorVisibility = -Infinity;
+    resetSceneModels(archUp,openingModelIds);
+    resetSceneModels(ceilingG,fixtureModelIds);
     clearGroup(archFloor); clearGroup(archUp); clearGroup(ceilingG);
     mountedFixtures.clear();selKey=null;
     lensMaterials.forEach(m=>m.dispose()); lensMaterials.clear(); lightSites.length = 0; doors.length = 0; colliders = [];
@@ -967,8 +1233,21 @@
       if (bay){ fl.castShadow = true; archUp.add(fl); } else archFloor.add(fl);
       buildCeiling(r,openAir,bay);
     });
-    [...App.store.DOORS, ...App.store.SLIDES].forEach(d => { const [x0, y0, x1, y1] = d.rect; const s = box(M(x1-x0), .012, M(y1-y0), mat('#d8d0c0', {roughness:.3}), wx((x0+x1)/2), 0, wz((y0+y1)/2)); s.castShadow = false; archFloor.add(s); });
-    const glazing = buildOpenings(layout,App.store.WINS,top);
+    const models=App.store.PLAN.openingModels ?? {}, floorOpenings=new Map();
+    const floorEntries=[...App.store.DOORS.map((opening,i)=>[`door${i}`,opening]),
+      ...App.store.SLIDES.map((opening,i)=>[`slide${i}`,opening])];
+    for (const [doorId,opening] of floorEntries){
+      if (models[doorId]?.cut !== true) continue;
+      const {rect}=opening;
+      floorOpenings.set(doorId,{doorId,rect,cut:true,sill:0,head:M(App.plan.doorHead(opening)),
+        top:opt.cut===FULL_WALL_MODE ? Infinity : top});
+    }
+    const glazing = buildOpenings(layout,App.store.WINS,floorOpenings,models,top);
+    for (const [id,{rect:[x0,y0,x1,y1]}] of floorEntries){
+      if (floorOpenings.get(id)?.supports.length === 0) continue;
+      const threshold=box(M(x1-x0),.012,M(y1-y0),mat('#d8d0c0',{roughness:.3}),wx((x0+x1)/2),0,wz((y0+y1)/2));
+      threshold.castShadow=false; archFloor.add(threshold);
+    }
     bays.forEach(bay => bay.mouths.forEach(edge => {
       const rect = edge.curve ? App.geom.curveBounds(edge.curve) : App.geom.bbox([edge.a,edge.b]);
       colliders.push({rect,edge});
@@ -981,6 +1260,7 @@
         const group=new THREE.Group(); group.userData.windowId=windowId;
         for (const part of parts){ part.userData.windowId=windowId; group.add(part); }
         archUp.add(group);
+        return group;
       };
       colliders.push({rect:r,curve});
       if (curve){ curvedWindow(curve,sill,head,windowTop); markWindow(); return; }
@@ -992,11 +1272,21 @@
         mu.position.set(cx + (hz ? t : 0), sill + gh/2, cz + (hz ? 0 : t)); mu.castShadow = true; archUp.add(mu); }
       const rail=Math.min(.04,gh/2);
       [sill + rail/2, gTop - rail/2].forEach(y => { const tr = new THREE.Mesh(new THREE.BoxGeometry(hz ? L : .06, rail, hz ? .06 : L), frameMat); tr.position.set(cx, y, cz); archUp.add(tr); });
-      markWindow();
+      const fallback=markWindow();
+      if (gTop === head) mountOpeningModel(models[windowId],r,sill,gh,{windowId},model=>{
+        model.visible=true;
+        fallback.visible=false;
+      });
     });
     App.plan.groupSwingDoors(App.store.DOORS).forEach(({index, rect, leaves}) => {
-      const doorTop = openingTop(rect, walls, top);
-      const dh = Math.min(2.05, doorTop), key = `swing-${index}`;
+      const openingIds=leaves.map(d=>`door${App.store.DOORS.indexOf(d)}`);
+      const hostedOpenings=openingIds.map(id=>floorOpenings.get(id)).filter(Boolean);
+      if (hostedOpenings.some(opening=>!opening.supports.length)) return;
+      const style=openingIds.map(id=>models[id]).find(model=>model?.modelId);
+      const doorTop=hostedOpenings.length ? Math.min(...hostedOpenings.map(opening=>opening.top)) : openingTop(rect,walls,top);
+      const head=M(App.plan.doorHead(leaves[0]));
+      const dh=Math.min(style || leaves[0].head!==undefined ? head : 2.05,doorTop), key=`swing-${index}`;
+      let styled;
       const pivots = leaves.map(d => {
         const pivot = new THREE.Group(), length = M(d.len);
         pivot.position.set(wx(d.h[0]), 0, wz(d.h[1]));
@@ -1010,10 +1300,12 @@
         }
         return {pivot, length, start, turn};
       });
+      const fallback=pivots.map(({pivot})=>pivot);
       const name = leaves.length === 1 ? leaves[0].name : leaves.map(d => d.name).join(' / ');
-      const door = addDoor({key, name, open:previousDoors.get(key) ?? true, rect, height:dh,
+      const door = addDoor({key, name, open:previousDoors.get(key) ?? !style, rect, height:dh,
         move(t){
           for (const {pivot, start, turn} of pivots) pivot.rotation.y = start + turn*t;
+          showClosedOpening(styled,fallback,t);
         },
         blocks(x, z, r){
           return pivots.some(({pivot, length}) => {
@@ -1023,15 +1315,19 @@
             return Math.hypot(x - px - t*dx, z - pz - t*dz) < r*.8;
           });
         }});
-      door.lintel = wallBox(rect, M(App.plan.doorHead(leaves[0])), doorTop);
+      door.openingIds=openingIds;
+      if (!hostedOpenings.length) door.lintel=wallBox(rect,head,doorTop);
       for (const {pivot} of pivots){
         for (const part of pivot.children) part.userData.door = door;
         archUp.add(pivot);
       }
+      if (dh === head) styled=mountOpeningModel(style,rect,0,head,{door},model=>showClosedOpening(model,fallback,door.progress));
     });
-    App.store.SLIDES.forEach(({rect, v}, i) => {
-      const [x0, y0, x1, y1] = rect, head = M(App.plan.doorHead({v})), slideTop = openingTop(rect, walls, top);
-      const lintel = wallBox(rect, head, slideTop);
+    App.store.SLIDES.forEach((slide,i) => {
+      const {rect,v}=slide, id=`slide${i}`, opening=floorOpenings.get(id);
+      if (opening?.supports.length === 0) return;
+      const [x0,y0,x1,y1]=rect, head=M(App.plan.doorHead(slide)), slideTop=opening?.top ?? openingTop(rect,walls,top);
+      const lintel=opening ? null : wallBox(rect,head,slideTop);
       const L = M(v ? y1-y0 : x1-x0), ph = Math.min(head, slideTop), pl = L*.55;
       const start = v ? wz(y0) : wx(x0), across = v ? wx((x0+x1)/2) : wz((y0+y1)/2);
       const axis = v ? 'z' : 'x', travel = L - pl, key = `slide-${i}`;
@@ -1052,26 +1348,37 @@
         return group;
       });
       panels[0].position[axis] = start + pl/2;
+      let styled;
       const door = addDoor({key, name:'', open:previousDoors.get(key) ?? false, rect, height:ph,
-        move: t => { panels[1].position[axis] = start + pl/2 + travel*(1-t); },
+        move(t){
+          panels[1].position[axis] = start + pl/2 + travel*(1-t);
+          showClosedOpening(styled,panels,t);
+        },
         blocks(x, z, r){
           const along = v ? z : x, distance = Math.abs((v ? x : z) - across);
           return distance < r*.8 && along > start - r*.65 && along < panels[1].position[axis] + pl/2 + r*.65;
         }});
       door.lintel = lintel;
+      door.openingIds=[id];
       panels.forEach(p => p.children.forEach(mesh => { mesh.userData.door = door; }));
+      if (ph === head) styled=mountOpeningModel(models[id],rect,0,head,{door},model=>showClosedOpening(model,panels,door.progress));
     });
+    trimFurnitureModels();
     applyGrow();
   }
 
   function buildFurn(){
+    resetSceneModels(furnG,sceneModelIds);
     clearGroup(furnG);
     furnitureLightSites.length=0;
     const origin=PC();
+    const usedTops=new Set(App.store.state.furniture.flatMap(({placement:p})=>p?.kind==='surface' && p.surface==='top' ? [p.hostId] : []));
     for (const f of App.store.state.furniture){
       if(isCeilingFurniture(f))continue;
-      const group=buildFurniture(f);
+      const group=buildFurniture(f,usedTops.has(f.id));
       furnG.add(group);
+      const asset = f.modelId && location.protocol !== 'file:' && App.openFurnitureModels?.get(f.modelId);
+      if (asset) useSceneModel(asset,group,f,furnG,sceneModelIds);
       if (!group.userData.emitters) continue;
       group.updateMatrix();
       for (const source of group.userData.emitters){
@@ -1082,6 +1389,7 @@
         furnitureLightSites.push({...source,position,direction,roomId:room?.id});
       }
     }
+    trimFurnitureModels();
     furnG.visible = opt.furn; selKey = null; applyGrow();
   }
 
@@ -1174,6 +1482,7 @@
     updateRoomLights(true);
     renderer.toneMappingExposure = opt.night ? 1.25 : 1.05;
     envK = opt.night ? .15 : 1; matCache.forEach(m => { if (m.envMap) m.envMapIntensity = m.userData.env*envK; });
+    reflectiveModelMaterials.forEach(m => { m.envMapIntensity = m.userData.env*envK; });
     const h = Math.floor(opt.hour), m = Math.round((opt.hour - h)*60);
     App.core.$('#sunT').textContent = `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
   }
@@ -1539,7 +1848,8 @@
     const objects=walking && opt.furn ? [archUp,furnG] : [archUp];
     return !doorRay.intersectObjects(objects,true).some(hit=>hit.object.isMesh &&
       visibleInScene(hit.object) && (walking || hit.object.material!==glassMat) &&
-      hit.object!==door.lintel && hit.object.userData.door!==door && !clipped(hit.point));
+      hit.object!==door.lintel && hit.object.userData.door!==door &&
+      !hit.object.userData.doorLintelIds?.some(id=>door.openingIds.includes(id)) && !clipped(hit.point));
   }
 
   function measureWalkControls(){
@@ -1613,8 +1923,13 @@
     if (!hit.face) return undefined;
     const normal=hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
     if (Math.abs(normal.y)>.5) return undefined;
-    const center=PC();
-    return App.placement.wallSide(id,hit.point.x*1000+center.x,hit.point.z*1000+center.y);
+    const {x,y}=planCoordinates(hit.point);
+    return App.placement.wallSide(id,x,y);
+  }
+  function furnitureHitId(object){
+    for (let owner=object;owner && owner!==scene;owner=owner.parent){
+      if (owner.userData.fid) return owner.userData.fid;
+    }
   }
   function pick(e,collectFurniture=false){
     if (!e) ptr.set(0, 0);
@@ -1624,15 +1939,13 @@
     const hits = ray.intersectObjects([...pickable,archUp,archFloor],true);
     const furnitureHits=[];
     for (const h of hits){
-      let o = h.object;
+      const o = h.object;
       if (!visibleInScene(o) || o.userData.concealed || clipped(h.point)) continue;
       // Collect each furniture ID only until the first architectural surface.
       // Meshes behind a wall or window never enter the selection menu.
-      let owner=o;
-      while (owner && !owner.userData.fid && owner!==scene) owner=owner.parent;
-      if (owner?.userData.fid){
+      const fid=furnitureHitId(o);
+      if (fid){
         if (o.material===glassMat) continue;
-        const fid=owner.userData.fid;
         if (!collectFurniture) return {fid,pickY:h.point.y};
         if (!furnitureHits.some(item=>item.fid===fid)) furnitureHits.push({fid,pickY:h.point.y});
         continue;
@@ -1640,9 +1953,9 @@
       if (furnitureHits.length) break;
       if (o.userData.door) return {door:o.userData.door, dist:h.distance};
       if (o.userData.windowId) return {windowId:o.userData.windowId};
-      if (o.userData.wallId) return {wallId:o.userData.wallId,wallSide:wallHitSide(o.userData.wallId,h)};
+      if (o.userData.wallId) return {wallId:o.userData.wallId,wallSide:wallHitSide(o.userData.wallId,h),point:planCoordinates(h.point)};
       if (o.material === glassMat) continue;
-      if (o.userData.room) return {room:o.userData.room};
+      if (o.userData.room) return {room:o.userData.room,point:planCoordinates(h.point)};
       return null;                                     // 被墙体挡住
     }
     return furnitureHits.length ? {...furnitureHits[0],furnitureHits} : null;
@@ -1659,11 +1972,41 @@
     ray.setFromCamera(ptr,camera);
     return r;
   }
+  function planCoordinates(hit){
+    const center=PC();
+    return {x:hit.x*1000+center.x,y:hit.z*1000+center.y};
+  }
   function planHit(hit,r){
     const px = v => new THREE.Vector2(v.x*r.width/2, v.y*r.height/2), a = px(hit.clone().project(camera));
     const s = Math.max(a.distanceTo(px(hit.clone().add(new THREE.Vector3(1, 0, 0)).project(camera))),
                        a.distanceTo(px(hit.clone().add(new THREE.Vector3(0, 0, 1)).project(camera)))) / 1000;
-    return {x:hit.x*1000+PC().x,y:hit.z*1000+PC().y,s};
+    return {...planCoordinates(hit),s};
+  }
+  function visibleMeshHit(hit){
+    const {object,face,point}=hit;
+    if (!object.isMesh || object.userData.concealed || !visibleInScene(object) || clipped(point)) return false;
+    const material=Array.isArray(object.material) ? object.material[face?.materialIndex] : object.material;
+    return material?.visible && material.opacity>0;
+  }
+  const faceNormalMatrix=new THREE.Matrix3();
+  function surfaceAt(clientX,clientY,item){
+    if (!active || anim) return null;
+    const r=setScreenRay(clientX,clientY);
+    const roots=[archUp,archFloor,furnG,ceilingG].filter(root=>root.visible);
+    // The first visible face owns the point. Tables behind a wall or a nearby object are occluded.
+    const hit=ray.intersectObjects(roots,true).find(visibleMeshHit);
+    if (!hit?.face) return null;
+    const {object,face,point}=hit;
+    const fid=furnitureHitId(object), roomId=object.userData.room;
+    const host=fid ? App.store.getF(fid) : roomId && App.plan.roomDef(roomId);
+    if (!App.placement.isSurface(host)) return null;
+    const top=fid ? App.placement.elevation(host).top : App.windowHeight.bayValues(host)?.sillHeight;
+    const normal=face.normal.clone().applyNormalMatrix(faceNormalMatrix.getNormalMatrix(object.matrixWorld));
+    // Reject vertical edges, lower shelves and decor above the host's actual support plane.
+    if (normal.y<.98 || !Number.isFinite(top) || Math.abs(point.y-M(top))>.006) return null;
+    const at=planHit(point,r);
+    if (item && !App.placement.surfaceCandidate(item,host,[at.x,at.y])) return null;
+    return {...at,host};
   }
   // Use the actual picked underside, including holes and dropped levels, for placement.
   function ceilingAt(x,y){
@@ -1688,7 +2031,7 @@
     const r = setScreenRay(x,y), hit = new THREE.Vector3();
     if (!ray.ray.intersectPlane(ground0, hit) || hit.distanceTo(camera.position) > 60) return null;
     // 视线先碰到墙体（或飘窗台）时，落点取碰到的位置，而不是穿过墙落到看不见的墙后
-    const wall = ray.intersectObjects([archUp, archFloor], true).find(h => h.object.material !== glassMat && h.object.visible);
+    const wall = ray.intersectObjects([archUp, archFloor], true).find(h => h.object.material !== glassMat && visibleInScene(h.object));
     if (wall && wall.distance < hit.distanceTo(camera.position) - .01) hit.set(wall.point.x, 0, wall.point.z);
     return planHit(hit,r);
   }
@@ -1699,7 +2042,7 @@
       selKey = key;
       if (selHelper){ scene.remove(selHelper); selHelper.geometry.dispose(); selHelper = null; }
       const id=selected?.id;
-      const g=selected?.kind==='window' ? archUp.children.find(g=>g.userData.windowId===id) :
+      const g=selected?.kind==='window' ? archUp.children.find(g=>g.visible && g.userData.windowId===id) :
         selected?.kind==='room' ? archUp.children.find(g=>g.userData.room===id) :
         key && (mountedFixtures.get(id) || furnG.children.find(g=>g.userData.fid===id));
       if (g){ selHelper = new THREE.BoxHelper(g, 0xb5653a); scene.add(selHelper); }
@@ -2122,7 +2465,7 @@
 
   function relang(){ syncWalkTexts(); if (inited){ buildLabels(); doors.forEach(labelDoor); renderRoomBar(); } }
 
-  App.view3d = window.View3D = {enter, exit, relang, sync:() => sync(), shotURL, groundAt, ceilingAt, flyToRoom:id => active && !anim && flyToRoom(id),
+  App.view3d = window.View3D = {enter, exit, relang, sync:() => sync(), shotURL, previewFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
     flyIso: () => active && !anim && flyTo(isoWhole()),
     flyTop: () => active && !anim && flyTo(topWhole()),
     flyToWorld: (...a) => active && !anim && flyToWorld(...a),

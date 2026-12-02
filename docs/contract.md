@@ -50,9 +50,10 @@ type Plan = {
   walls: ([...Rect, kind:WallKind, height?:number] | (ArcBand & {kind:WallKind, height?:number}))[],
   wins: (Rect | ArcBand)[],
   windowHeights?: Record<string, WindowHeight>,   // win0 等当前窗索引
+  openingModels?: Record<string, { modelId:string, cut?:true }>, // win0、door0、slide0 等当前洞口索引
   wallMountIds?: Record<string, string>,          // 当前墙编号到持久挂装 ID
-  doors: { name:string, rect:Rect, h:Point, c:Point, o:Point, len:number, entry?:boolean }[],
-  slides: { rect:Rect, v:boolean }[],
+  doors: { name:string, rect:Rect, h:Point, c:Point, o:Point, len:number, entry?:boolean, head?:number }[],
+  slides: { rect:Rect, v:boolean, head?:number }[],
   rooms: { id:string, name:string, poly:Point[], arcs?:{edge:number,sweep:number}[], mat:string, at?:Point, counted?:boolean,
            outdoor?:true, bay?:{roomId?:string,openingEdges?:number[],sillHeight?:number} }[],
   materials: Record<string, { name:string, price:number, sw:string }>
@@ -65,6 +66,7 @@ type Plan = {
 - `rooms[].arcs` 中的 `edge` 从零开始，指 `poly[i]` 与 `poly[(i+1)%poly.length]` 之间的边，`sweep` 与墙窗的角度规则相同。每条边至多一个弧段，折线和圆弧端点只记一次。面积包含圆弧边围出的面积。
 - `at` 是房间标签位置。`counted:false` 表示不计入套内使用面积，独立于区域类型。室外露台和花园用 `outdoor:true`，在地平面显示。图面确认的飘窗台用 `bay`，其中 `roomId` 关联室内房间，`openingEdges` 指向飘窗轮廓上朝向室内的开口边，`sillHeight` 为已知窗台高度（mm）。
 - 本层完成地面为标高零点，长度单位 mm。窗高记录含 `sill`、`head`、`sillSource`、`headSource` 及一份保存原值和来源的 `origin`。来源为 `drawing`、`ai` 或 `user`。玻璃与飘窗台面相接时，玻璃下沿取 `bay.sillHeight`；台面的 `sillSource` 和 `origin` 支持恢复初值。平面标定保留垂直尺寸。
+- 新增门窗洞口用 `openingModels[id].cut: true` 标记。洞口横跨直线非承重墙的厚度，平面、三维和 CAD 导出按洞口生成墙面，`walls` 中仍保存原墙段及编号。替换已有门窗款式只记录 `modelId`。双扇平开门的款式记在下标较小的门扇上。`head` 是门洞顶离地高度，单位 mm。
 - 编辑器由 `PLAN` 驱动，`WALLS/WINS/DOORS/SLIDES/ROOMS/MATS` 随方案加载同步更新，供渲染和查找使用。
 - 125-C 户型作为示例方案保存在 `data/125c-plan.json`。默认加载 `data/empty-plan.json`。
 
@@ -74,7 +76,7 @@ type Plan = {
 
 ```ts
 type State = {
-  furniture: (ImportedFurniture & { id: string, ceiling?: CeilingMount })[],
+  furniture: (ImportedFurniture & { id: string, ceiling?: CeilingMount, modelId?: string })[],
   rooms: Record<roomId, { name, mat }>,
   demolished: string[],        // 'w'+index
   measures: any[],
@@ -105,7 +107,11 @@ type CeilingRoom = {
 
 `ceiling` 存储顶面分区、收边和房间原顶。每个房间可覆盖默认净高（2800 mm），并设置原顶颜色与饰面名称。区域完成面为原顶净高减去 `drop`，收边通过 `zoneId`、可选的 `hole` 和 `edge` 定位。高度与家具尺寸沿用毫米。
 
-顶装灯具与设备存入 `furniture`，通过 `ceiling.zoneId` 指定顶面，省略时由坐标确定完成面。载入旧项目时，将天花记录的 `fixtures` 升级为家具并保留安装参数。图纸识别、预览和天花对话仍使用按房间汇总的 `fixtures` 投影，应用时更新对应家具。
+顶装灯具与设备存入 `furniture`，通过 `ceiling.zoneId` 指定顶面，省略时由坐标确定完成面。已确认顶装用途的开源灯具使用相同的安装规则，`bodyHeight` 是模型自身高度，`ceiling.hang` 是安装面到模型顶端的额外吊长。旧方案中以普通家具放置的同款灯具可从属性面板按当前位置重新安装。载入旧项目时，旧天花记录的 `fixtures` 升级为家具并保留安装参数。图纸识别、预览和天花对话仍使用按房间汇总的 `fixtures` 投影，应用时更新对应家具。
+
+可独立摆放的开源模型沿用家具的尺寸、坐标和安装数据。适合矩形洞口的平开门、对开门、推拉门和窗通过「墙面设计」绑定原生门窗洞口。两处的 `modelId` 均引用工作台内置的 GLB 索引，3D 按需加载，加载失败时显示工作台的默认造型。已摆放的旧模型保留在原方案中。
+
+台面摆放使用同一份家具 `placement` 数据。家具库标记可叠放物件及有可用顶面的桌柜。放置时检查底面、台面形状和已有物件，内置电视使用底座的占地，开源模型使用实际模型的平面外包尺寸。成功后拾取点和角度存为相对台面的值，台面移动、旋转或调整高度时随之更新。飘窗台使用所属区域和窗台标高，内嵌设备与门窗、墙挂、顶装按各自的位置规则编辑。
 
 `walk` 随当前方案保存。`recent` 在退出漫游时记录各漫游范围最近的相机位置和方向，`views` 用于兼容已有项目数据。`x`、`y` 沿用户型毫米坐标，`height` 用米，`yaw`、`pitch` 用弧度。编辑撤销保留漫游记录。漫游截图用作当前方案会话的效果图参考。
 

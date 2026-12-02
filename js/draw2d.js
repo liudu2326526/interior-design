@@ -69,7 +69,18 @@
     App.core.$('#gRooms').innerHTML = s;
   }
 
-  function furnitureShape(f){ return f.type === 'component' ? App.geom.componentSVG(f) : App.geom.furnSVG(f.type,f.w,f.d,f.color,f); }
+  function furnitureShape(f){
+    if (f.type === 'component') return App.geom.componentSVG(f);
+    const {type,w,d,color,modelId} = f;
+    const model = App.openFurnitureModels?.get(modelId);
+    if (!model) return App.geom.furnSVG(type,w,d,color,f);
+    const x = -w/2, y = -d/2;
+    // A type symbol can be smaller than the imported model's editable footprint.
+    const symbol = App.geom.furnSVG(model.type,model.w,model.d,color,model);
+    return `<rect data-model-footprint x="${x}" y="${y}" width="${w}" height="${d}" fill="transparent"/>
+      <svg x="${x}" y="${y}" width="${w}" height="${d}" viewBox="${-model.w/2} ${-model.d/2} ${model.w} ${model.d}"
+        preserveAspectRatio="none" overflow="hidden">${symbol}</svg>`;
+  }
   function renderFurn(){
     const regular=[], mounted=[], items=App.store.state.furniture;
     const supports=items.map((item,index)=>({item,index})).filter(({item})=>App.placement.isSurface(item));
@@ -100,14 +111,22 @@
                 App.placement.elevation(item).top<tvTop && App.placement.overlaps(f,item)) order=hostIndex+.5;
           }
         }
-        regular.push({markup,order});
+        regular.push({id:f.id,markup,order,hostId:f.placement?.surface === 'top' ? f.placement.hostId : undefined});
       }
     }
     const visible=App.store.ui.layers.furn?'inline':'none';
     const floor=App.core.$('#gFurn'),ceiling=App.core.$('#gMountedFurniture');
-    // Preserve the user's stacking order, with the screen visible over its console.
+    // Keep the plan's draw order, with supported objects above their host.
     regular.sort((a,b)=>a.order-b.order);
-    floor.setAttribute('display',visible);floor.innerHTML=regular.map(item=>item.markup).join('');
+    const pending = new Set(regular), byId = new Map(regular.map(item=>[item.id,item])), ordered = [];
+    function draw(item){
+      if (!pending.delete(item)) return;
+      const host = byId.get(item.hostId);
+      if (host) draw(host);
+      ordered.push(item.markup);
+    }
+    regular.forEach(draw);
+    floor.setAttribute('display',visible);floor.innerHTML=ordered.join('');
     ceiling.setAttribute('display',visible);ceiling.innerHTML=mounted.join('');
     mountedScale=App.store.view.s;
   }
@@ -131,10 +150,11 @@
   }
 
   function renderWalls(){
-    App.core.$('#gWalls').innerHTML = App.store.WALLS.map((wall, i) => {
+    const cuts = App.plan.wallOpeningRectangles(App.store.PLAN);
+    App.core.$('#gWalls').innerHTML = App.store.WALLS.flatMap((wall, i) => {
       const id = 'w' + i;
       const paint = wallPaint(wall[4], App.store.state.demolished.includes(id), App.store.ui.layers.bearing);
-      return wallShape(wall, `class="wall" data-wall="${id}" ${paint}`);
+      return App.plan.wallFootprints(wall, cuts).map(piece => wallShape(piece, `class="wall" data-wall="${id}" ${paint}`));
     }).join('');
   }
 
@@ -155,17 +175,24 @@
       if (selectable) s += '</g>';
     });
     const DS = 'stroke="#3d3a34" stroke-width="1" vector-effect="non-scaling-stroke"';
-    doors.forEach(d => {
+    const hit = (id, name, [x0,y0,x1,y1]) => `<g data-opening-id="${id}"><title>${App.core.esc(name)}</title>` +
+      `<rect x="${x0}" y="${y0}" width="${x1-x0}" height="${y1-y0}" fill="transparent"/>`;
+    doors.forEach((d, index) => {
+      if (selectable) s += hit(`door${index}`, App.core.nm(d.name), d.rect);
       const [hx,hy] = d.h, L = d.len, T = 40;
       const ox = hx + d.o[0]*L, oy = hy + d.o[1]*L, cx = hx + d.c[0]*L, cy = hy + d.c[1]*L;
       const sweep = d.o[0]*d.c[1] - d.o[1]*d.c[0] > 0 ? 1 : 0;
       const col = d.entry ? '#b5653a' : '#3d3a34';
       s += `<polygon points="${hx},${hy} ${ox},${oy} ${ox+d.c[0]*T},${oy+d.c[1]*T} ${hx+d.c[0]*T},${hy+d.c[1]*T}" fill="#fff" stroke="${col}" stroke-width="${d.entry?1.8:1}" vector-effect="non-scaling-stroke"/>`;
       s += `<path d="M${ox} ${oy}A${L} ${L} 0 0 ${sweep} ${cx} ${cy}" fill="none" ${DS} stroke-dasharray="5 3" opacity=".7"/>`;
+      if (selectable) s += '</g>';
     });
-    slides.forEach(({rect:[x0,y0,x1,y1],v}) => {
+    slides.forEach(({rect,v}, index) => {
+      const [x0,y0,x1,y1] = rect;
+      if (selectable) s += hit(`slide${index}`, App.core.tr('推拉门', 'Sliding door') + ` ${index + 1}`, rect);
       if (v){ const L = y1-y0, m = (x0+x1)/2; s += `<rect x="${m-45}" y="${y0}" width="40" height="${L*.55}" fill="#fff" ${DS}/><rect x="${m+5}" y="${y1-L*.55}" width="40" height="${L*.55}" fill="#fff" ${DS}/>`; }
       else { const L = x1-x0, m = (y0+y1)/2; s += `<rect x="${x0}" y="${m-45}" width="${L*.55}" height="40" fill="#fff" ${DS}/><rect x="${x1-L*.55}" y="${m+5}" width="${L*.55}" height="40" fill="#fff" ${DS}/>`; }
+      if (selectable) s += '</g>';
     });
     // 入户标识：由带 entry 标记的门推导（门外 900mm 处画箭头与文字）
     const entry = showEntry && doors.find(d => d.entry);
@@ -266,15 +293,19 @@
         <rect data-handle="size" x="${sx-5*hs*k}" y="${sy-5*hs*k}" width="${10*hs*k}" height="${10*hs*k}" fill="#b5653a"><title>${App.core.tr('拖动调整尺寸','Drag to resize')}</title></rect></g>`;
 
       }
-    } else if (App.store.ui.sel?.kind === 'window'){
-      const win = App.store.WINS[Number(App.store.ui.sel.id.slice(3))];
-      if (win) s += wallShape([...win.slice(0, 4), null, null, win[4]], 'fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke" pointer-events="none"');
+    } else if (['window','opening'].includes(App.store.ui.sel?.kind)){
+      const {id} = App.store.ui.sel;
+      const win = App.store.ui.sel.kind === 'window' && App.store.WINS[Number(id.slice(3))];
+      const opening = id.startsWith('door') ? App.store.DOORS[Number(id.slice(4))] : App.store.SLIDES[Number(id.slice(5))];
+      const shape = win ? [...win.slice(0, 4), null, null, win[4]] : opening?.rect;
+      if (shape) s += wallShape(shape, 'fill="none" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke" pointer-events="none"');
     } else if (App.store.ui.sel?.kind === 'room'){
       const r = App.plan.roomDef(App.store.ui.sel.id);
       if (r) s += roomShape(r, 'fill="rgba(181,101,58,.08)" stroke="#b5653a" stroke-width="2" vector-effect="non-scaling-stroke" pointer-events="none"');
     } else if (App.store.ui.sel?.kind === 'wall'){
       const w = App.plan.wallOf(App.store.ui.sel.id);
-      if (w) s += wallShape(w, 'fill="none" stroke="#b5653a" stroke-width="2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" pointer-events="none"');
+      if (w) s += App.plan.wallFootprints(w, App.plan.wallOpeningRectangles(App.store.PLAN)).map(piece =>
+        wallShape(piece, 'fill="none" stroke="#b5653a" stroke-width="2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" pointer-events="none"')).join('');
     }
     const selection=App.core.$('#gSel'), selected=App.store.ui.sel;
     const showMounted=selected?.kind==='furn'&&App.ceilingFurniture?.is(App.store.getF(selected.id))&&

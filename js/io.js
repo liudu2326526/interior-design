@@ -470,8 +470,14 @@
   }
 
   const sceneFields = {
-    plan: new Set(['name', 'bounds', 'walls', 'wins', 'windowHeights', 'doors', 'slides', 'rooms', 'materials']),
+    plan: new Set(['name', 'bounds', 'walls', 'wins', 'windowHeights', 'doors', 'slides', 'openingModels', 'rooms', 'materials']),
     state: new Set(['furniture', 'rooms', 'demolished', 'measures', 'ceiling']),
+  };
+  const planSpanGroups = {
+    walls:{prefix:'w', fields:['wallMountIds']},
+    wins:{prefix:'win', fields:['windowHeights','openingModels']},
+    doors:{prefix:'door', fields:['openingModels']},
+    slides:{prefix:'slide', fields:['openingModels']},
   };
   const unsafeSceneKeys = new Set(['__proto__', 'prototype', 'constructor']);
   const sceneActions = new Set(['add', 'replace', 'remove']);
@@ -569,8 +575,8 @@
     return data.furniture.map(item => {
       if (!App.ceilingFurniture.is(item)) return item;
       const old = before.get(item.id);
-      const unchanged = old && ['type', 'cx', 'cy', 'w', 'd', 'rot'].every(field => old[field] === item[field]) &&
-        old.ceiling?.roomId === item.ceiling?.roomId && old.ceiling?.zoneId === item.ceiling?.zoneId;
+      const unchanged = old && ['type', 'cx', 'cy', 'w', 'd', 'rot', 'modelId', 'bodyHeight'].every(field => old[field] === item[field]) &&
+        ['roomId','zoneId','hang'].every(field => old.ceiling?.[field] === item.ceiling?.[field]);
       if (unchanged) return item;
       const fitted = App.ceilingFurniture.placeEdited(item, {ceiling:data.ceiling, roomDefs});
       if (fitted) return fitted;
@@ -596,14 +602,13 @@
     const priorCeiling = changes.some(ceilingChange) ? App.ceilingFurniture.current() : null;
     if (priorCeiling) draft.state.ceiling = App.core.deepCopy(priorCeiling);
     // 追踪洞口和墙的原对象，使索引变化时高度、挂装及选中对象仍然对应。
-    const originals={walls:[...draft.plan.walls],wins:[...draft.plan.wins]};
+    const originals=Object.fromEntries(Object.keys(planSpanGroups).map(group => [group,[...draft.plan[group]]]));
     for (const change of changes){
       const path=change?.path;
-      const group=path?.[0]==='plan' && ['walls','wins'].includes(path[1]) ? path[1] : null;
+      const group=path?.[0]==='plan' && Object.hasOwn(planSpanGroups,path[1]) ? path[1] : null;
       const previous=group && draft.plan[group];
-      const field=group==='walls' ? 'wallMountIds' : 'windowHeights';
-      const prefix=group==='walls' ? 'w' : 'win';
-      const previousItems=group && path.length<=3 && draft.plan[field] ? [...previous] : null;
+      const tracking=group && planSpanGroups[group];
+      const previousItems=tracking && path.length<=3 && tracking.fields.some(field => draft.plan[field]) ? [...previous] : null;
       const replaced=group && path.length===3 && change.action==='replace' && previous?.[path[2]];
       patchSceneValue(draft,change);
       if (!group) continue;
@@ -617,23 +622,29 @@
         const index=originals[group].indexOf(replaced);
         if (index>=0) originals[group][index]=draft.plan[group][path[2]];
       }
-      // 按补丁顺序更新关联。后续的标高编辑可直接引用插入或删除后的窗编号。
+      // 按补丁顺序更新关联，后续编辑可以直接引用当前编号。
       if (previousItems){
         const nextList=draft.plan[group] || [];
         const sameValues=path.length===2 ? uniqueWallValues(nextList) : null;
         const oldValues=sameValues ? uniqueWallValues(previousItems) : null;
-        const next={};
-        for (const [address,value] of Object.entries(draft.plan[field])){
-          const prior=previousItems[Number(address.slice(prefix.length))];
-          let target=prior;
-          if (sameValues){
-            const signature=spanKey(prior);
-            target=oldValues.get(signature)===prior ? sameValues.get(signature) : null;
-          } else if (replaced===prior) target=nextList[path[2]];
-          const index=nextList.indexOf(target);
-          if (index>=0) next[prefix+index]=value;
+        const {prefix, fields} = tracking;
+        for (const field of fields){
+          if (!draft.plan[field]) continue;
+          const next={};
+          for (const [address,value] of Object.entries(draft.plan[field])){
+            if (!address.startsWith(prefix)){ next[address]=value; continue; }
+            const prior=previousItems[Number(address.slice(prefix.length))];
+            if (!prior) continue;
+            let target=prior;
+            if (sameValues){
+              const signature=spanKey(prior);
+              target=oldValues.get(signature)===prior ? sameValues.get(signature) : null;
+            } else if (replaced===prior) target=nextList[path[2]];
+            const index=nextList.indexOf(target);
+            if (index>=0) next[prefix+index]=value;
+          }
+          if (Object.keys(next).length) draft.plan[field]=next; else delete draft.plan[field];
         }
-        if (Object.keys(next).length) draft.plan[field]=next; else delete draft.plan[field];
       }
     }
     function remap(group,prefix,id){
@@ -740,6 +751,8 @@
     App.windowHeight.validateScene(plan,combined.ceiling,demolished);
 
     const selectedWindow = App.store.ui.sel?.kind === 'window' ? remapWindow(App.store.ui.sel.id) : null;
+    const openingId = App.store.ui.sel?.kind === 'opening' ? App.store.ui.sel.id : null;
+    const selectedOpening = openingId && (openingId.startsWith('door') ? remap('doors','door',openingId) : remap('slides','slide',openingId));
     const selectedWall = App.store.ui.sel?.kind === 'wall' ? remapWall(App.store.ui.sel.id) : null;
     const dimensionMarks = App.dimensions.remapMarks(App.store.state.dimensionMarks, remapWall);
     const boundsChanged = JSON.stringify(plan.bounds) !== JSON.stringify(App.store.PLAN.bounds);
@@ -748,6 +761,7 @@
     App.store.state = App.store.fixState({...stateDraft, ...combined, measures, rooms, demolished, dimensionMarks, renders, walk});
     if (App.store.ui.sel?.kind === 'wall') App.store.ui.sel = selectedWall ? {kind:'wall', id:selectedWall} : null;
     if (App.store.ui.sel?.kind === 'window') App.store.ui.sel = selectedWindow ? {kind:'window',id:selectedWindow} : null;
+    if (openingId) App.store.ui.sel = selectedOpening ? {kind:'opening',id:selectedOpening} : null;
     App.store.validateSel();
     if (boundsChanged) refit();
     return true;

@@ -548,6 +548,36 @@ async function main(){
     return '高度、两种电视摆法、墙重排、窗洞、窗台与导入撤销';
   });
 
+  await check('furniture.tabletopPlacement', () => {
+    const S=studio(), app=win().App;
+    const before=app.store.snap(), undo=[...app.store.undoStack], redo=[...app.store.redoStack];
+    try{
+      assert(S.applyPlan(dimensionFixture(S.getPlan()),{clearFurniture:true,freshState:true}).ok,'测试户型未安装');
+      const island={id:'test-island',type:'island',cx:1600,cy:1000,w:1800,d:900,rot:0};
+      const sink={id:'test-sink',type:'ksink',cx:1880,cy:1000,w:500,d:350,rot:0};
+      const plane={id:'test-plane',type:'box',name:'飞机模型',modelId:'sweet-home-3d-contributions-p40',
+        cx:0,cy:0,w:180,d:152,bodyHeight:51,rot:0};
+      app.store.state.furniture=[island,sink,plane].map(app.geom.normalizeFurn);
+      const host=app.store.getF(island.id), prop=app.store.getF(plane.id);
+      assert(app.surfaceRules.classify(prop).canRest && app.placement.isSurface(host),'飞机和岛台分类错误');
+      assert(!app.placement.surfaceCandidate(prop,host,[1880,1000]),'水槽上方应保留空位');
+      assert(!app.placement.surfaceCandidate(prop,host,[2440,1000]),'超出台面边缘的摆件被接受');
+      assert(!app.placement.surfaceCandidate({...prop,type:'bed',modelId:undefined},host,[1200,1000]),'床支持了台面放置');
+      app.store.mutate(()=>app.placement.onSurface(prop,host,[1200,1000]));
+      assert(prop.baseElevation===890 && prop.placement.hostId===host.id,'飞机未正确贴合岛台');
+      assert(!app.placement.surfaceCandidate({...prop,id:'other-plane'},host,[1200,1000]),'同一台面允许两个物件穿插');
+      app.store.mutate(()=>{ host.rot=90; });
+      assert(prop.cx===1600 && prop.cy===600,'飞机未随岛台旋转');
+      S.undo();
+      assert(app.store.getF(plane.id).cx===1200,'台面关联无法撤销');
+    }finally{
+      app.store.restore(before);app.store.ui.sel=null;
+      app.store.undoStack.splice(0,Infinity,...undo);app.store.redoStack.splice(0,Infinity,...redo);
+      app.store.afterHistory();
+    }
+    return '摆件、岛台、水槽、台面边缘、叠放占位和联动';
+  });
+
   await check('furniture.legacyTelevisionAndConsole', () => {
     const S=studio(), App=win().App, $=selector=>win().document.querySelector(selector);
     const before=App.store.snap(), undo=[...App.store.undoStack], redo=[...App.store.redoStack];
@@ -969,6 +999,8 @@ async function main(){
     const search = doc.querySelector('#libSearch'), priorQuery = search.value;
     assert(category && group && categoryToggle && groupToggle, '家具大类和子类缺少独立折叠入口');
     const priorOpen = [category.open, group.open];
+    const source = id => doc.querySelector(`#libSources [data-lib-source="${id}"]`);
+    const activeSource = doc.querySelector('#libSources [aria-pressed="true"]')?.dataset.libSource;
     const activeCategory = doc.querySelector('#libCategories [aria-pressed="true"]')?.dataset.libCategory;
     const activeGroup = doc.querySelector('#libGroups [aria-pressed="true"]')?.dataset.libGroup;
     const searchFor = value => {
@@ -977,6 +1009,7 @@ async function main(){
     };
     const cards = () => [...doc.querySelectorAll('#libItems [data-key] b')].map(item => item.textContent);
     try {
+      source('default').click();
       searchFor('');
       category.open = true;
       group.open = true;
@@ -1002,10 +1035,19 @@ async function main(){
       assert(!category.open && !group.open && !group.hidden && cards().join() === filtered.join(),
         '清空搜索后未恢复折叠状态和原分类结果');
 
+      source('open-models').click();
+      assert(categoryToggle.textContent.includes('卧室') && groupToggle.textContent.includes('成人床') &&
+        !doc.querySelector('#libOpenProvider').parentElement.hidden &&
+        !doc.querySelector('#libCategories [data-lib-category="open-models"], #libGroups [data-lib-group="poly-haven"]'),
+        '开源模型与开源项目应作为来源筛选，切换来源时保留家具分类');
+      source('default').click();
+      assert(cards().join() === filtered.join(), '切回默认模型应恢复原分类中的默认家具');
+
       interact.openCeilingLibrary();
       assert(!category.open && categoryToggle.textContent.includes('灯具与顶面设备') && cards().length > 0,
         '折叠菜单不应影响天花工具打开顶装家具');
     } finally {
+      if (activeSource) source(activeSource)?.click();
       if (activeCategory) doc.querySelector(`#libCategories [data-lib-category="${activeCategory}"]`)?.click();
       if (activeGroup !== undefined) doc.querySelector(`#libGroups [data-lib-group="${activeGroup}"]`)?.click();
       searchFor(priorQuery);

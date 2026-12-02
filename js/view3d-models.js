@@ -129,7 +129,7 @@
     }
 
     /* ======================= 家具模型（局部坐标：背面朝 -z） ======================= */
-    function buildFurniture(f){
+    function buildFurniture(f, hasPlacedItems=false){
       const g = new THREE.Group(), w = M(f.w), d = M(f.d), c = f.color || '#ddd', bz = -d/2, R = rng(Math.round(f.w*7 + f.d*13 + f.cx + f.cy));
       const datum = App.furnitureHeight.defaults(f);
       const elevation = App.placement.elevation(f);
@@ -227,6 +227,7 @@
           g.add(rbox(w, .4, d - .02, wm, 0, .1, -.01, .012));
           fronts(g, -w/2 + .02, .12, w - .04, .36, d/2 - .02, 1, 2, wm, 'bar');
           onTop();
+          if (hasPlacedItems) break;
           tableLamp(g, -w*.12, .5, -d*.12);
           g.add(box(.16, .025, .22, '#2f5d62', w*.24, .5, .04), box(.14, .02, .2, '#e6dccd', w*.24, .525, .04));
           break;
@@ -245,6 +246,7 @@
             fronts(g, -w/2, y0, w, h - y0, fz, n, 1, cm, 'edge');
             g.add(rbox(w + .01, .025, d, woodM(darker(c, .8)), 0, h, 0, .006));
             onTop();
+            if (hasPlacedItems) break;
             g.add(rbox(.22, .015, .14, woodM('#6b543f'), -w*.25, h + .025, 0, .006));
             vase(g, w*.28, h + .025, -.03, .05, .2, '#d8cfc2', R);
           } else {
@@ -255,6 +257,7 @@
             fronts(g, -w/2, .1, w, .52, fz, n, 1, cm, 'bar', .52);
             g.add(rbox(w + .02, .03, d + .01, woodM(darker(c, .78)), 0, h - .03, 0, .008));
             onTop();
+            if (hasPlacedItems) break;
             vase(g, w*.3, h, 0, .07, .24, '#e9e2d6', R);
             g.add(rot(box(.3, .38, .02, woodM('#3a3027'), -w*.25, h, bz + .06), -.12), rot(box(.25, .33, .005, '#d9cfbf', -w*.25, h + .03, bz + .075), -.12));   // 靠墙画框
             g.add(lathe([[0, 0], [.05, 0], [.12, .06], [.13, .07]], mat('#b8a58c', {roughness:.5, side:THREE.DoubleSide}), 0, h, .02, 32));
@@ -271,8 +274,10 @@
           const mr = new THREE.Mesh(new THREE.TorusGeometry(r, .018, 12, 64), woodM(darker(c, .7))); mr.position.set(0, .77 + r, bz + .04); sh(mr);
           const mg = new THREE.Mesh(new THREE.CircleGeometry(r, 64), mirror()); mg.position.set(0, .77 + r, bz + .035);
           g.add(mr, mg, box(.08, .03, .06, woodM(darker(c, .7)), 0, .75, bz + .04));
-          [['#e7c9b5', .03, .09], ['#b9d0d8', .025, .12], ['#f0e3cf', .02, .07]].forEach(([cc, rr, hh], i) => g.add(cyl(rr, rr, hh, mat(cc, {roughness:.15, transparent:true, opacity:.8}), w*.25 + i*.06, .75, .02)));
-          g.add(rbox(.16, .06, .1, woodM('#6b543f'), -w*.28, .75, .03, .01));
+          if (!hasPlacedItems){
+            [['#e7c9b5', .03, .09], ['#b9d0d8', .025, .12], ['#f0e3cf', .02, .07]].forEach(([cc, rr, hh], i) => g.add(cyl(rr, rr, hh, mat(cc, {roughness:.15, transparent:true, opacity:.8}), w*.25 + i*.06, .75, .02)));
+            g.add(rbox(.16, .06, .1, woodM('#6b543f'), -w*.28, .75, .03, .01));
+          }
           const sz = d/2 + .25;
           [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(([a, b]) => g.add(rod([a*.13, 0, sz + b*.13], [a*.12, .4, sz + b*.12], .01, wm, .014)));
           g.add(rbox(.34, .08, .34, fabric('#e8ddd0'), 0, .4, sz, .035));
@@ -288,6 +293,7 @@
           g.add(box(w - .12, .04, .015, bm, 0, .66, bz + .06), box(.4, .09, d - .12, tm, w/2 - .32, .63, 0));
           pull(g, .16, false, w/2 - .32, .675, d/2 - .06);
           onTop();
+          if (hasPlacedItems) break;
           const my = .745, mz = bz + .15;
           g.add(rbox(.22, .012, .16, bm, 0, my, mz, .004), rod([0, my, mz - .02], [0, my + .2, mz - .03], .012, bm));
           g.add(rbox(.62, .37, .02, '#1d1d1f', 0, my + .12, mz - .04, .006), box(.6, .33, .002, screenMat('#27405c'), 0, my + .15, mz - .029));
@@ -344,6 +350,7 @@
           g.add(rbox(w, .035, d, tm, 0, .365, 0, .015), rbox(w - .12, .02, d - .12, woodM(darker(c, .85)), 0, .12, 0, .006));
           g.add(box(.3, .03, .22, '#2f5d62', w*.2, .14, 0), box(.26, .025, .19, '#d9b36c', w*.2, .17, .01));
           onTop();
+          if (hasPlacedItems) break;
           g.add(rbox(.38, .015, .24, woodM('#6b543f'), -w*.2, .4, 0, .006), box(.22, .025, .16, '#e6dccd', -w*.22, .415, 0));
           g.add(lathe([[0, 0], [.025, 0], [.035, .07], [.034, .08]], ceramic({side:THREE.DoubleSide}), -w*.12, .415, .06, 20));
           vase(g, w*.24, .4, -.05, .055, .18, '#e9e2d6', R);
@@ -379,6 +386,7 @@
           [[-1,-1],[1,-1],[-1,1],[1,1]].forEach(([a, b]) => g.add(rod([a*(w/2 - .08), 0, b*(d/2 - .08)], [a*(w/2 - .1), .715, b*(d/2 - .1)], .016, lw, .026)));
           g.add(rbox(w, .035, d, tm, 0, .715, 0, .012), box(w - .22, .07, d - .22, lw, 0, .645));
           onTop();
+          if (hasPlacedItems) break;
           g.add(box(w*.7, .003, .32, fabric('#b9a58c'), 0, top, 0));
           for (let i = 0; i < ns; i++) [-1, 1].forEach(s => {
             const x = -w/2 + w/ns*(i + .5), z = s*(d/2 - .17);
@@ -389,11 +397,17 @@
           break;
         }
         case 'roundtable': {
-          const b = Math.min(.25, w*.3), lw = woodM('#4a3e33'), top = .75;
-          g.add(lathe([[b, 0], [b, .015], [b*.8, .035], [.06, .12], [.045, .35], [.05, .6], [.12, .69], [.18, .715]], lw, 0, 0, 0, 40), cyl(w/2, w/2, .035, mat(c, {roughness:.4}), 0, .715, 0, 64));
+          const b = Math.min(.25, w*.3, d*.3), lw = woodM('#4a3e33'), top = .75;
+          const tabletop = cyl(1, 1, .035, mat(c, {roughness:.4}), 0, .715, 0, 64);
+          tabletop.scale.set(w/2, 1, d/2);
+          g.add(lathe([[b, 0], [b, .015], [b*.8, .035], [.06, .12], [.045, .35], [.05, .6], [.12, .69], [.18, .715]], lw, 0, 0, 0, 40), tabletop);
           onTop();
+          if (hasPlacedItems) break;
           const places = App.geom.roundTablePlaces(f.w);
-          for (let k = 0; k < places; k++){ const a = k*Math.PI*2/places + .4, rr = w/2 - .17; plate(g, .11, Math.cos(a)*rr, top, Math.sin(a)*rr); }
+          for (let k = 0; k < places; k++){
+            const a = k*Math.PI*2/places + .4;
+            plate(g, .11, Math.cos(a)*Math.max(0,w/2-.17), top, Math.sin(a)*Math.max(0,d/2-.17));
+          }
           vase(g, 0, top, 0, .05, .18, '#e9e2d6', R);
           break;
         }
@@ -407,7 +421,7 @@
           g.add(box(w, .7, .33, cm, 0, 1.48, bz + .165)); fronts(g, -w/2, 1.48, w, .7, bz + .33, n, 1, cm, 'bar', 1.56);
           g.add(box(w - .04, .01, .02, glowMat('#fff7e6', '#ffe9c4', .8), 0, 1.47, bz + .29));
           for (const side of [-1,1]) lampSource(g,[side*w*.26,1.448,bz+.29],'#ffe5bc',1.55,2.2,[0,-1,.12],1.06);
-          if (w >= .8){
+          if (!hasPlacedItems && w >= .8){
             g.add(rbox(.36, .018, .25, woodM('#c9a27a'), -w/2 + .3, .86, .0, .005));
             [.07, .06, .05].forEach((r, i) => g.add(cyl(r, r, .16 - i*.03, mat(['#e9e2d6', '#d6cfc3', '#bfb6a8'][i], {roughness:.4}), w/2 - .15 - i*.15, .86, bz + .1, 24)));
             g.add(cyl(.05, .045, .14, ceramic({roughness:.3}), w/2 - .6, .86, bz + .1, 20));
@@ -537,8 +551,11 @@
         case 'sidetable': {
           if (f.topShape || f.height !== undefined){ buildShapedTable(g, f, w, d, c); break; }
           const r = Math.min(w, d)/2, bm = blackMetal();
-          g.add(lathe([[r*.55, 0], [r*.55, .012], [.03, .035], [.018, .3], [.025, .5], [.08, .52]], bm, 0, 0, 0, 40), cyl(r, r*.98, .025, mat(c, {roughness:.35}), 0, .52, 0, 48));
+          const tabletop = cyl(1, .98, .025, mat(c, {roughness:.35}), 0, .52, 0, 64);
+          tabletop.scale.set(w/2, 1, d/2);
+          g.add(lathe([[r*.55, 0], [r*.55, .012], [.03, .035], [.018, .3], [.025, .5], [.08, .52]], bm, 0, 0, 0, 40), tabletop);
           onTop();
+          if (hasPlacedItems) break;
           g.add(box(.16, .02, .12, '#4f6b8a', -r*.25, .545, 0));
           vase(g, r*.35, .545, -r*.1, .035, .12, '#e9e2d6', R, false);
           break;
@@ -562,6 +579,7 @@
           g.add(rbox(w, .05, d, stone, 0, .84, 0, .006));
           [-1, 1].forEach(s => g.add(box(.04, .84, d, stone, s*(w/2 - .02), 0, 0)));             // 瀑布式侧板
           onTop();
+          if (hasPlacedItems) break;
           g.add(lathe([[0, 0], [.06, 0], [.14, .06], [.15, .07]], mat('#6b543f', {roughness:.5, side:THREE.DoubleSide}), w*.22, .89, 0, 32));
           for (let k = 0; k < 4; k++) g.add(blob(.04, .04, .04, ['#d98c4a', '#9fbf5a', '#b5463a', '#e6c14f'][k], w*.22 + Math.cos(k*1.6)*.05, .935 + (k === 3 ? .04 : 0), Math.sin(k*1.6)*.05, 14));
           vase(g, -w*.25, .89, -.05, .05, .22, '#e9e2d6', R);

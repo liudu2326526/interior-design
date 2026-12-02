@@ -21,6 +21,8 @@ const assets = new Map([
   ['/data/125c-plan.json', new URL('../data/125c-plan.json', import.meta.url)],
 ]);
 const editorScriptPath = /^\/js\/[a-z][a-z0-9-]*\.js$/;
+const openFurniturePath = /^\/assets\/open-furniture\/(?:(?:poly-haven|sweet-home-3d|quaternius|kenney)\/)?[a-z0-9-]+\.glb$/;
+const modelPreviewPath = /^\/assets\/open-furniture\/previews\/[a-z0-9-]+\.webp$/;
 const editorFile = new URL('../index.html', import.meta.url);
 const encoder = (value) => createHash('sha256').update(value).digest();
 
@@ -231,12 +233,14 @@ async function route(req, res) {
   if (read && assets.has(pathname)) {
     return send(res, req, 200, 'application/json; charset=utf-8', await readFile(assets.get(pathname)));
   }
-  if (read && editorScriptPath.test(pathname)) {
-    const script = await readFile(new URL('..' + pathname, import.meta.url)).catch(error => {
+  const script = editorScriptPath.test(pathname);
+  const modelPreview = modelPreviewPath.test(pathname);
+  if (read && (script || modelPreview || openFurniturePath.test(pathname))) {
+    const asset = await readFile(new URL('..' + pathname, import.meta.url)).catch(error => {
       if (error.code === 'ENOENT' || error.code === 'EISDIR') return null;
       throw error;
     });
-    if (script) return send(res, req, 200, 'text/javascript; charset=utf-8', script);
+    if (asset) return send(res, req, 200, script ? 'text/javascript; charset=utf-8' : modelPreview ? 'image/webp' : 'model/gltf-binary', asset);
   }
   if (pathname === '/auth/login' && read) {
     if (owner) return redirect(res, prefix + '/');

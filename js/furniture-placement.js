@@ -8,7 +8,11 @@
   const norm = angle => ((angle % 360) + 360) % 360;
   const cabinetTypes = new Set(['tvstand','cabinet','shoecab','counter','island','desk','table']);
   const bay = r => !!r?.poly && !r.outdoor && (r.bay || r.counted === false && /[飘飄凸]窗|窗[台臺]|bay|window seat/i.test(r.name));
-  const isSurface = item => !!item && (cabinetTypes.has(item.type) || Boolean(bay(item)));
+  const isSurface = item => Boolean(item && (bay(item) ||
+    (App.surfaceRules?.classify(item)?.canSupport ?? cabinetTypes.has(item.type))));
+  const canRest = (item,host) => item.type==='baycushion' ? bay(host) :
+    (App.surfaceRules?.classify(item)?.canRest ?? (item.type==='tv'));
+  const hasNativeTvStand = item => item.type==='tv' && !App.openFurnitureModels?.get(item.modelId);
   const rotatePoint = (x,y,angle) => {
     const c = Math.cos(angle*deg), s = Math.sin(angle*deg);
     return [x*c-y*s,x*s+y*c];
@@ -17,7 +21,7 @@
     const preset = App.furnitureHeight.defaults(f);
     const height = f.bodyHeight ?? preset.height;
     const base = f.baseElevation ?? preset.base;
-    const stand = f.type === 'tv' && f.placement?.kind === 'surface' ? App.furnitureHeight.standHeight : 0;
+    const stand = f.placement?.kind === 'surface' && hasNativeTvStand(f) ? App.furnitureHeight.standHeight : 0;
     return {base,height,top:base+height+stand};
   }
   function validDimension(n,min=0){
@@ -60,31 +64,53 @@
   function bayOrigin(r){
     return r.at || App.geom.polyCenter(r.poly);
   }
+  const supportElevation = host => bay(host) ? host.bay?.sillHeight ?? 450 : elevation(host).top;
   function surfacePose(p,host){
     const isBay=p.surface==='bay';
     const [cx,cy]=isBay ? bayOrigin(host) : [host.cx,host.cy];
-    const rot=isBay ? 0 : host.rot;
+    const rot=isBay ? 0 : host.rot ?? 0;
     const [dx,dy]=rotatePoint(p.x,p.y,rot);
-    return {cx:cx+dx,cy:cy+dy,rot:norm(rot+p.rotation),
-      baseElevation:isBay ? host.bay?.sillHeight ?? 450 : elevation(host).top};
+    return {cx:cx+dx,cy:cy+dy,rot:norm(rot+p.rotation),baseElevation:supportElevation(host)};
   }
   const corners=(cx,cy,w,d,rot)=>[[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v])=>{
     const [dx,dy]=rotatePoint(u*w/2,v*d/2,rot); return [cx+dx,cy+dy];
   });
-  function supported(f,host){
-    const {w,d}=f.type==='tv' ? App.furnitureHeight.standFootprint(f) : f;
-    const footprint=corners(f.cx,f.cy,w,d,f.rot);
-    if (bay(host)){
-      const outline=host.vertices ? host.poly : App.geom.roomOutline(host);
-      return App.ceilingModel.contained(footprint,outline);
+  const bayOutline = host => host.vertices ? host.poly : App.geom.roomOutline(host);
+  const pointCoordinates = point => Array.isArray(point) ? point.slice(0,2) : [point?.x,point?.y];
+
+  function topRegion(host){
+    let {w,d}=host, y=0;
+    const shape=App.surfaceRules?.classify(host)?.shape;
+    let ellipse=shape===undefined ? host.type==='roundtable' : shape==='ellipse';
+    if (!host.modelId){
+      ellipse ||= App.geom.tableTopType?.(host.type) && App.geom.tableTopShape(host)!=='rect';
+      if (host.type==='tvstand' || host.type==='nightstand') { d-=20; y=-10; }
+      // The countertop behind this line is underneath the attached wall cabinet.
+      if (host.type==='counter') { d-=330; y=165; }
     }
-    return footprint.every(([x,y])=>{
-      const [dx,dy]=rotatePoint(x-host.cx,y-host.cy,-host.rot);
-      return Math.abs(dx)<=host.w/2+.01 && Math.abs(dy)<=host.d/2+.01;
-    });
+    return {w,d,y,ellipse};
+  }
+  function pointOnTop(host,region,[x,y]){
+    const {w,d,y:offset,ellipse}=region;
+    if (!(w>0 && d>0)) return false;
+    const [dx,dy]=rotatePoint(x-host.cx,y-host.cy,-(host.rot ?? 0));
+    const u=dx/(w/2+.01), v=(dy-offset)/(d/2+.01);
+    return ellipse ? Math.hypot(u,v)<=1 : Math.abs(u)<=1 && Math.abs(v)<=1;
+  }
+  function surfaceContains(host,point){
+    const coordinates=pointCoordinates(point);
+    if (!isSurface(host) || coordinates.length!==2 || !coordinates.every(Number.isFinite)) return false;
+    return bay(host) ? App.ceilingModel.pointIn(bayOutline(host),coordinates) : pointOnTop(host,topRegion(host),coordinates);
+  }
+  function supported(f,host){
+    const {w,d}=hasNativeTvStand(f) ? App.furnitureHeight.standFootprint(f) : f;
+    const footprint=corners(f.cx,f.cy,w,d,f.rot);
+    if (bay(host)) return App.ceilingModel.contained(footprint,bayOutline(host));
+    const region=topRegion(host);
+    return footprint.every(point=>pointOnTop(host,region,point));
   }
   function detach(f){
-    if (f.placement?.kind==='surface' && f.type==='tv') f.baseElevation=elevation(f).base+App.furnitureHeight.standHeight;
+    if (f.placement?.kind==='surface' && hasNativeTvStand(f)) f.baseElevation=elevation(f).base+App.furnitureHeight.standHeight;
     delete f.placement; delete f.placementLost;
   }
   function resolveAll(state=App.store.state){
@@ -101,7 +127,7 @@
         if (wall && !state.demolished?.includes(key)) pose=wallPose(f,p,wall);
       } else {
         const host=p.surface==='bay' ? App.store.ROOMS.find(r=>r.id===p.hostId && bay(r)) : items.get(p.hostId);
-        if (isSurface(host) && (p.surface==='bay' || solve(host))) pose=surfacePose(p,host);
+        if (host && (p.surface==='bay' || solve(host))) pose=surfacePose(p,host);
       }
       if (pose) Object.assign(f,pose);
       else {detach(f); f.placementLost=true;}
@@ -110,19 +136,68 @@
     }
     state.furniture.forEach(solve);
   }
-  function onSurface(f,host){
-    if (f===host || !isSurface(host) || App.ceilingFurniture.is(f)) fail('请选择可放置的柜面或飘窗台','Choose a cabinet top or window seat');
+  function inspectSurface(f,host,point){
+    const reject=(zh,en)=>({error:tr(zh,en)});
+    if (!f || f===host || !isSurface(host) || App.ceilingFurniture.is(f) || !canRest(f,host) ||
+        (f.placement?.kind==='wall' && f.type!=='tv')){
+      return reject('请选择适合此物件的桌面、柜面或飘窗台','Choose a compatible table, cabinet top or window seat');
+    }
     const visited=new Set([f.id]);
     for(let parent=host;parent;){
-      if (visited.has(parent.id) && !bay(parent)) fail('物件不能循环支承','Support relationships cannot form a cycle');
+      if (visited.has(parent.id) && !bay(parent)) return reject('物件不能循环支承','Support relationships cannot form a cycle');
       visited.add(parent.id);
       parent=parent.placement?.kind==='surface' && parent.placement.surface==='top' ? App.store.getF(parent.placement.hostId) : null;
     }
-    const p={kind:'surface',hostId:host.id,surface:bay(host)?'bay':'top',x:0,y:0,rotation:0};
-    if (p.surface==='bay') p.rotation=f.rot;
+    const isBay=bay(host);
+    const rotation=f.rot ?? 0;
+    const frontCounter = host.type==='counter' && !host.modelId;
+    const p={kind:'surface',hostId:host.id,surface:isBay?'bay':'top',x:0,y:frontCounter?topRegion(host).y:0,rotation:isBay?rotation:0};
+    if (point!==undefined){
+      const [cx,cy]=pointCoordinates(point), [hx,hy]=isBay ? bayOrigin(host) : [host.cx,host.cy];
+      if (![cx,cy].every(Number.isFinite)) return reject('请选择有效放置位置','Choose a valid placement point');
+      const angle=isBay?0:host.rot ?? 0;
+      [p.x,p.y]=rotatePoint(cx-hx,cy-hy,-angle);
+      p.rotation=!isBay && f.placement?.kind==='wall' ? 0 : norm(rotation-angle);
+    }
     const pose=surfacePose(p,host);
-    if (!supported({...f,...pose},host)) fail('支脚或底面超出台面，请选择更大的支承面','The base extends beyond this support surface');
-    Object.assign(f,pose,{placement:p}); delete f.placementLost; delete f.baseSource;
+    if (!Number.isFinite(pose.baseElevation) || pose.baseElevation<0 || pose.baseElevation>30000 || !supported({...f,...pose},host)){
+      return reject('支脚或底面超出台面，请选择更大的支承面','The base extends beyond this support surface');
+    }
+    const proposed={...f,...pose,placement:p};
+    const height=elevation(proposed);
+    const blocked=App.store.state.furniture.some(other=>{
+      if (other.id===f.id || other.id===host.id || App.ceilingFurniture.is(other)) return false;
+      const span=elevation(other);
+      const fitting=other.type==='stove' || other.type==='ksink';
+      if (!isBay && fitting && span.base<=height.base && span.top>=height.base-150)
+        return overlaps(proposed,other);
+      const mount=other.placement;
+      const sameSurface=mount?.kind==='surface' && mount.surface===p.surface && mount.hostId===p.hostId;
+      return sameSurface && Math.min(height.top,span.top)-Math.max(height.base,span.base)>.01 && overlaps(proposed,other);
+    });
+    if (blocked){
+      return reject('这个位置有其他物件，请换一个位置','Choose a spot clear of other items');
+    }
+    return {host,pose,placement:p};
+  }
+  function surfaceCandidate(f,host,point){
+    const candidate=inspectSurface(f,host,point);
+    return candidate.error ? null : candidate;
+  }
+  function surfaceAt(point){
+    const sources=[...App.store.state.furniture].reverse().concat(App.store.ROOMS);
+    let best=null, top=-Infinity;
+    for (const host of sources){
+      if (!surfaceContains(host,point)) continue;
+      const height=supportElevation(host);
+      if (height>top){ best=host; top=height; }
+    }
+    return best;
+  }
+  function onSurface(f,host,point){
+    const candidate=inspectSurface(f,host,point);
+    if (candidate.error) throw new Error(candidate.error);
+    Object.assign(f,candidate.pose,{placement:candidate.placement}); delete f.placementLost; delete f.baseSource;
   }
   // 严格相交才算穿插，共边/贴面允许。仅对参与安装校验的实心柜体和电视使用。
   function overlaps(a,b){
@@ -270,5 +345,6 @@
     }
     return result;
   }
-  App.placement={wallIds:App.furnitureHeight.normalizeWallIds,isSurface,overlaps,elevation,resolveAll,onSurface,onWall,wallSide,detach,move,rotate,setBase,setHeight,rememberElevation,restoreElevation,warnings};
+  App.placement={wallIds:App.furnitureHeight.normalizeWallIds,isSurface,surfaceContains,surfaceCandidate,surfaceAt,
+    overlaps,elevation,resolveAll,onSurface,onWall,wallSide,detach,move,rotate,setBase,setHeight,rememberElevation,restoreElevation,warnings};
 })();

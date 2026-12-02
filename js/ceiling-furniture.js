@@ -39,16 +39,25 @@
     const {roomId, ...mount} = normalizeMount(item);
     let color = item.color;
     if (/^#[0-9a-f]{3}$/i.test(color || '')) color = '#' + color.slice(1).split('').map(c=>c+c).join('');
-    return {
+    const fixture = {
       id:item.id,type:item.type,x:item.cx,y:item.cy,length:item.w,width:item.d,rotation:item.rot || 0,
       ...(/^#[0-9a-f]{6}$/i.test(color || '') ? {color} : {}), ...mount,
     };
+    const bodyHeight = item.bodyHeight ?? App.openFurnitureModels?.get(item.modelId)?.h;
+    if (model.modeledFixture({type:item.type,modelId:item.modelId,bodyHeight})){
+      Object.assign(fixture,{modelId:item.modelId,bodyHeight,hang:fixture.hang ?? 0});
+    }
+    return fixture;
   }
 
   // Millimetres above finished floor. These extents follow fixtureMesh in view3d.js,
   // including the visible trims, tilted heads, and air-conditioning service enclosures.
   function fixtureVerticalBounds(fixture,mount) {
     if (!is(fixture) || !Number.isFinite(mount)) return null;
+    if (model.modeledFixture(fixture)){
+      const hang=fixture.hang ?? 0, top=mount-hang;
+      return {base:top-fixture.bodyHeight,top,visibleTop:mount,mount,hang};
+    }
     const {type}=fixture;
     const width=fixture.width ?? ({vent:160,curtain:180,access:400,pendant:240,track:37,linear:48,ceilingac:840,ductac:310}[type] ?? 90);
     const length=fixture.length ?? ({linear:1000,track:1200,vent:600,curtain:1800,access:400,ceilingac:840,ductac:1100}[type] ?? 240);
@@ -107,10 +116,14 @@
   function toItem(fixture, roomId, previous) {
     const profile = defaults(fixture.type);
     if (!profile) return null;
-    const {id,type,x,y,length,width,rotation,color, ...metadata} = fixture;
+    const {id,type,x,y,length,width,rotation,color,modelId,bodyHeight,...metadata} = fixture;
+    const asset = modelId && App.openFurnitureModels?.get(modelId);
+    const sameAsset = previous?.type===type && previous.modelId===modelId;
     return App.geom.normalizeFurn({
-      id,type,name:(previous?.type===type && previous.name) || profile.name,cx:x,cy:y,w:length??profile.w,d:width??profile.d,
-      rot:rotation??0,color:color??previous?.color??profile.color,ceiling:{roomId,...metadata},
+      id,type,name:(sameAsset && previous.name) || asset?.name || profile.name,cx:x,cy:y,
+      w:length??asset?.w??profile.w,d:width??asset?.d??profile.d,
+      rot:rotation??0,color:color??previous?.color??asset?.color??profile.color,ceiling:{roomId,...metadata},
+      ...(model.modeledFixture(fixture) ? {modelId,bodyHeight} : {}),
     });
   }
 
@@ -139,7 +152,8 @@
     if (room.outdoor && !zones.length) return null;
     const pairedZone = zones.find(zone => zone.id===mount.zoneId);
     if (mount.zoneId && (!pairedZone || zones.some(zone=>zone.height<pairedZone.height))) delete mount.zoneId;
-    if (mount.hang!==undefined){
+    if (model.modeledFixture(fixture)) mount.hang=fixture.hang;
+    else if (mount.hang!==undefined){
       const height = mount.zoneId ? zones.find(zone=>zone.id===mount.zoneId).height
         : zones.reduce((min,zone)=>Math.min(min,zone.height),model.baseHeight(ceiling,room.id));
       mount.hang = Math.min(mount.hang,Math.max(0,height-1));
@@ -180,6 +194,10 @@
     const used = new Set(furniture.map(item=>item.id));
     const rooms = {}, replacements = new Map(), additions = [], survivingIds = new Set();
     const priorIds = new Set(Object.values(prior?.rooms || {}).flatMap(room=>room.fixtures.map(f=>f.id)));
+    const fixtureCounts = new Map();
+    if (replace && prior) for (const room of Object.values(ceiling.rooms)){
+      for (const {id} of room.fixtures ?? []) fixtureCounts.set(id,(fixtureCounts.get(id) ?? 0)+1);
+    }
     for (const [roomId,{fixtures=[],...design}] of Object.entries(ceiling.rooms)) {
       rooms[roomId] = design;
       for (const fixture of fixtures) {
@@ -188,7 +206,8 @@
         if (before && Object.keys(before).length===Object.keys(fixture).length &&
             Object.entries(before).every(([key,value])=>fixture[key]===value)) continue;
         const item = existing.get(fixture.id);
-        const same = is(item) && (!item.ceiling?.roomId || item.ceiling.roomId===roomId) && !replacements.has(item.id);
+        const migrated = priorIds.has(fixture.id) && fixtureCounts.get(fixture.id)===1;
+        const same = is(item) && (!item.ceiling?.roomId || item.ceiling.roomId===roomId || migrated) && !replacements.has(item.id);
         if (same) {
           replacements.set(item.id,replace ? toItem(fixture,roomId,item) : item);
           continue;

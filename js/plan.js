@@ -60,8 +60,9 @@
   /* ---------- Plan 校验 / 安装（与 lib/codex/plan.mjs 的 validatePlan 口径一致） ---------- */
   const WALL_KINDS = ['e', 'b', 'n', 'low'];
   const DEFAULT_WALL_HEIGHT = 2800, DEFAULT_LOW_WALL_HEIGHT = 1000;
-  const doorHead = opening => opening.v === true ? 2400 : 2100;
+  const doorHead = opening => opening.head ?? (opening.v === true ? 2400 : 2100);
   const wallHeight = wall => wall[5] ?? (wall[4] === 'low' ? DEFAULT_LOW_WALL_HEIGHT : DEFAULT_WALL_HEIGHT);
+  const validDoorHead = value => Number.isInteger(value) && value > 0 && value <= 30000;
 
   /**
    * 校验并规整 Plan（契约 §1）。宽容：能修的字段就地修，没有房间视为无效。
@@ -132,8 +133,8 @@
       } catch(error){ return {ok:false,plan:null,errors:errors.concat(error.message)}; }
     }
 
-    const doors = [];
-    if (Array.isArray(raw.doors)) raw.doors.forEach(d => {
+    const doors = [], doorIndices = new Map();
+    if (Array.isArray(raw.doors)) raw.doors.forEach((d, i) => {
       if (!d || typeof d !== 'object') return;
       const r = App.geom.normRect(d.rect); if (!r) return;
       const door = {
@@ -145,15 +146,34 @@
         len: Number.isFinite(+d.len) && +d.len > 0 ? +d.len : Math.max(r[2] - r[0], r[3] - r[1]),
       };
       if (d.entry === true) door.entry = true;
+      if (validDoorHead(d.head)) door.head = d.head;
+      doorIndices.set(i, doors.length);
       doors.push(door);
     });
 
-    const slides = [];
-    if (Array.isArray(raw.slides)) raw.slides.forEach(s => {
+    const slides = [], slideIndices = new Map();
+    if (Array.isArray(raw.slides)) raw.slides.forEach((s, i) => {
       if (!s || typeof s !== 'object') return;
       const r = App.geom.normRect(s.rect);
-      if (r) slides.push({rect:r, v:s.v === true});
+      if (!r) return;
+      const slide = {rect:r, v:s.v === true};
+      if (validDoorHead(s.head)) slide.head = s.head;
+      slideIndices.set(i, slides.length);
+      slides.push(slide);
     });
+
+    let openingModels;
+    if (raw.openingModels && typeof raw.openingModels === 'object' && !Array.isArray(raw.openingModels)){
+      openingModels = {};
+      const indices = {win:windowIndices, door:doorIndices, slide:slideIndices};
+      for (const [id, style] of Object.entries(raw.openingModels)){
+        const address = /^(win|door|slide)(0|[1-9]\d*)$/.exec(id);
+        if (!address || typeof style?.modelId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,119}$/.test(style.modelId)) continue;
+        const [, prefix, oldIndex] = address;
+        const index = indices[prefix].get(Number(oldIndex));
+        if (index !== undefined) openingModels[prefix + index] = {modelId:style.modelId, ...(style.cut === true ? {cut:true} : {})};
+      }
+    }
 
     const rooms = [], ids = new Set();
     let invalidBay=false;
@@ -224,11 +244,58 @@
       bounds: bounds || planExtentOf({walls, wins, rooms}),
       walls, wins, doors, slides, rooms, materials,
       ...(windowHeights ? {windowHeights} : {}),
+      ...(openingModels ? {openingModels} : {}),
       ...(wallMountIds ? {wallMountIds} : {}),
     };
     try { App.windowHeight.validateScene(plan,null,[],true); }
     catch(error){ return {ok:false,plan:null,errors:errors.concat(error.message)}; }
     return {ok:true, plan, errors};
+  }
+
+  function wallOpeningRectangles(plan){
+    const shapes = {win:plan.wins, door:plan.doors, slide:plan.slides};
+    return Object.entries(plan.openingModels ?? {}).flatMap(([id, model]) => {
+      const address = /^(win|door|slide)(\d+)$/.exec(id);
+      if (model?.cut !== true || !address) return [];
+      const [, prefix, index] = address;
+      const opening = shapes[prefix]?.[Number(index)];
+      const rect = prefix === 'win' ? opening : opening?.rect;
+      return Array.isArray(rect) ? [rect] : [];
+    });
+  }
+
+  // Rectangles authored on a continuous wall share its full depth and stay within its span.
+  function wallOpeningSpans(wall, cutRects){
+    if (!Array.isArray(wall) || wall[4] !== 'n' || wall[6]) return [];
+    const axis = wall[2] - wall[0] >= wall[3] - wall[1] ? 0 : 1;
+    const across = 1 - axis, tolerance = .01;
+    return cutRects.filter(rect => rect[axis + 2] > rect[axis] &&
+      Math.abs(rect[across] - wall[across]) <= tolerance &&
+      Math.abs(rect[across + 2] - wall[across + 2]) <= tolerance &&
+      rect[axis] >= wall[axis] - tolerance && rect[axis + 2] <= wall[axis + 2] + tolerance
+    ).map(rect => [Math.max(wall[axis], rect[axis]), Math.min(wall[axis + 2], rect[axis + 2])])
+      .sort((a, b) => a[0] - b[0]);
+  }
+
+  function wallFootprints(wall, cutRects){
+    const spans = wallOpeningSpans(wall, cutRects);
+    if (!spans.length) return [wall];
+    const axis = wall[2] - wall[0] >= wall[3] - wall[1] ? 0 : 1;
+    const pieces = [];
+    function addPiece(from, to){
+      if (to <= from) return;
+      const piece = [...wall];
+      piece[axis] = from;
+      piece[axis + 2] = to;
+      pieces.push(piece);
+    }
+    let cursor = wall[axis];
+    for (const [from, to] of spans){
+      addPiece(cursor, from);
+      cursor = Math.max(cursor, to);
+    }
+    addPiece(cursor, wall[axis + 2]);
+    return pieces;
   }
 
   // 同一门洞的左右门扇可能分别保存为半幅门洞，也可能各自带完整门洞。
@@ -281,6 +348,6 @@
 
   Object.assign(App.plan, {
     FALLBACK_PLAN, DEFAULT_WALL_HEIGHT, wallHeight, doorHead, sanitizePlan, validWallId, matKey, matInfo,
-    roomDef, wallOf, groupSwingDoors,
+    roomDef, wallOf, groupSwingDoors, wallOpeningRectangles, wallOpeningSpans, wallFootprints,
   });
 })();

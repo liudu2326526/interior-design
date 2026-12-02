@@ -159,6 +159,7 @@
     if (sel.kind === 'room') return !!App.plan.roomDef(sel.id);
     if (sel.kind === 'wall') return !!App.plan.wallOf(sel.id);
     if (sel.kind === 'window') return typeof sel.id === 'string' && /^win(0|[1-9]\d*)$/.test(sel.id) && Number(sel.id.slice(3)) < WINS.length;
+    if (sel.kind === 'opening') return Boolean(App.wallDesign?.opening(sel.id));
     return false;
   }
   function validateSel(){ if (ui.sel && !selOk(ui.sel)) ui.sel = null; }

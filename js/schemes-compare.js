@@ -141,9 +141,11 @@
     const {plan, state, walls, demolished, axes} = scene;
     const {x, y, w, h} = viewBox;
     const rooms = roomMarkup(plan, state);
-    const wallMarkup = walls.map((wall, i) => {
+    const cuts = App.plan.wallOpeningRectangles(plan);
+    const wallMarkup = walls.flatMap((wall, i) => {
       const id = 'w' + i;
-      return App.draw2d.wallShape(wall, `data-wall="${id}" ${App.draw2d.wallPaint(wall[4], demolished.has(id))}`);
+      const paint = App.draw2d.wallPaint(wall[4], demolished.has(id));
+      return App.plan.wallFootprints(wall, cuts).map(piece => App.draw2d.wallShape(piece, `data-wall="${id}" ${paint}`));
     }).join('');
     const openings = App.draw2d.openingsMarkup(plan.wins.map(drawWindow), plan.doors, plan.slides, plan.bounds, false);
     svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);

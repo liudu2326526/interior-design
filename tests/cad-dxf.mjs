@@ -71,3 +71,28 @@ test('CAD writer rejects repeated anchors and unexpected dimension layers', () =
     assert.throws(() => buildCadDxf({plan,dimensions:[{kind,axis:'x',at:-250,points:[point,point]}]}), /CAD dimension/);
   }
 });
+
+test('CAD export preserves authored door and window gaps in partitions', () => {
+  const validated = validatePlan({
+    ...plan,
+    walls:[[0,0,8000,180,'n'],[0,5800,8000,6000,'b']],
+    wins:[[2700,0,3900,180],[2700,5800,3900,6000]],
+    doors:[{rect:[900,0,1900,180],h:[900,90],c:[1,0],o:[0,1],len:1000,head:2200}],
+    openingModels:{
+      door0:{modelId:'quaternius-door',cut:true},
+      win0:{modelId:'sweet-home-3d-window',cut:true},
+      win1:{modelId:'sweet-home-3d-window',cut:true},
+    },
+  });
+  assert.equal(validated.ok,true);
+  assert.equal(validated.plan.doors[0].head,2200);
+  const drawn = entities(buildCadDxf({plan:validated.plan}));
+  const wallSpans = layer => drawn
+    .filter(({groups}) => values(groups,8)[0] === layer)
+    .map(({groups}) => {
+      const xs = values(groups,10).map(Number);
+      return [Math.min(...xs),Math.max(...xs)];
+    });
+  assert.deepEqual(wallSpans('A-WALL-PARTITION'),[[0,900],[1900,2700],[3900,8000]]);
+  assert.deepEqual(wallSpans('A-WALL-BEARING'),[[0,8000]]);
+});

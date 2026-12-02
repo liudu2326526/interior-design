@@ -41,6 +41,7 @@
     renderFab();
     const p = App.core.$('#panel');
     if (App.ceilingEditor?.active() && App.store.ui.ceilingPreview){ App.ceilingEditor.renderPanel(); return; }
+    if (App.wallDesign?.panel(p,App.store.ui.sel)) return;
     if (App.store.ui.sel?.kind === 'furn'){ const f = App.store.getF(App.store.ui.sel.id); if (f){ p.innerHTML = furnPanel(f); bindFurnPanel(f); return; } }
     if (App.ceilingEditor?.active()){ App.ceilingEditor.renderPanel(); return; }
     if (App.store.ui.sel?.kind === 'window'){
@@ -375,17 +376,30 @@
     const options=App.ceilingModel.room(ceiling,room.id).zones.map(zone=>
       `<option value="${esc(zone.id)}" ${zone.id===fixture.zoneId?'selected':''}>${esc(zone.name)}</option>`).join('');
     const light=['downlight','spot','pendant','linear','track'].includes(fixture.type);
+    const model = App.openFurnitureModels?.get(f.modelId);
+    const modelHeight = model?.ceilingMount === f.type ? f.bodyHeight : null;
     return `<section><h3>${tr('顶面安装','Ceiling mounting')} <small>${esc(App.core.nm(App.store.roomState(room.id).name))}</small></h3>
       <div class="form"><label class="full">${tr('安装面','Mounting surface')}<select id="fMountZone"><option value="">${tr('随所在顶面','Automatic at this position')}</option>${options}</select></label>
-        ${fixture.type==='pendant'?`<label>${tr('吊长','Pendant drop')} (mm)<input id="fHang" type="number" min="0" max="${height-1}" step="any" value="${fixture.hang??Math.min(480,height*.35)}"></label>`:''}
+        ${modelHeight ? `<label>${tr('模型高度','Model height')} (mm)<input id="fModelBodyHeight" type="number" min="1" max="${height-(fixture.hang ?? 0)}" step="any" value="${modelHeight}"></label>` : ''}
+        ${fixture.type==='pendant'?`<label>${modelHeight ? tr('额外吊长','Extra suspension drop') : tr('吊长','Pendant drop')} (mm)<input id="fHang" type="number" min="0" max="${height-(modelHeight || 1)}" step="any" value="${fixture.hang??Math.min(480,height*.35)}"></label>`:''}
         ${light?`<label>${tr('色温','Color temperature')} (K)<input id="fKelvin" type="number" min="1800" max="10000" step="any" value="${fixture.kelvin??3000}"></label>
         <label>${tr('亮度','Brightness')} (%)<input id="fIntensity" type="number" min="0" max="100" step="any" value="${fixture.intensity??100}"></label>`:''}
-        ${['spot','track'].includes(fixture.type)?`<label>${tr('倾角','Tilt')} (°)<input id="fTilt" type="number" min="-85" max="85" step="any" value="${fixture.tilt??0}"></label>`:''}
+        ${!modelHeight && ['spot','track'].includes(fixture.type)?`<label>${tr('倾角','Tilt')} (°)<input id="fTilt" type="number" min="-85" max="85" step="any" value="${fixture.tilt??0}"></label>`:''}
       </div>
       <p class="ceiling-note">${tr('安装面标高','Mount elevation')} ${height} mm · ${tr('移至另一房间时自动更新安装位置。','Moving to another room updates the mount.')}</p></section>`;
   }
+  function openModelCredit(model){
+    const {tr,esc} = App.core;
+    const source = `<a href="${esc(model.sourceUrl)}" target="_blank" rel="noopener">${esc(model.source)}</a>`;
+    const license = model.licenseUrl
+      ? `<a href="${esc(model.licenseUrl)}" target="_blank" rel="noopener">${esc(model.license)}</a>` : esc(model.license);
+    const author = Array.isArray(model.author) ? model.author.join(', ') : model.author;
+    const format = model.source === 'Sweet Home 3D' && model.file ? tr('转换为 GLB','Converted to GLB') : '';
+    return `<p class="muted" style="margin:8px 0 0">${[source,author && esc(author),license,format,tr('原始尺寸为模型参考值','Original dimensions are from the reference model')].filter(Boolean).join(' · ')}</p>`;
+  }
   function furnPanel(f){
     const component = f.type === 'component', mounted=App.ceilingFurniture.is(f);
+    const model = App.openFurnitureModels?.get(f.modelId);
     const table = App.geom.tableTopType(f.type), top = App.geom.tableTopShape(f);
     const circular = table && top !== 'rect';
     const cornerDepth = Math.min(950, f.d*.56, f.w*.4);
@@ -401,27 +415,29 @@
       <label>${App.core.tr('中心','Center')} X (mm)<input type="number" id="fX" value="${mounted?f.cx:Math.round(f.cx)}" step="${mounted?'any':10}"></label>
       <label>${App.core.tr('中心','Center')} Y (mm)<input type="number" id="fY" value="${mounted?f.cy:Math.round(f.cy)}" step="${mounted?'any':10}"></label>
       <label>${App.core.tr('旋转','Rotation')} (°)<input type="number" id="fR" value="${f.rot}" step="${mounted?'any':15}"></label>
-      <label>${component ? App.core.tr('默认颜色','Default color') : App.core.tr('颜色','Color')}<input type="color" id="fC" value="${f.color}"></label>
+      <label>${model ? App.core.tr('平面颜色','Plan color') : component ? App.core.tr('默认颜色','Default color') : App.core.tr('颜色','Color')}<input type="color" id="fC" value="${f.color}"></label>
       ${f.type === 'cornersofa' ? `<label class="full">${App.core.tr('转角所在侧（未旋转时）','Return side at 0°')}
         <select id="fHandedness"><option value="left">${App.core.tr('左侧','Left')}</option>
           <option value="right" ${f.handedness === 'right' ? 'selected' : ''}>${App.core.tr('右侧','Right')}</option></select></label>` : ''}
-      ${table ? `<label>${App.core.tr('台面形状','Top shape')}<select id="fTopShape">
+      ${table && !model ? `<label>${App.core.tr('台面形状','Top shape')}<select id="fTopShape">
         <option value="">${App.core.tr('家具库默认','Library default')}</option>
         <option value="rect" ${f.topShape === 'rect' ? 'selected' : ''}>${App.core.tr('矩形','Rectangle')}</option>
         <option value="round" ${f.topShape === 'round' ? 'selected' : ''}>${App.core.tr('圆形','Round')}</option>
         <option value="oval" ${f.topShape === 'oval' ? 'selected' : ''}>${App.core.tr('椭圆','Oval')}</option></select></label>` : ''}
     </div>
+    ${model ? openModelCredit(model) : ''}
     <div class="muted" style="margin-top:8px">${mounted?App.core.tr('顶面投影面积','Ceiling footprint'):App.core.tr('占地面积','Footprint')} ${App.geom.fmt(footprint/1e6)} m²${component
         ? App.core.tr(` · ${f.parts.length} 个部件`,` · ${f.parts.length} parts`) : ''}</div>
     ${App.interact.furnitureWarnings(f).map(message => `<p class="muted" role="status" style="margin:6px 0 0">${App.core.esc(message)}</p>`).join('')}
+    ${App.furniturePlacementUI.placementControls(f)}
     <div class="actions">
+      ${!mounted && model?.ceilingMount ? `<button class="btn primary" id="fCeilingMount">${App.core.tr('安装到顶面','Mount on ceiling')}</button>` : ''}
       <button class="btn" id="aRot">${App.core.tr('旋转 90°','Rotate 90°')}</button><button class="btn" id="aDup">${App.core.tr('复制','Duplicate')}</button>
       <button class="btn" id="aTop">${App.core.tr('置于顶层','Bring to front')}</button><button class="btn" id="aBot">${App.core.tr('置于底层','Send to back')}</button>
       <button class="btn danger" id="aDel">${App.core.tr('删除','Delete')}</button><button class="btn" id="back">${App.core.tr('← 返回','← Back')}</button>
     </div></section>
-  <section id="fPlacement"><h3>${App.core.tr('正面视图','Front view')}</h3>
+  <section id="fPlacement"><h3>${model ? App.core.tr('正面示意','Front schematic') : App.core.tr('正面视图','Front view')}</h3>
     ${App.furnitureElevation.render(f)}
-    ${App.furniturePlacementUI.placementControls(f)}
   </section>
   ${mountingPanel(f)}
   <section class="muted" style="font-size:12px">${App.core.tr('拖动移动；拖动上方圆点旋转；拖动右下角方块调整尺寸。开启「贴墙吸附」后靠近墙面会自动贴齐。', 'Drag to move; drag the top dot to rotate; drag the bottom-right square to resize. With "Wall snap" on, items snap flush to nearby walls.')}</section>`;
@@ -459,6 +475,7 @@
     num('#fR',(g,v)=>{if(mounted)g.rot=App.geom.norm(v);else App.placement.rotate(g,App.geom.norm(v));});
     const mountZone=App.core.$('#fMountZone');
     if(mountZone)mountZone.onchange=()=>upd(g=>{if(mountZone.value)g.ceiling.zoneId=mountZone.value;else delete g.ceiling.zoneId;});
+    num('#fModelBodyHeight',(g,v)=>g.bodyHeight=v);
     for(const [id,key] of [['#fHang','hang'],['#fKelvin','kelvin'],['#fIntensity','intensity'],['#fTilt','tilt']]){
       num(id,(g,v)=>g.ceiling[key]=v);
     }
@@ -471,6 +488,8 @@
     App.core.$('#aRot').onclick = () => App.interact.rotateSel(90);
     App.core.$('#aDup').onclick = App.interact.duplicateSel;
     App.core.$('#aDel').onclick = App.interact.deleteSel;
+    const install = App.core.$('#fCeilingMount');
+    if (install) install.onclick = () => App.interact.mountCeilingModel(App.store.getF(f.id));
     App.core.$('#aTop').onclick = () => App.store.mutate(() => { const i = App.store.state.furniture.findIndex(g => g.id===f.id); App.store.state.furniture.push(...App.store.state.furniture.splice(i,1)); });
     App.core.$('#aBot').onclick = () => App.store.mutate(() => { const i = App.store.state.furniture.findIndex(g => g.id===f.id); App.store.state.furniture.unshift(...App.store.state.furniture.splice(i,1)); });
     App.core.$('#back').onclick = () => App.interact.select(null);

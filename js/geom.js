@@ -179,8 +179,19 @@
       color: /^#[0-9a-f]{3,8}$/i.test(f.color || '') ? f.color : (App.ceilingFurniture?.is({type}) ? App.ceilingFurniture.defaults(type).color : typeColor(type)),
       ...(parts ? {parts} : {}),
     };
-    if (App.ceilingFurniture?.is(item)) item.ceiling = App.ceilingFurniture.normalizeMount(f);
-    else Object.assign(item, App.furnitureHeight.normalize(f));
+    const model = App.openFurnitureModels?.get(f.modelId);
+    const ceilingModel = model?.ceilingMount === type;
+    if (model && (model.type === type || model.legacyType === type || ceilingModel)){
+      item.modelId = model.id;
+      if (model.legacyNames?.includes(item.name)) item.name = model.name;
+    }
+    if (App.ceilingFurniture?.is(item)){
+      item.ceiling = App.ceilingFurniture.normalizeMount(f);
+      if (ceilingModel){
+        item.ceiling.hang ??= 0;
+        item.bodyHeight = App.furnitureHeight.normalize(f).bodyHeight ?? model.h;
+      }
+    } else Object.assign(item, App.furnitureHeight.normalize(f));
     if (type === 'cornersofa' && ['left', 'right'].includes(f.handedness)) item.handedness = f.handedness;
     if (tableTopType(type)){
       if (tableTopShapes.includes(f.topShape)) item.topShape = f.topShape;

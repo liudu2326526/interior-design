@@ -42,7 +42,7 @@
     '蒸烤箱高柜':'Oven Tower', '烘干机':'Dryer', '空气净化器':'Air Purifier', '长书桌':'Long Desk', '办公椅':'Office Chair',
     '大书架':'Large Bookshelf', '立式钢琴':'Upright Piano', '跑步机':'Treadmill', '阅读椅':'Reading Chair', '茶桌':'Tea Table', '休闲椅':'Lounge Chair',
   };
-  const nm = s => LANG === 'en' ? (NAMES_EN[s] ?? s) : LANG === 'zht' ? s2t(s) : s;
+  const nm = s => LANG === 'en' ? (NAMES_EN[s] ?? App.openFurnitureModels?.englishName(s) ?? s) : LANG === 'zht' ? s2t(s) : s;
   // 静态文案：元素上写 data-en / data-en-title，中文原文首次切换时存进 dataset
   function applyStaticLang(){
     document.documentElement.lang = {zh:'zh-CN', zht:'zh-TW', en:'en'}[LANG];

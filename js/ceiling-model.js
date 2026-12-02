@@ -6,6 +6,7 @@
     linear:[1200,45,0],track:[1500,55,0],vent:[1000,120,0],access:[450,450,0],curtain:[1600,180,0],ceilingac:[840,840,0],ductac:[1200,500,0]};
   const fixtureTypes = Object.keys(fixtureDefaults);
   const roundFixtures = new Set(['downlight','spot','pendant']);
+  const modeledFixtures = new Set(['downlight','spot','pendant','linear','track']);
   const own = (obj, key) => Object.hasOwn(obj, key);
   const record = value => value && typeof value === 'object' && !Array.isArray(value);
   const error = message => { throw new Error(message); };
@@ -174,12 +175,15 @@
     return surfaces.reduce((h,s)=>covers(s,[fixture.x,fixture.y]) ? Math.min(h,s.height) : h,base);
   }
   const fixtureHeight=(scene,def,f)=>mountHeight(shapes(scene,def),baseHeight(scene,def.id),f);
+  const modeledFixture = f => modeledFixtures.has(f.type) && typeof f.modelId==='string' &&
+    /^[a-z0-9][a-z0-9-]{0,119}$/.test(f.modelId) && Number.isFinite(f.bodyHeight) && f.bodyHeight>=1 && f.bodyHeight<=30000;
+  const clearsFloor = (f,mount) => !modeledFixture(f) || f.bodyHeight + (f.hang ?? 0) <= mount;
   function fixtureFootprint(fixture){
     const [defaultLength,defaultWidth]=fixtureDefaults[fixture.type];
     const halfLength=(fixture.length??defaultLength)/2, halfWidth=(fixture.width??defaultWidth)/2;
     const rotation=(fixture.rotation||0)*Math.PI/180, cos=Math.cos(rotation), sin=Math.sin(rotation);
     const corners=[[-1,-1],[1,-1],[1,1],[-1,1]];
-    const units=roundFixtures.has(fixture.type) ? Array.from({length:24},(_,i)=>{
+    const units=roundFixtures.has(fixture.type) && !modeledFixture(fixture) ? Array.from({length:24},(_,i)=>{
       const angle=i*Math.PI/12;
       return [Math.cos(angle),Math.sin(angle)];
     }) : corners;
@@ -192,6 +196,7 @@
     const footprint=fixtureFootprint(fixture);
     if (!contained(footprint,roomOutline)) return '灯具或设备的完整轮廓超出房间边界';
     const mount=mountHeight(surfaces,base,fixture);
+    if (!clearsFloor(fixture,mount)) return '灯具或设备的模型高度与下吊量超过安装标高';
     const shape={poly:footprint,bounds:bounds(footprint)};
     const supported=surface=>contained(footprint,surface.poly) &&
       !surface.holes.some(poly=>shapeOverlaps(shape,{poly}));
@@ -271,7 +276,7 @@
     const surfaces=out.zones.map(z=>({...z,poly:outline(z),holes:z.holes||[],height:height-z.drop}));
     out.fixtures=unique(list(raw.fixtures,512,'灯具设备'),f=>{
       if (!record(f)||!fixtureTypes.includes(f.type)) error('顶面灯具或设备类型无效');
-      fields(f,['id','type','x','y','zoneId','rotation','length','width','hang','color','kelvin','intensity','tilt']);
+      fields(f,['id','type','x','y','zoneId','rotation','length','width','hang','color','kelvin','intensity','tilt','modelId','bodyHeight']);
       const obj={id:key(f.id),type:f.type,x:num(f.x,-1e8,1e8,'灯位横坐标'),y:num(f.y,-1e8,1e8,'灯位纵坐标')};
       const p=[obj.x,obj.y];
       if (bound && !pointIn(bound,p)) error('灯具或设备超出房间');
@@ -288,7 +293,17 @@
       if (f.rotation!==undefined) obj.rotation=num(f.rotation,-360,360,'灯具旋转角');
       if (f.length!==undefined) obj.length=num(f.length,1,30000,'设备长度');
       if (f.width!==undefined) obj.width=num(f.width,1,30000,'设备宽度');
-      if (f.hang!==undefined) obj.hang=num(f.hang,0,mountHeight(surfaces,height,obj)-1,'灯具悬挂长度');
+      const mount=mountHeight(surfaces,height,obj);
+      if (f.hang!==undefined) obj.hang=num(f.hang,0,mount-1,'灯具悬挂长度');
+      if (f.modelId!==undefined || f.bodyHeight!==undefined){
+        if (!modeledFixture(f)) error('灯具模型编号、类型或高度无效');
+        Object.assign(obj,{modelId:f.modelId,bodyHeight:f.bodyHeight,hang:obj.hang ?? 0});
+        if (!clearsFloor(obj,mount)) error('灯具或设备的模型高度与下吊量超过安装标高');
+        if (bound){
+          const problem=installationProblem(bound,surfaces,height,obj,def.outdoor);
+          if (problem) error(problem);
+        }
+      }
       if (f.color!==undefined) obj.color=color(f.color);
       return obj;
     });
@@ -318,7 +333,8 @@
   const validate=(raw,roomDefs)=>parse(raw,roomDefs,true);
   const zoneGeometry = zone => JSON.stringify([zone.drop,zone.poly,zone.arcs||[],zone.holes||[]]);
   const fixtureGeometry = fixture=>JSON.stringify([fixture.type,fixture.x,fixture.y,fixture.zoneId??null,
-    fixture.rotation||0,fixture.length??fixtureDefaults[fixture.type][0],fixture.width??fixtureDefaults[fixture.type][1]]);
+    fixture.rotation||0,fixture.length??fixtureDefaults[fixture.type][0],fixture.width??fixtureDefaults[fixture.type][1],
+    modeledFixture(fixture) ? [fixture.modelId,fixture.bodyHeight,fixture.hang] : null]);
   function validateEditedGeometry(before,after,def){
     const oldRoom=room(before,def.id), newRoom=room(after,def.id);
     const zoneById=new Map(oldRoom.zones.map(zone=>[zone.id,zone]));
@@ -399,7 +415,7 @@
     return zone;
   }
   const api={normalize,validate,apply,room,baseHeight,outline,edgePoints,shapes,fixtureHeight,fixturePlacementProblem,
-    fixtureFootprint,snapFixture,preset,pointIn,contained,fixtureTypes,fixtureDefaults,defaultColor:DEFAULT_COLOR};
+    fixtureFootprint,snapFixture,preset,pointIn,contained,fixtureTypes,fixtureDefaults,modeledFixture,defaultColor:DEFAULT_COLOR};
   globalThis.CeilingModel=api;
   if (globalThis.App) globalThis.App.ceilingModel=api;
 })();

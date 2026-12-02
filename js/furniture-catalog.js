@@ -312,6 +312,18 @@
   const LIB = FURNITURE_CATALOG.map(({name,groups}) => ({cat:name,items:groups.flatMap(({items}) => items)}));
   const typeColor = t => { for (const c of legacyLibrary) for (const i of c.items) if (i[0]===t) return i[4]; return '#eee'; };
   const types = Object.freeze([...new Set(['component', ...LIB.flatMap(category => category.items.map(item => item[0]))])]);
+  const typeNames = Object.freeze({
+    component:'自定义构件',
+    bed:'床', crib:'婴儿床', wardrobe:'衣柜', nightstand:'床头柜', dresser:'梳妆台', baycushion:'飘窗垫',
+    sofa:'沙发', cornersofa:'转角沙发', armchair:'扶手椅', beanbag:'懒人沙发', coffeetable:'茶几', sidetable:'边几',
+    tvstand:'电视柜', rug:'地毯', floorlamp:'落地灯', plant:'绿植', table:'餐桌', roundtable:'圆餐桌',
+    chair:'椅子', barstool:'吧椅', cabinet:'储物柜与橱柜', counter:'橱柜台面', island:'厨房岛台', stove:'灶具', ksink:'厨房水槽',
+    fridge:'冰箱', toilet:'马桶', vanity:'浴室柜与洗面盆', shower:'淋浴房', bathtub:'浴缸', waterheater:'热水器',
+    tv:'电视', aircon:'柜式空调', acwall:'挂式空调', purifier:'空气净化器', washer:'洗衣机', dryer:'烘干机',
+    dishwasher:'洗碗机', ovencol:'蒸烤箱高柜', downlight:'筒灯', spot:'射灯', pendant:'吊灯', linear:'线形灯',
+    track:'轨道灯', ceilingac:'嵌入式空调', ductac:'风管机', vent:'风口', access:'检修口', curtain:'窗帘轨道',
+    desk:'书桌', officechair:'办公椅', bookshelf:'书架', piano:'钢琴', treadmill:'跑步机', shoecab:'鞋柜与玄关柜',
+  });
   const ceilingTypes = Object.freeze(FURNITURE_CATALOG.find(category => category.id === 'ceiling')
     .groups.flatMap(group => group.items.map(([type]) => type)));
   const aliases = {
@@ -360,7 +372,7 @@
     });
   }
 
-  const catalog = Object.freeze({ FURNITURE_CATALOG, LIB, types, ceilingTypes, typeColor, searchFurniture });
+  const catalog = Object.freeze({ FURNITURE_CATALOG, LIB, types, typeNames, ceilingTypes, typeColor, searchFurniture });
   // The recognition workspace uses a .cjs copy of this same source for its local CLI.
   if (typeof module === 'object' && module.exports){
     module.exports = catalog;

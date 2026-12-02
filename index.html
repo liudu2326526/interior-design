@@ -54,10 +54,14 @@ aside.right{border-right:0;border-left:1px solid var(--line)}
 .lib h4{margin:0;padding:12px 14px 6px;font-size:12px;color:var(--muted);font-weight:600;letter-spacing:1px}
 .lib-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:0 10px 6px}
 .lib h4{position:sticky;top:0;z-index:1;background:var(--panel)}
-.lib-controls{position:sticky;top:0;z-index:2;display:grid;gap:6px;padding:10px;background:var(--panel);
+.lib-controls{position:sticky;top:0;z-index:2;display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:10px;background:var(--panel);
   border-bottom:1px solid var(--line);margin-bottom:8px}
 .lib-controls h4{position:static;padding:0;color:var(--ink);font-size:13px;letter-spacing:0}
 #libSearch{width:100%;min-width:0;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.lib-source-picker{display:grid;gap:4px}
+.lib-source-picker>span{padding-inline:6px;font-weight:600}
+#libSources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible}
+#libSources .btn{text-align:center;white-space:normal}
 .lib-disclosure summary{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:6px;cursor:pointer;list-style:none;font-weight:600}
 .lib-disclosure summary::-webkit-details-marker{display:none}
 .lib-disclosure summary::before{content:"";flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
@@ -75,6 +79,10 @@ aside.right{border-right:0;border-left:1px solid var(--line)}
 #libGroups .btn.on{background:var(--accent-soft);color:#874623}
 #libStatus,#libHint{padding:4px 10px 8px;color:var(--muted);font-size:12px}
 #libStatus:empty{padding:0}
+.lib-model-type{display:grid;gap:3px;font-size:12px;color:var(--muted)}
+.lib-model-type[hidden]{display:none}
+.lib-model-type select{width:100%;min-width:0;padding:4px 5px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+.lib-page{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:0 10px 6px;font-size:12px;font-variant-numeric:tabular-nums}
 .lib-empty{padding:4px 10px 10px;color:var(--muted)}
 .lib-empty p{margin:0 0 6px}
 .item{display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0;padding:8px 4px 6px;border:1px solid var(--line);
@@ -82,8 +90,14 @@ aside.right{border-right:0;border-left:1px solid var(--line)}
 .item.dragging{border-color:var(--accent);opacity:.5}
 @media (hover:hover){.item:hover{border-color:var(--accent);transform:translateY(-1px)}}
 #ghost{position:fixed;left:0;top:0;z-index:30;pointer-events:none;opacity:.8;transform:translate(-50%,-50%);filter:drop-shadow(0 4px 10px rgba(40,30,20,.3))}
-#ghost svg{width:100%;height:100%;display:block;overflow:visible}
-.item svg{width:56px;height:44px}
+#ghost > svg{width:100%;height:100%;display:block;overflow:visible}
+.item > svg{width:56px;height:44px}
+.lib-model-preview{display:grid;place-items:center;width:100%;height:66px}
+.lib-model-preview > *{grid-area:1/1}
+.lib-model-preview svg{width:56px;height:44px}
+.lib-model-preview img{width:100%;height:66px;object-fit:contain;visibility:hidden}
+.lib-model-preview.ready svg{visibility:hidden}
+.lib-model-preview.ready img{visibility:visible}
 .item b{font-weight:500;font-size:12px;overflow-wrap:anywhere}
 .item small{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
 .hint{padding:10px 14px 16px;color:var(--muted);font-size:12px}
@@ -94,6 +108,13 @@ main{position:relative;overflow:hidden;background:var(--paper)}
 #plan .wall{pointer-events:none}
 #plan.tool-demolish .wall{pointer-events:all;cursor:pointer}
 #plan.tool-demolish .wall:hover{fill:#d9894f}
+#plan.tool-wall .wall{pointer-events:all;cursor:pointer}
+#plan.tool-wall .wall:hover{fill:#b78969}
+#plan.tool-wall [data-opening-id],#plan.tool-wall [data-window-id]{cursor:pointer}
+.wall-model-choice{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px}
+.wall-model-choice img{object-fit:contain}
+.wall-library-link{display:block;margin:0 10px 8px}
+.wall-library-link[hidden]{display:none}
 #plan.tool-select .room:hover{opacity:.82}
 #plan .furn{cursor:move}
 @media (hover:hover){#plan .furn:hover{filter:drop-shadow(0 0 2px rgba(181,101,58,.7))}}
@@ -999,6 +1020,7 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
         <button class="btn on" data-tool="select" title="选择 / 移动 (V)" data-en-title="Select / Move (V)" data-en="Select">选择</button>
         <button class="btn" data-tool="measure" title="测量 (M)" data-en-title="Measure (M)" data-en="Measure">测量</button>
         <button class="btn" data-tool="dimension" title="吸附墙面添加分段尺寸 (D)" data-en-title="Snap to faces to add a dimension (D)" data-en="Dimension">标注</button>
+        <button class="btn" data-tool="wall" data-en="Wall design">墙面设计</button>
         <button class="btn" data-tool="demolish" title="拆改非承重墙 (X)" data-en-title="Demolish non-bearing walls (X)" data-en="Demolish">拆改墙体</button>
       </div>
       <div class="grp only3d" id="modes3d">
@@ -1114,7 +1136,11 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
     <section id="lib" aria-labelledby="libTitle">
       <div class="lib-controls">
         <h4 id="libTitle" data-en="Furniture library">家具库</h4>
-        <input id="libSearch" type="search" placeholder="搜索全部家具" aria-label="搜索全部家具" aria-controls="libItems" autocomplete="off" spellcheck="false">
+        <input id="libSearch" type="search" placeholder="搜索家具" aria-label="搜索家具" aria-controls="libItems" autocomplete="off" spellcheck="false">
+        <div class="lib-source-picker">
+          <span id="libSourceLabel" data-en="Model source">模型来源</span>
+          <div class="lib-menu" id="libSources" role="group" aria-labelledby="libSourceLabel"></div>
+        </div>
         <details class="lib-disclosure" id="libCategoryMenu" open>
           <summary id="libCategoryToggle"><span data-en="Categories">大类</span><span class="lib-current" id="libCategoryCurrent"></span></summary>
           <div class="lib-menu" id="libCategories" role="group" aria-label="家具大类"></div>
@@ -1123,8 +1149,11 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
           <summary id="libGroupToggle"><span data-en="Subcategories">子类</span><span class="lib-current" id="libGroupCurrent"></span></summary>
           <div class="lib-menu" id="libGroups" role="group" aria-label="家具子类"></div>
         </details>
+        <label class="lib-model-type" hidden><span data-en="Open-source project">开源项目</span><select id="libOpenProvider" aria-controls="libItems"></select></label>
+        <label class="lib-model-type" hidden><span data-en="Model type">模型类型</span><select id="libModelType" aria-controls="libItems"></select></label>
       </div>
       <div id="libStatus" aria-live="polite"></div>
+      <button type="button" class="btn wall-library-link" id="wallLibraryLink" data-en="Door and window models" hidden>门窗模型</button>
       <div id="libItems"></div>
       <p id="libHint" data-en="Click to add, or drag to a position on the plan.">点击添加，或拖到平面图中摆放。</p>
     </section>
@@ -1466,28 +1495,32 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
   <p id="schemeCompareDifferences" aria-live="polite"></p>
 </dialog>
 
-<script src="./js/core.js?v=3"></script>
-<script src="./js/plan.js?v=5"></script>
-<script src="./js/furniture-catalog.js?v=2"></script>
+<script src="./js/core.js?v=4"></script>
+<script src="./js/plan.js?v=7"></script>
+<script src="./js/furniture-catalog.js?v=3"></script>
+<script src="./js/open-furniture-catalog-data.js?v=10"></script>
+<script src="./js/open-furniture-models.js?v=5"></script>
 <script src="./js/furniture-height.js?v=2"></script>
-<script src="./js/geom.js?v=9"></script>
+<script src="./js/geom.js?v=12"></script>
 <script src="./js/custom-furniture.js?v=3"></script>
 <script src="./js/dimension-geometry.js"></script>
 <script src="./js/dimensions.js?v=4"></script>
-<script src="./js/ceiling-model.js?v=6"></script>
-<script src="./js/ceiling-furniture.js?v=4"></script>
-<script src="./js/furniture-placement.js?v=2"></script>
+<script src="./js/ceiling-model.js?v=7"></script>
+<script src="./js/ceiling-furniture.js?v=5"></script>
+<script src="./js/furniture-surface-rules.js?v=1"></script>
+<script src="./js/furniture-placement.js?v=6"></script>
 <script src="./js/window-height.js"></script>
 <script src="./js/window-furniture-review.js?v=1"></script>
-<script src="./js/store.js?v=7"></script>
+<script src="./js/store.js?v=9"></script>
 <script src="./js/dimension-calibration.js?v=5"></script>
-<script src="./js/draw2d.js?v=10"></script>
+<script src="./js/draw2d.js?v=15"></script>
 <script src="./js/furniture-elevation.js?v=1"></script>
-<script src="./js/furniture-placement-ui.js?v=3"></script>
-<script src="./js/panel.js?v=12"></script>
-<script src="./js/interact.js?v=12"></script>
+<script src="./js/furniture-placement-ui.js?v=4"></script>
+<script src="./js/wall-design.js?v=2"></script>
+<script src="./js/panel.js?v=17"></script>
+<script src="./js/interact.js?v=23"></script>
 <script src="./js/ceiling-editor.js?v=7"></script>
-<script src="./js/io.js?v=12"></script>
+<script src="./js/io.js?v=14"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
 <script src="./js/import.js?v=12"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
@@ -1496,7 +1529,7 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
 <script src="./js/schemes-ui.js"></script>
 <script src="./js/projects.js?v=16"></script>
 <script src="./js/tour.js?v=2"></script>
-<script src="./js/view3d-models.js?v=6"></script>
-<script src="./js/view3d.js?v=17"></script>
+<script src="./js/view3d-models.js?v=7"></script>
+<script src="./js/view3d.js?v=25"></script>
 </body>
 </html>

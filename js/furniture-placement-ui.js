@@ -54,13 +54,17 @@
     return bay ? App.plan.roomDef(key.slice(4)) : App.store.getF(key.slice(5));
   }
   function surfaceHosts(f){
-    return [...App.store.state.furniture.filter(item => item !== f), ...App.store.ROOMS].filter(App.placement.isSurface);
+    const role = App.surfaceRules.classify(f);
+    if (!role.canRest) return [];
+    const candidates = role.mode === 'bay' ? App.store.ROOMS : [...App.store.state.furniture, ...App.store.ROOMS];
+    return candidates.filter(item => item !== f && App.placement.isSurface(item));
   }
   function surfaceOptions(f){
     return surfaceHosts(f).map(host => {
       const bay = Array.isArray(host.poly);
       const name = App.core.nm(bay ? App.store.roomState(host.id).name : host.name);
-      return `<option value="${esc((bay ? 'bay:' : 'item:') + host.id)}">${esc(name)} · ${esc(host.id)}</option>`;
+      const height = bay ? App.windowHeight.bayValues(host).sillHeight : App.placement.elevation(host).top;
+      return `<option value="${esc((bay ? 'bay:' : 'item:') + host.id)}">${esc(name)} · ${Math.round(height)} mm</option>`;
     }).join('');
   }
   function wallOptions(){
@@ -83,20 +87,20 @@
       return true;
     } catch (error){ App.core.toast(error.message); App.panel.renderPanel(); return false; }
   }
-  function place(target,wallSide){
+  function place(target,wallSide,point){
     if (!activePick() || !target) return;
     const {f,kind} = picking;
     change(() => {
-      if (kind === 'surface') App.placement.onSurface(f, target);
+      if (kind === 'surface') App.placement.onSurface(f, target, point && [point.x,point.y]);
       else App.placement.onWall(f, target, f.placement?.centerHeight ?? Number(App.core.$('#screenCentre')?.value || 1200), wallSide);
       cancelPick();
     });
   }
-  function pickTarget({furnId,roomId,wallId,wallSide} = {}){
+  function pickTarget({furnId,roomId,wallId,wallSide,point} = {}){
     if (!activePick()) return false;
     const host = [App.store.getF(furnId), roomId && App.plan.roomDef(roomId)].find(item => item && item !== picking.f && App.placement.isSurface(item));
     const target = picking.kind === 'surface' ? host : wallId;
-    if (target) place(target,wallSide);
+    if (target) place(target,wallSide,point);
     else App.core.toast(hintText(picking.kind));
     return true;
   }
@@ -142,11 +146,13 @@
   function placementControls(f){
     if (App.ceilingFurniture.is(f)) return '';
     const mount = f.placement, isTV = f.type === 'tv';
-    return `<div class="actions"><button class="btn" id="placeSurface">${isTV ? tr('放在柜面','Place on console') : tr('放在台面','Place on surface')}</button>
+    const {mode,canRest} = App.surfaceRules.classify(f);
+    return `<div id="fPlacementControls"><p class="muted" id="fPlacementMode" style="margin:8px 0 0">${tr('摆放方式','Placement')} · ${App.surfaceRules.label(mode)}</p>
+      <div class="actions">${canRest ? `<button class="btn" id="placeSurface">${tr('放在台面','Place on surface')}</button>` : ''}
         ${isTV || mount?.kind==='wall' ? `<button class="btn" id="placeWall">${tr('挂到墙上','Mount on wall')}</button>` : ''}
         ${isTV && mount?.kind==='wall' ? `<button class="btn" id="flipWallSide">${tr('翻到墙另一侧','Move to opposite wall face')}</button>` : ''}
         ${mount ? `<button class="btn" id="placeDetach">${tr('解除关联','Detach')}</button>` : ''}</div>
-      ${picker(f)}`;
+      ${picker(f)}</div>`;
   }
   function bind(f){
     const $ = App.core.$;

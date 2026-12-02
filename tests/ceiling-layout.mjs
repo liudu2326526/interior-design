@@ -32,6 +32,19 @@ test('keeps automatic and explicit placement on one installation surface', () =>
   assert.doesNotThrow(() => edit(existing,{fixtures:[{...line,x:8000,length:550,zoneId:base.id}]}));
 });
 
+test('keeps imported fixture dimensions and validates the complete mount', () => {
+  const drop = zone('drop',7200,10000,400);
+  const light = {id:'chandelier',type:'pendant',modelId:'poly-haven-chandelier-01',bodyHeight:798,
+    x:8100,y:1600,length:746,width:816,hang:100,zoneId:drop.id};
+  const design = edit(null,{zones:[drop],fixtures:[light]});
+  const fixture = model.validate(design,[room]).rooms.master.fixtures[0];
+  assert.equal(fixture.modelId,light.modelId);
+  assert.equal(fixture.bodyHeight,798);
+  assert.equal(model.fixtureHeight(design,room,fixture),2400);
+  assert.throws(() => edit(design,{fixtures:[{...light,bodyHeight:2350}]}), /超过安装标高/);
+  assert.throws(() => edit(design,{fixtures:[{...light,x:7550}]}), /同一安装面/);
+});
+
 test('allows touching edges and different heights while preventing same-height overlap', () => {
   const left = zone('left',6800,8200);
   const right = zone('right',8200,9600);
