@@ -14,6 +14,8 @@ import { renderPlanPng } from '../lib/plan-render.mjs';
 const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xj1sAAAAASUVORK5CYII=';
 const drawing = '原始图纸.png';
 const ceilingDrawing = '天花平面.png';
+const mepDrawing = '水电平面.png';
+const noValidatorDrawing = '校验子任务缺失.png';
 const note = '核实北面窗洞';
 const serverPath = fileURLToPath(new URL('../server.mjs', import.meta.url));
 const samplePlan = JSON.parse(await readFile(new URL('../data/empty-plan.json', import.meta.url)));
@@ -51,7 +53,7 @@ async function until(check) {
   assert.fail('Timed out waiting for drawing review');
 }
 
-test('drawing jobs archive both sheets, review a ceiling after restart, and design for floor-only submissions', { timeout: 30_000 }, async t => {
+test('drawing jobs preserve all sources, verify recognition, and review after restart', { timeout: 30_000 }, async t => {
   const directory = await mkdtemp(path.join(tmpdir(), 'studio-drawing-archive-test-'));
   const runner = path.join(directory, 'codex.cjs');
   const trace = path.join(directory, 'trace.ndjson');
@@ -83,14 +85,20 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
       const images = params.input.slice(1).map(input => input.path);
       const source = images.find(file => path.basename(file) === ${JSON.stringify(drawing)});
       const ceilingSource = images.find(file => path.basename(file) === ${JSON.stringify(ceilingDrawing)});
+      const mepSource = images.find(file => path.basename(file) === ${JSON.stringify(mepDrawing)});
       const reviewDrawing = images.find(file => path.basename(file) === 'review-plan.png');
       let ceilingTask;
       try { ceilingTask = JSON.parse(message); } catch {}
-      const kind = ceilingTask?.stage
+      const kind = ceilingTask?.stage === 'source-validation' ? 'source-validation' : ceilingTask?.stage
         ? 'ceiling-' + ceilingTask.stage
         : reviewDrawing ? 'review' : 'import';
+      const ceilingTagged = kind === 'import' && message.includes(${JSON.stringify(ceilingDrawing)});
+      const mepTagged = kind === 'import' && message.includes(${JSON.stringify(mepDrawing)});
       const observed = { kind, source, original: source && readFileSync(source).toString('base64'),
         note: message.includes(${JSON.stringify(note)}), ceilingSource,
+        ceilingTagged, mepTagged, mepSource,
+        mepOriginal: mepSource && readFileSync(mepSource).toString('base64'),
+        validationSources: kind === 'source-validation' ? ceilingTask.sources.map(item => item.name) : undefined,
         windowCheck: kind === 'review' && /柜高 2200 mm（模型默认）/.test(message),
         reviewDrawing: reviewDrawing && createHash('sha256').update(readFileSync(reviewDrawing)).digest('hex'),
         ceilingOriginal: ceilingSource && readFileSync(ceilingSource).toString('base64'),
@@ -99,7 +107,46 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
       appendFileSync(process.env.STUDIO_DRAWING_TRACE, JSON.stringify(observed) + '\\n');
       let output;
       switch (kind) {
-        case 'import': output = ${JSON.stringify(samplePlan)}; break;
+        case 'import':
+          output = {
+            ...${JSON.stringify(samplePlan)},
+            ceilingRecognition: ceilingTagged
+              ? {status: 'found', alignment: '已按两处墙角和门洞核对', rooms: ${JSON.stringify(ceilingRooms(150))}}
+              : {status: 'absent', rooms: {}},
+            mepRecognition: mepTagged ? {
+              status:'found',
+              alignment:'地插与客厅墙角标注对齐',
+              mep:{version:1,devices:[{id:'floor-outlet',kind:'floorSocket',x:2200,y:2300,roomId:'room1'}]},
+              evidence:[{file:${JSON.stringify(mepDrawing)},location:'第 1 页客厅',objectId:'floor-outlet',description:'一个地插符号'}],
+            } : {status:'absent'},
+          };
+          break;
+        case 'source-validation': {
+          const candidatePath = path.join(process.cwd(), ceilingTask.candidateFile);
+          const candidate = JSON.parse(readFileSync(candidatePath, 'utf8'));
+          const sources = ceilingTask.sources;
+          const file = name => ({file:name, location:'第 1 页'});
+          const checked = (domain, name, field, value) =>
+            ({domain, status:'match', source:file(name), field, expected:value, actual:value});
+          const absent = (domain, name) => ({domain, status:'absent', source:file(name), field:'无相关标注'});
+          const width = sources.some(item => item.kind === 'mep') ? 7790 : 8000;
+          const floor = sources.find(item => item.kind === 'floor').name;
+          const ceilingSheet = sources.find(item => item.kind === 'ceiling');
+          const waterSheet = sources.find(item => item.kind === 'mep');
+          output = {
+            candidateVersion: ceilingTask.candidateVersion,
+            summary: '原件核查完成',
+            sources: sources.map(item => ({name:item.name, checked:true, evidence:'核查了原件的第 1 页'})),
+            checks:[
+              {...checked('structure',floor,'总宽',width), dimension:{scope:'exterior',axis:'x',value:width}},
+              checked('openings',floor,'西窗数量',candidate.plan.wins.length),
+              checked('furniture',floor,'固定柜体',candidate.furniture.length),
+              waterSheet ? checked('mep',waterSheet.name,'地插',candidate.mep.devices.length) : absent('mep',floor),
+              ceilingSheet ? checked('ceiling',ceilingSheet.name,'北侧边吊',candidate.ceiling.rooms.room1.zones[0].drop) : absent('ceiling',floor),
+            ],
+          };
+          break;
+        }
         case 'review': output = {verdict: 'match', summary: '户型核对完成', advisories: ${JSON.stringify(windowAdvisories)}}; break;
         case 'ceiling-recognize':
           output = ceilingSource
@@ -116,11 +163,20 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
           break;
       }
       answer(id, { turn: { id: 'turn', status: 'inProgress' } });
-      if (kind === 'import' && !message.includes('skip-native-test')) {
-        const resources = path.join(process.cwd(), '.recognition');
-        readFileSync(path.join(resources, 'prompts', 'common.md'));
-        readFileSync(path.join(resources, 'catalog.cjs'));
-        for (const role of ['structure', 'furniture']) {
+      const hasValidator = kind === 'source-validation' &&
+        !ceilingTask.sources.some(item => item.name === ${JSON.stringify(noValidatorDrawing)});
+      if (kind === 'import' || hasValidator) {
+        if (kind === 'import') {
+          const resources = path.join(process.cwd(), '.recognition');
+          for (const prompt of ['common.md','ceiling-recognize.md','mep-recognize.md']) {
+            readFileSync(path.join(resources, 'prompts', prompt));
+          }
+          readFileSync(path.join(resources, 'catalog.cjs'));
+        }
+        const roles = kind === 'import' ? ['structure', 'furniture',
+          ...(message.includes('skip-ceiling-role-test') ? [] : ['ceiling_recognition']),
+          ...(mepTagged && !message.includes('skip-mep-role-test') ? ['mep_recognition'] : [])] : ['source_validation'];
+        for (const role of roles) {
           for (const kind of ['started', 'completed']) {
             send({method:'item/completed', params:{threadId:'thread', turnId:'turn',
               item:{type:'subAgentActivity', id:role+'-'+kind, kind, agentPath:'/root/'+role, agentThreadId:'id-'+role}}});
@@ -195,7 +251,11 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
   assert.equal(automatic.rerun, true);
   assert.equal(automatic.ceilingMeta.source, 'drawing');
   assert.equal(automatic.fixed.ceiling.rooms.room1.zones[0].drop, 160);
-  assert.equal((await result(first)).ceiling.rooms.room1.zones[0].drop, 150);
+  const baseline = await result(first);
+  assert.equal(baseline.ceiling.rooms.room1.zones[0].drop, 150);
+  assert.equal(baseline.sourceValidation.status, 'pass');
+  assert.equal(automatic.fixed.sourceValidation.status, 'pass');
+  assert.notEqual(automatic.fixed.sourceValidation.candidateVersion, baseline.sourceValidation.candidateVersion);
   await until(async () => access(path.join(jobPath, 'work')).then(() => false, () => true));
   await stop(first.child);
 
@@ -221,6 +281,7 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
   assert.equal(rerun.ceilingMeta.reviewSummary, '图纸下吊量为 160 mm');
   assert.equal(rerun.rerun, true);
   assert.ok(rerun.updatedAt > automatic.updatedAt);
+  assert.equal(rerun.fixed.sourceValidation.candidateVersion, automatic.fixed.sourceValidation.candidateVersion);
 
   const floorOnly = await restarted.request('/api/jobs/plan-import', {
     method: 'POST', data: {files: [{name: drawing, data: image}], note},
@@ -235,27 +296,80 @@ test('drawing jobs archive both sheets, review a ceiling after restart, and desi
   assert.equal(generatedReview.ceilingMeta.reviewState, 'match');
   assert.equal(generated.ceilingMeta.source, 'generated');
   assert.equal(generated.ceilingMeta.estimated, true);
-  assert.deepEqual(generated.collaboration.completedRoles, ['furniture', 'structure']);
+  assert.deepEqual(generated.collaboration.completedRoles, ['ceiling_recognition', 'furniture', 'structure']);
+  assert.equal(generated.sourceValidation.status, 'pass');
   assert.equal(generated.ceiling.rooms.room1.fixtures[0].zoneId, 'north');
 
   const turns = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(turns.map(turn => turn.kind), [
-    'import', 'ceiling-recognize', 'review', 'ceiling-review', 'review', 'ceiling-review',
-    'import', 'ceiling-recognize', 'ceiling-generate', 'review', 'ceiling-review',
+    'import', 'source-validation', 'review', 'ceiling-review', 'source-validation',
+    'review', 'ceiling-review', 'source-validation',
+    'import', 'ceiling-generate', 'source-validation', 'review', 'ceiling-review',
   ]);
-  assert.ok(turns.every(turn => turn.original === image && turn.note));
+  assert.ok(turns.every(turn => turn.original === image && (turn.kind === 'source-validation' || turn.note)));
   const reviewDrawing = createHash('sha256').update(renderPlanPng(samplePlan)).digest('hex');
   assert.ok(turns.filter(turn => turn.kind === 'review').every(turn => turn.windowCheck && turn.reviewDrawing === reviewDrawing));
-  assert.notEqual(turns[3].ceilingSource, turns[5].ceilingSource);
-  assert.ok([turns[1], turns[3], turns[5]].every(turn =>
+  assert.equal(turns[0].ceilingTagged, true);
+  assert.notEqual(turns[3].ceilingSource, turns[6].ceilingSource);
+  assert.ok([turns[3], turns[6]].every(turn =>
     turn.ceilingOriginal === image && turn.ceilingTag === ceilingDrawing));
   assert.ok(turns.filter(turn => ['import', 'review'].includes(turn.kind)).every(turn => !turn.ceilingSource));
+  assert.ok([turns[1], turns[4], turns[7]].every(turn =>
+    turn.ceilingOriginal === image && turn.validationSources.includes(ceilingDrawing)));
   assert.ok(turns.filter(turn => turn.kind === 'ceiling-review').every(turn =>
     path.basename(turn.ceilingCandidate || '') === 'ceiling-candidate.png'));
-  await until(async () => access(turns[5].ceilingSource).then(() => false, () => true));
+  await until(async () => access(turns[6].ceilingSource).then(() => false, () => true));
   assert.deepEqual(await readFile(source), Buffer.from(image, 'base64'));
+
+  const mepOnly = await restarted.request('/api/jobs/plan-import', {method:'POST',
+    data:{files:[{name:mepDrawing, data:image, kind:'mep'}], note}});
+  assert.equal(mepOnly.status, 400);
+  const mep = await restarted.request('/api/jobs/plan-import', {method:'POST',
+    data:{files:[{name:drawing, data:image}, {name:mepDrawing, data:image, kind:'mep'},
+      {name:ceilingDrawing, data:image, kind:'ceiling'}], note}});
+  assert.equal(mep.status, 202);
+  const mepId = (await mep.json()).id;
+  const mepRoot = path.join(jobs, mepId, 'source');
+  const mepRoute = '/api/jobs/' + mepId;
+  const mepReviewRoute = mepRoute + '/review';
+  const firstMepReview = await waitForReview(restarted, mepReviewRoute);
+  const mepResult = await result(restarted, mepRoute);
+  assert.deepEqual(await readFile(path.join(mepRoot, mepDrawing)), Buffer.from(image, 'base64'));
+  assert.equal(JSON.parse(await readFile(path.join(mepRoot, '.upload.json'), 'utf8'))
+    .files.find(item => item.name === mepDrawing).kind, 'mep');
+  assert.ok(mepResult.collaboration.completedRoles.includes('mep_recognition'));
+  assert.equal(mepResult.mepMeta.source, 'drawing');
+  assert.deepEqual(mepResult.mep.devices.map(device => device.id), ['floor-outlet']);
+  assert.equal(mepResult.sourceValidation.status, 'mismatch');
+  assert.equal(mepResult.sourceValidation.checks[0].expected, 7790);
+  assert.equal(mepResult.sourceValidation.checks[0].actual, 8000);
+  assert.ok(mepResult.sourceValidation.sources.some(item => item.name === mepDrawing && item.checked));
+  assert.equal(firstMepReview.fixed.sourceValidation.status, 'mismatch');
+  assert.deepEqual(firstMepReview.fixed.mep.devices.map(device => device.id), ['floor-outlet']);
+  await until(async () => access(path.join(jobs, mepId, 'work')).then(() => false, () => true));
+  assert.equal((await restarted.request(mepReviewRoute, {method:'POST'})).status, 202);
+  const rerunMepReview = await waitForReview(restarted, mepReviewRoute);
+  assert.equal(rerunMepReview.fixed.sourceValidation.status, 'mismatch');
+  assert.ok(rerunMepReview.fixed.sourceValidation.sources.some(item => item.name === mepDrawing && item.checked));
+  const newTurns = (await readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const reviewedMepInputs = newTurns.filter(turn => turn.kind === 'source-validation' && turn.mepSource);
+  assert.equal(reviewedMepInputs.length, 3);
+  assert.ok(reviewedMepInputs.every(turn => turn.mepOriginal === image));
+  assert.notEqual(reviewedMepInputs[1].mepSource, reviewedMepInputs[2].mepSource);
+  assert.deepEqual(await readFile(path.join(mepRoot, mepDrawing)), Buffer.from(image, 'base64'));
+
   const rejected = await restarted.request('/api/plan/import', {method:'POST',
-    data:{files:[{name:drawing, data:image}], note:'skip-native-test'}});
+    data:{files:[{name:drawing, data:image}], note:'skip-ceiling-role-test'}});
   assert.equal(rejected.status, 422);
-  assert.equal((await rejected.json()).collaboration.ok, false);
+  assert.deepEqual((await rejected.json()).collaboration.missingRoles, ['ceiling_recognition']);
+  const missingMep = await restarted.request('/api/plan/import', {method:'POST',
+    data:{files:[{name:drawing, data:image}, {name:mepDrawing, data:image, kind:'mep'}], note:'skip-mep-role-test'}});
+  assert.equal(missingMep.status, 422);
+  assert.deepEqual((await missingMep.json()).collaboration.missingRoles, ['mep_recognition']);
+  const missingValidation = await restarted.request('/api/plan/import', {method:'POST',
+    data:{files:[{name:noValidatorDrawing,data:image}]}});
+  assert.equal(missingValidation.status, 200);
+  const draft = await missingValidation.json();
+  assert.equal(draft.plan.rooms.length, 1);
+  assert.equal(draft.sourceValidation.status, 'needs_review');
 });

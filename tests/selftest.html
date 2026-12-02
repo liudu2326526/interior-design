@@ -417,12 +417,15 @@ async function main(){
       };
       attach('#impCeilingFile','顶面图.png');
       assert($('#impStart').disabled && $('#impCeilingFiles').textContent.includes('顶面图.png'), '仅上传天花图时不应创建户型任务');
+      attach('#impMepFile','水电图.png');
+      assert($('#impStart').disabled && $('#impMepFiles').textContent.includes('水电图.png'), '水电图需要按独立用途上传并保留户型主图要求');
       attach('#impFile','户型图.png');
       assert(!$('#impStart').disabled && $('#impFiles').textContent.includes('户型图.png'), '户型图未登记为独立输入');
       $('#impStart').click();
       assert(await waitFor(() => request, 1000, 20), '上传请求未提交');
       assert(request.files.find(file => file.name === '户型图.png')?.kind === 'floor' &&
-        request.files.find(file => file.name === '顶面图.png')?.kind === 'ceiling', '上传没有区分户型图和天花图');
+        request.files.find(file => file.name === '顶面图.png')?.kind === 'ceiling' &&
+        request.files.find(file => file.name === '水电图.png')?.kind === 'mep', '上传没有区分户型图、天花图和水电图');
       importer.impClose();
 
       const report = {
@@ -452,6 +455,57 @@ async function main(){
     } finally {
       importer.impClose();
       w.XMLHttpRequest = uploadXHR;
+      w.fetch = fetch;
+    }
+  });
+
+  await check('importReview.sourceValidationAndMep', async () => {
+    const w = win(), {App:app,document:doc} = w;
+    const $ = selector => doc.querySelector(selector);
+    const plan = dimensionFixture(studio().getPlan());
+    const baselineReport = {status:'pass',candidateVersion:'a'.repeat(64),summary:'底稿校验通过',sources:[],checks:[]};
+    const fix = {plan,furniture:[]};
+    const review = {state:'differ',issues:[{where:'北墙',detail:'修正图纸'}],fixed:fix};
+    const mep = {version:1,devices:[{id:'from-drawing',kind:'socket',mount:'floor',x:1600,y:1400,elevation:300}]};
+    const mepMeta = {source:'drawing',alignment:'同一条墙线对齐'};
+    const fixedReport = {status:'mismatch',candidateVersion:'b'.repeat(64),summary:'修正版图纸总宽有差异',sources:[],checks:[{
+      domain:'structure',status:'mismatch',source:{file:'户型原图.png',location:'第 1 页顶部尺寸链'},field:'外轮廓总宽',expected:37200,actual:37410,
+      dimension:{scope:'exterior',axis:'x',value:37200},
+    }]};
+    const fetch = w.fetch;
+    let snapshot;
+    try {
+      w.fetch = (url,options) => String(url).endsWith('/api/jobs/source-check-ui-test/review')
+        ? Promise.resolve(new w.Response(JSON.stringify(review))) : fetch.call(w,url,options);
+      const open = () => app.importer.impOpenResult({plan,furniture:[],mep,mepMeta,sourceValidation:baselineReport}, result => {
+        snapshot = app.io.snapshotFromRecognition(result.plan, result.furniture, result);
+        return {ok:true,plan};
+      }, {jobId:'source-check-ui-test',reviewState:'differ'});
+      const reportBox = $('#impSourceValidation');
+      const choice = index => $(`#impReview .imp-review-seg button:nth-child(${index})`);
+      assert(open() && await waitFor(() => choice(2),1000,20), '未返回修正版');
+      assert(reportBox.dataset.status === 'missing' && !reportBox.textContent.includes('底稿校验通过'), '修正版显示了识别底稿的通过报告');
+      choice(1).click();
+      assert(reportBox.dataset.status === 'pass' && reportBox.textContent.includes('底稿校验通过'), '识别底稿的校验报告丢失');
+      app.importer.impClose();
+
+      fix.sourceValidation = fixedReport;
+      assert(open() && await waitFor(() => reportBox.dataset.status === 'mismatch',1000,20), '修正版的差异未显示');
+      assert(['户型原图.png','第 1 页顶部尺寸链','原图 37200 mm','模型 37410 mm'].every(s => reportBox.textContent.includes(s)), '尺寸差异缺少原图位置或读数');
+      assert($('#impMepDetails').textContent.includes('1 个点位'), '识别的水电点位未留在预览中');
+      $('#impReview .imp-review-foot .primary').click();
+      assert($('#impApply').textContent.includes('待核'), '有原图差异仍作为已确认结果打开');
+      $('#impApply').click();
+      assert(await waitFor(() => snapshot,1000,20) && snapshot.state.mep.devices.some(d=>d.id === 'from-drawing') &&
+        snapshot.state.sourceValidation.candidateVersion === fixedReport.candidateVersion, '识别水电或本版校验资料未随方案保存');
+
+      const current = structuredClone(snapshot);
+      current.state.mep.devices.push({...current.state.mep.devices.find(d=>d.id === 'from-drawing'),id:'manual-device',x:1700});
+      const corrected = app.io.snapshotFromRecognition(plan, [], {mep,mepMeta,sourceValidation:fixedReport,fallbackSnapshot:current});
+      assert(corrected.state.mep.devices.some(d=>d.id === 'manual-device') && !corrected.state.sourceValidation,
+        '修正版从已编辑场景继承时遗失人工点位或带入了旧候选报告');
+    } finally {
+      app.importer.impClose();
       w.fetch = fetch;
     }
   });

@@ -183,8 +183,8 @@
     if (!projectAi || row.baselineSource !== 'saved' || !row.jobId || baselineRecovery.has(row.id)) return;
     baselineRecovery.add(row.id);
     try {
-      const {plan,furniture,ceiling,ceilingMeta} = await projectResult(row);
-      const baseline = App.io.snapshotFromRecognition(plan, furniture, {ceiling, ceilingMeta});
+      const result = await projectResult(row);
+      const baseline = App.io.snapshotFromRecognition(result.plan, result.furniture, result);
       if (!baseline) return;
       const recovered = await updateStoredProject(row.id, current =>
         current?.baselineSource === 'saved' && current.jobId === row.jobId
@@ -242,6 +242,8 @@
     if (!result.ok) return result;
     App.store.installPlan(result.plan);
     const state = App.core.deepCopy(snapshot.state || {});
+    // 校验报告绑定识别稿，与编辑中的方案分开保存。
+    delete state.sourceValidation;
     App.store.state = App.store.fixState({...state, renders:Array.isArray(state.renders) ? state.renders : []});
     return result;
   }
@@ -682,8 +684,10 @@
     const rerunButton = row.jobId && (row.phase === 'done' || row.phase === 'saved') && !reviewBusy
       ? button('rerun', App.core.tr('重新复核', 'Run review again')) : '';
     const reviewReady = review?.state === 'match' || (review?.state === 'differ' && !projectReviewApplied(row));
-    const reviewButton = row.phase === 'saved' && row.jobId && reviewReady
-      ? button('review', App.core.tr('查看图纸复核', 'View drawing review')) : '';
+    const sourceReady = Boolean(row.baseline?.state?.sourceValidation);
+    const reviewButton = row.phase === 'saved' && row.jobId && (reviewReady || sourceReady)
+      ? button('review', reviewReady ? App.core.tr('查看图纸复核', 'View drawing review')
+        : App.core.tr('查看原图校验', 'View source validation')) : '';
     const rename = button('rename', App.core.tr('重命名','Rename'));
     if (row.id === activeProjectId) return reviewButton + rename + rerunButton;
     if (projectPending(row)) return rename + button('cancel', App.core.tr('取消识别', 'Cancel analysis'));
@@ -1011,9 +1015,9 @@
         if (!current || savedProject(current) || current.jobId !== row.jobId) break;
         closeProjects();
         const preview = current.customName ? {...result, plan:{...result.plan,name:current.customName}} : result;
-        App.importer.impOpenResult(preview, ({plan,furniture,ceiling,ceilingMeta}) => {
+        App.importer.impOpenResult(preview, selected => {
           const {reviewApplied,review} = App.importer.impState;
-          const snapshot = App.io.snapshotFromRecognition(plan, furniture, {ceiling, ceilingMeta});
+          const snapshot = App.io.snapshotFromRecognition(selected.plan, selected.furniture, selected);
           if (!snapshot) return {ok:false, errors:[App.core.tr('识别结果缺少有效户型。','The result contains no valid floor plan.')]};
           return switchProject(current, {snapshot, reviewVersion:reviewApplied ? review?.updatedAt : undefined});
         }, {jobId:current.jobId, reviewState:projectReview(current)?.state, mode:'preview'});
@@ -1033,7 +1037,8 @@
         const {ceiling, furniture} = App.ceilingFurniture.split(storedCeiling, items);
         const projected = App.ceilingFurniture.project(ceiling, furniture, plan.rooms);
         const hasCeiling = Object.keys(projected.rooms).length || projected.baseHeight !== App.ceilingModel.baseHeight();
-        App.importer.impOpenResult({plan, furniture, ceiling:hasCeiling ? projected : undefined, ceilingMeta:state?.ceilingMeta}, null,
+        App.importer.impOpenResult({plan, furniture, ceiling:hasCeiling ? projected : undefined, ceilingMeta:state?.ceilingMeta,
+          mep:state?.mep, mepMeta:state?.mepMeta, sourceValidation:state?.sourceValidation}, null,
           {jobId:current.jobId, reviewState:projectReview(current)?.state, mode:'project', rowId:current.id,
             schemeId:activeSchemeId, sceneKey:activeSceneKey()});
         break;

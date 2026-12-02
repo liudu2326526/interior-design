@@ -357,7 +357,7 @@
     if (Object.keys(addresses).length) plan.wallMountIds = addresses;
   }
 
-  function snapshotFromRecognition(plan, furniture, {ceiling, ceilingMeta, fallbackSnapshot} = {}){
+  function snapshotFromRecognition(plan, furniture, {ceiling, ceilingMeta, mep, mepMeta, sourceValidation, fallbackSnapshot} = {}){
     const result = App.plan.sanitizePlan(plan);
     if (!result.ok) return null;
     preserveConfirmedRoomTypes(result.plan, fallbackSnapshot?.plan);
@@ -382,7 +382,11 @@
     if (fallbackSnapshot?.state?.mep){
       state.mep = App.core.deepCopy(fallbackSnapshot.state.mep);
       state.mep = App.mepModel.reconcile(fallbackSnapshot, result.plan, state);
+    } else if (mep){
+      state.mep = App.mepModel.normalize(mep, result.plan, state);
     }
+    if (mepMeta) state.mepMeta = App.core.deepCopy(mepMeta);
+    if (sourceValidation && !fallbackSnapshot) state.sourceValidation = App.core.deepCopy(sourceValidation);
     return {version:2, plan:result.plan, state};
   }
 

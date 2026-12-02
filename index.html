@@ -707,7 +707,7 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
 .imp-drop:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
 .imp-drop:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .imp-drop b{color:var(--ink);font-weight:500}
-.imp-ceiling-drop{padding:9px 10px}
+.imp-supplemental-drop{padding:9px 10px}
 #impPick:not([hidden]),#impBody:not([hidden]){display:grid;gap:8px}
 .imp-files{display:flex;flex-direction:column;gap:4px}
 .imp-files:empty{display:none}
@@ -740,11 +740,14 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
 .imp-rooms small{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .imp-room-review{display:grid;gap:6px}
 .imp-room-review svg{display:block;width:100%;height:190px;border:1px solid var(--line);border-radius:8px;background:#f5f1eb}
-.imp-ceiling-details,.imp-window-checks{display:grid;gap:4px;font-size:11.5px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
-.imp-ceiling-details[hidden],.imp-window-checks[hidden],.imp-review-seg[hidden]{display:none}
-.imp-ceiling-details b,.imp-window-checks b{color:var(--ink)}
-.imp-ceiling-details p,.imp-ceiling-details ul,.imp-window-checks ul{margin:0}
-.imp-ceiling-details ul,.imp-window-checks ul{padding-inline-start:16px}
+.imp-ceiling-details,.imp-window-checks,.imp-source-validation{display:grid;gap:4px;font-size:11.5px;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+.imp-ceiling-details[hidden],.imp-window-checks[hidden],.imp-review-seg[hidden],.imp-source-validation[hidden]{display:none}
+.imp-ceiling-details b,.imp-window-checks b,.imp-source-validation b{color:var(--ink)}
+.imp-ceiling-details p,.imp-ceiling-details ul,.imp-window-checks ul,.imp-source-validation p,.imp-source-validation ul{margin:0}
+.imp-ceiling-details ul,.imp-window-checks ul,.imp-source-validation ul{padding-inline-start:16px}
+.imp-source-validation{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.imp-source-validation[data-status="mismatch"] strong{color:#8e2f22}
+.imp-source-validation summary{cursor:pointer;color:var(--ink)}
 .imp-exp{font-size:12px;color:var(--muted);line-height:1.5;max-height:96px;overflow:auto;white-space:pre-wrap;
   border-left:2px solid var(--line);padding-left:8px;word-break:break-word}
 .imp-err{display:none;font-size:12px;color:#8e2f22;background:#fbeae7;border:1px solid #f0c9c2;border-radius:8px;
@@ -1187,6 +1190,7 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
     <input type="file" id="fileIn" accept=".json,application/json" hidden>
     <input type="file" id="impFile" multiple hidden>
     <input type="file" id="impCeilingFile" accept=".png,.jpg,.jpeg,.webp,.pdf,.dxf,.dwg" multiple hidden>
+    <input type="file" id="impMepFile" accept=".png,.jpg,.jpeg,.webp,.pdf,.dxf,.dwg" multiple hidden>
   </header>
 
   <aside class="lib" id="libraryPane">
@@ -1457,8 +1461,10 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
     <div id="impPick">
       <div class="imp-drop" id="impDrop" role="button" tabindex="0"><b id="impDropTitle">选择户型图（必选）</b><br><span id="impDropHint">图片、PDF、CAD 导出或 JSON</span></div>
       <div class="imp-files" id="impFiles"></div>
-      <div class="imp-drop imp-ceiling-drop" id="impCeilingDrop" role="button" tabindex="0"><b id="impCeilingDropTitle">添加天花图（可选）</b><br><span id="impCeilingDropHint">同一户型的吊顶、灯位或顶装设备图</span></div>
+      <div class="imp-drop imp-supplemental-drop" id="impCeilingDrop" role="button" tabindex="0"><b id="impCeilingDropTitle">添加天花图（可选）</b><br><span id="impCeilingDropHint">同一户型的吊顶、灯位或顶装设备图</span></div>
       <div class="imp-files" id="impCeilingFiles"></div>
+      <div class="imp-drop imp-supplemental-drop" id="impMepDrop" role="button" tabindex="0"><b id="impMepDropTitle">添加水电图（可选）</b><br><span id="impMepDropHint">同一户型的电气、给排水点位或管线图</span></div>
+      <div class="imp-files" id="impMepFiles"></div>
       <textarea class="imp-note" id="impNote" rows="2" spellcheck="false" placeholder="备注（可选，如：只识别一层）"></textarea>
       <p class="imp-sub" id="impPickHint">上传后会在后台识别，完成后可从「项目」打开新方案。</p>
       <div class="imp-foot"><span class="spacer"></span>
@@ -1477,6 +1483,8 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
 
     <div id="impBody" hidden>
       <div class="imp-plan"><span id="impPlanName"></span><small id="impPlanSrc"></small></div>
+      <section class="imp-source-validation" id="impSourceValidation" aria-labelledby="impSourceValidationTitle" hidden></section>
+      <div class="imp-ceiling-details" id="impMepDetails" hidden></div>
       <div class="imp-review" id="impReview" hidden></div>
       <div class="imp-stats" id="impStats"></div>
       <div class="imp-window-checks" id="impWindowChecks" role="status" hidden></div>
@@ -1604,14 +1612,14 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
 <script src="./js/panel.js?v=18"></script>
 <script src="./js/interact.js?v=24"></script>
 <script src="./js/ceiling-editor.js?v=8"></script>
-<script src="./js/io.js?v=15"></script>
+<script src="./js/io.js?v=16"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
-<script src="./js/import.js?v=12"></script>
+<script src="./js/import.js?v=13"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
 <script src="./js/assistant.js?v=15"></script>
 <script src="./js/schemes-compare.js?v=3"></script>
 <script src="./js/schemes-ui.js"></script>
-<script src="./js/projects.js?v=16"></script>
+<script src="./js/projects.js?v=17"></script>
 <script src="./js/tour.js?v=2"></script>
 <script src="./js/view3d-models.js?v=7"></script>
 <script src="./js/view3d.js?v=26"></script>

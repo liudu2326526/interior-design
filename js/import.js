@@ -67,8 +67,8 @@
   }
 
   function impRenderFiles(){
-    impEls.files.innerHTML = '';
-    impEls.ceilingFiles.innerHTML = '';
+    const lists = {floor:impEls.files, ceiling:impEls.ceilingFiles, mep:impEls.mepFiles};
+    Object.values(lists).forEach(list => list.replaceChildren());
     impState.files.forEach(({file, kind}, i) => {
       const row = document.createElement('div'); row.className = 'imp-file';
       const name = document.createElement('span'); name.textContent = file.name; name.title = file.name;
@@ -78,7 +78,7 @@
       rm.setAttribute('aria-label', App.core.tr(`移除 ${file.name}`, `Remove ${file.name}`));
       rm.onclick = () => { impState.files.splice(i, 1); impRenderFiles(); };
       row.append(name, size, rm);
-      (kind === 'ceiling' ? impEls.ceilingFiles : impEls.files).appendChild(row);
+      lists[kind].appendChild(row);
     });
     impUpdateStart();
   }
@@ -96,8 +96,8 @@
       total += file.size;
     }
     impRenderFiles();
-    if (tooMany || tooBig) impErrShow(App.core.tr('户型图和天花图合计最多 20 个文件，约 25 MB。',
-      'Upload up to 20 files and about 25 MB across floor plans and ceiling drawings.'));
+    if (tooMany || tooBig) impErrShow(App.core.tr('户型图、天花图和水电图合计最多 20 个文件，约 25 MB。',
+      'Upload up to 20 files and about 25 MB across floor plans, ceiling and MEP drawings.'));
     else if (empty) impErrShow(App.core.tr('选中的文件是空的。', 'The selected file is empty.'));
   }
 
@@ -109,7 +109,7 @@
     impState.retryId = typeof retryId === 'string' ? retryId : null;
     impReviewReset();
     impEls.note.value = typeof note === 'string' ? note : '';
-    impEls.file.value = impEls.ceilingFile.value = '';
+    impEls.file.value = impEls.ceilingFile.value = impEls.mepFile.value = '';
     impErrShow('');
     impRenderFiles();
     impShowDialog('pick');
@@ -235,6 +235,17 @@
     return {ceiling, ceilingMeta};
   }
 
+  function impSpecialistData(data){
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    const report = data.sourceValidation;
+    return {
+      mep: record(data.mep) ? data.mep : data.mep === null ? null : undefined,
+      mepMeta: record(data.mepMeta) ? data.mepMeta : undefined,
+      sourceValidation: record(report) && ['pass','mismatch','needs_review'].includes(report.status) &&
+        /^[a-f0-9]{64}$/.test(report.candidateVersion) ? report : undefined,
+    };
+  }
+
   function impOpenResult(data, onApply, meta = {}){
     if (impState.submission || impState.applying) return false;
     const result = App.plan.sanitizePlan(data?.plan);
@@ -247,6 +258,7 @@
       furniture:App.io.drawingFurniture(data.furniture),
       explanation:typeof data.explanation === 'string' ? data.explanation.trim() : '',
       ...impCeilingData(data, result.plan),
+      ...impSpecialistData(data),
     };
     impState.onApply = onApply;
     impState.review = null;
@@ -422,7 +434,7 @@
     const result = App.plan.sanitizePlan(fixed.plan);
     if (!result.ok) return null;
     const plan = {...result.plan, name:impState.result?.plan?.name ?? result.plan.name};
-    return {plan, furniture:App.io.drawingFurniture(fixed.furniture), ...impCeilingData(fixed, plan)};
+    return {plan, furniture:App.io.drawingFurniture(fixed.furniture), ...impCeilingData(fixed, plan), ...impSpecialistData(fixed)};
   }
 
   function impReviewFixedPreview(fixed, baseline){
@@ -430,6 +442,8 @@
       ...fixed,
       ceiling: fixed.ceiling === undefined && baseline.ceiling ? App.ceilingModel.normalize(baseline.ceiling, fixed.plan.rooms) : fixed.ceiling,
       ceilingMeta: fixed.ceilingMeta || baseline.ceilingMeta,
+      mep: fixed.mep === undefined ? baseline.mep : fixed.mep,
+      mepMeta: fixed.mepMeta || baseline.mepMeta,
     };
   }
 
@@ -465,9 +479,7 @@
     const names = new Set(project.schemes.map(scheme => scheme.name));
     let name = label;
     for (let n = 2; names.has(name); n++) name = `${label} ${n}`;
-    const snapshot = App.io.snapshotFromRecognition(fixed.plan, fixed.furniture, {
-      ceiling:fixed.ceiling, ceilingMeta:fixed.ceilingMeta, fallbackSnapshot:App.io.studio.projectJSON(),
-    });
+    const snapshot = App.io.snapshotFromRecognition(fixed.plan, fixed.furniture, {...fixed, fallbackSnapshot:App.io.studio.projectJSON()});
     if (!snapshot) return;
     const created = await App.projects.createScheme({
       from:'baseline', name, snapshot, origin:'review', expectedSceneKey,
@@ -852,13 +864,98 @@
     box.append(label, list);
   }
 
+  function impRenderRecognitionDetails(view){
+    const {tr} = App.core;
+    const box = impEls.sourceValidation, mepBox = impEls.mepDetails;
+    if (!box || !mepBox) return;
+    const open = box.querySelector('details')?.open ?? true;
+    box.replaceChildren();
+    mepBox.replaceChildren();
+    box.hidden = mepBox.hidden = !view;
+    if (!view) return;
+
+    const {shown, variant} = view;
+    const report = shown.sourceValidation;
+    const baseline = impState.reviewBase || impState.result;
+    const scope = variant === 'fixed' || impState.reviewApplied ? tr('修正版', 'Corrected drawing') : tr('识别底稿', 'Recognized baseline');
+    const heading = document.createElement('b');
+    heading.id = 'impSourceValidationTitle';
+    heading.textContent = tr('原图一致性', 'Source consistency') + ' · ' + scope;
+    const status = document.createElement('strong');
+    const labels = {
+      pass:tr('校验通过', 'Validation passed'),
+      mismatch:tr('发现与原图不一致的项目', 'Differences from the source drawing'),
+      needs_review:tr('原图校验待确认', 'Source validation needs review'),
+    };
+    box.dataset.status = report?.status || 'missing';
+    status.textContent = report ? labels[report.status] : baseline.sourceValidation || baseline.mepMeta
+      ? tr('暂无此版本的校验报告', 'No validation report for this version')
+      : tr('旧版识别记录，未提供原图校验报告', 'Legacy recognition without a source validation report');
+    box.append(heading, status);
+    const append = (container, tag, value) => {
+      if (typeof value !== 'string' || !value.trim()) return;
+      const node = document.createElement(tag);
+      node.textContent = value;
+      container.append(node);
+    };
+    append(box, 'p', report?.summary);
+
+    const details = document.createElement('details');
+    details.open = open;
+    const issues = document.createElement('ul');
+    const text = value => typeof value === 'string' || Number.isFinite(value) ? String(value) : '';
+    for (const check of Array.isArray(report?.checks) ? report.checks : []){
+      if (!['mismatch','uncertain'].includes(check?.status)) continue;
+      const location = [check.source?.file, check.source?.location].map(text).filter(Boolean).join(' · ');
+      const valueLabel = value => text(value) + (Number.isFinite(value) && check.dimension ? ' mm' : '');
+      const values = [text(check.expected) && tr(`原图 ${valueLabel(check.expected)}`, `Source ${valueLabel(check.expected)}`),
+        text(check.actual) && tr(`模型 ${valueLabel(check.actual)}`, `Model ${valueLabel(check.actual)}`)];
+      append(issues, 'li', [text(check.field), location, ...values].filter(Boolean).join(' · '));
+    }
+    for (const source of Array.isArray(report?.sources) ? report.sources : []){
+      if (source?.checked !== false) continue;
+      append(issues, 'li', [tr('待核原图', 'Source pending'), text(source.name), text(source.evidence)].filter(Boolean).join(' · '));
+    }
+    if (issues.childElementCount){
+      append(details, 'summary', tr('查看差异与待核项', 'See differences and pending checks'));
+      details.append(issues);
+      box.append(details);
+    }
+
+    const active = impState.result.sourceValidation;
+    const pending = active?.status !== 'pass' && Boolean(active || impState.reviewBase?.sourceValidation);
+    impEls.apply.textContent = pending ? tr('打开待核底稿', 'Open draft for review') : tr('打开新项目', 'Open new project');
+    impEls.resultHint.textContent = pending ? tr('可先打开底稿检查和编辑，原图一致性仍待验收。', 'Open the draft to inspect or edit it while source validation is pending.')
+      : tr('确认后会保存项目底稿并打开方案一。', 'Confirm the baseline to save the project and open the first design.');
+
+    const {mep, mepMeta} = shown;
+    mepBox.hidden = !mep && !mepMeta;
+    if (mepBox.hidden) return;
+    append(mepBox, 'b', tr('水电识别', 'MEP recognition'));
+    if (mepMeta?.source === 'absent') append(mepBox, 'p', tr('原图未发现可辨认的水电设计。', 'No identifiable MEP design was found in the source.'));
+    else if (mepMeta?.source === 'unavailable') append(mepBox, 'p', tr('水电图面依据或位置仍待确认。', 'MEP evidence or placement still needs confirmation.'));
+    if (mep){
+      const devices = Array.isArray(mep.devices) ? mep.devices.length : 0;
+      const runs = Array.isArray(mep.runs) ? mep.runs.length : 0;
+      append(mepBox, 'p', tr(`${devices} 个点位 · ${runs} 段管线`, `${devices} devices · ${runs} runs`));
+    }
+    append(mepBox, 'p', mepMeta?.alignment);
+    if (Array.isArray(mepMeta?.warnings)){
+      const list = document.createElement('ul');
+      for (const warning of mepMeta.warnings) append(list, 'li', warning);
+      if (list.childElementCount) mepBox.append(list);
+    }
+  }
+
   function impReviewRender(){
     const box = impEls.review;
     if (!box) return;
     const data = impState.review;
     const now = data?.state || impState.reviewState;
     const projectMode = impState.reviewMode === 'project';
+    const view = impState.result ? impReviewShown() : null;
     impRenderWindowChecks();
+    impRenderRecognitionDetails(view);
     impCeilingDetails(impEls.reviewCeilingMeta, {ceilingMeta:data?.ceilingMeta}, null, true);
     box.replaceChildren();
     if (!impState.result || !impState.reviewJobId || !now || now === 'unavailable'){
@@ -886,13 +983,15 @@
       box.append(row);
       return;
     }
-    const {variant, fixed, shown, hasCeiling, showCeiling, viewBox} = impReviewShown();
+    const {variant, fixed, shown, hasCeiling, showCeiling, viewBox} = view;
     const issues = Array.isArray(data?.issues) ? data.issues : [];
     const differs = now === 'differ';
     const head = document.createElement('div');
     head.className = 'imp-review-head';
     if (now === 'match'){
-      head.textContent = App.core.tr('户型复核相符', 'Floor plan matches the drawing');
+      head.textContent = impState.result.sourceValidation || impState.result.mepMeta
+        ? App.core.tr('自动复核已完成', 'Auto review complete')
+        : App.core.tr('户型复核相符', 'Floor plan matches the drawing');
     } else if (issues.length){
       head.textContent = App.core.tr(`自动复核有 ${issues.length} 项需要核对`,
         issues.length === 1 ? 'Review found 1 item to verify' : `Review found ${issues.length} items to verify`);
@@ -1087,13 +1186,13 @@
 
   async function impApplyPlan(){
     if (!impState.result || impState.applying || typeof impState.onApply !== 'function') return;
-    const {plan, furniture, ceiling, ceilingMeta} = impState.result;
+    const {plan, furniture, ceiling, ceilingMeta, mep, mepMeta, sourceValidation} = impState.result;
     impState.applying = true;
     impEls.apply.disabled = impEls.cancelApply.disabled = impEls.close.disabled = true;
     impErrShow('');
     let result;
     try {
-      result = await impState.onApply({plan, furniture, ceiling, ceilingMeta, keep:false});
+      result = await impState.onApply({plan, furniture, ceiling, ceilingMeta, mep, mepMeta, sourceValidation, keep:false});
     } catch(e) {
       result = {ok:false};
     } finally {
@@ -1118,6 +1217,8 @@
     impEls.dropHint.textContent = App.core.tr('图片、PDF、CAD 导出或 JSON', 'Images, PDF, CAD exports or JSON');
     impEls.ceilingDropTitle.textContent = App.core.tr('添加天花图（可选）', 'Add ceiling drawings (optional)');
     impEls.ceilingDropHint.textContent = App.core.tr('同一户型的吊顶、灯位或顶装设备图', 'Ceiling, lighting or fixture drawings for the same floor plan');
+    impEls.mepDropTitle.textContent = App.core.tr('添加水电图（可选）', 'Add MEP drawings (optional)');
+    impEls.mepDropHint.textContent = App.core.tr('同一户型的电气、给排水点位或管线图', 'Electrical, plumbing or pipe drawings for the same floor plan');
     impEls.note.placeholder = App.core.tr('备注（可选，如：只识别一层）', 'Note (optional, e.g. "ground floor only")');
     impEls.pickHint.textContent = impState.retryId
       ? App.core.tr('请重新选择图纸文件以重试识别。', 'Choose the drawing files again to retry recognition.')
@@ -1141,10 +1242,13 @@
       files: App.core.$('#impFiles'), file: App.core.$('#impFile'), note: App.core.$('#impNote'),
       ceilingDrop: App.core.$('#impCeilingDrop'), ceilingDropTitle: App.core.$('#impCeilingDropTitle'), ceilingDropHint: App.core.$('#impCeilingDropHint'),
       ceilingFiles: App.core.$('#impCeilingFiles'), ceilingFile: App.core.$('#impCeilingFile'),
+      mepDrop: App.core.$('#impMepDrop'), mepDropTitle: App.core.$('#impMepDropTitle'), mepDropHint: App.core.$('#impMepDropHint'),
+      mepFiles: App.core.$('#impMepFiles'), mepFile: App.core.$('#impMepFile'),
       pickCancel: App.core.$('#impPickCancel'), start: App.core.$('#impStart'), pickHint: App.core.$('#impPickHint'),
       prog: App.core.$('#impProg'), bar: App.core.$('#impBar'), st: App.core.$('#impSt'), cancel: App.core.$('#impCancel'),
       body: App.core.$('#impBody'), planName: App.core.$('#impPlanName'), planSrc: App.core.$('#impPlanSrc'), stats: App.core.$('#impStats'),
       review: App.core.$('#impReview'), reviewCeilingMeta: App.core.$('#impReviewCeilingMeta'),
+      sourceValidation: App.core.$('#impSourceValidation'), mepDetails: App.core.$('#impMepDetails'),
       windowChecks: App.core.$('#impWindowChecks'),
       rooms: App.core.$('#impRooms'), exp: App.core.$('#impExp'), resultHint: App.core.$('#impResultHint'),
       cancelApply: App.core.$('#impCancelApply'), apply: App.core.$('#impApply'), err: App.core.$('#impErr'),
@@ -1158,6 +1262,7 @@
     };
     bindPicker(impEls.drop, impEls.file, 'floor');
     bindPicker(impEls.ceilingDrop, impEls.ceilingFile, 'ceiling');
+    bindPicker(impEls.mepDrop, impEls.mepFile, 'mep');
     impEls.start.onclick = impStart;
     impEls.pickCancel.onclick = impClose;
     impEls.cancel.onclick = impAbort;

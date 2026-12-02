@@ -27,6 +27,8 @@ import { convertDxfToDwg } from './lib/cad-dwg.mjs';
 import { readCadCurveEvidence } from './lib/cad-import.mjs';
 import { readImageCurveEvidence } from './lib/raster-import-evidence.mjs';
 import { verifyImportCollaboration } from './lib/codex/import-collaboration.mjs';
+import { sourceCandidateVersion, unavailableSourceReport, validateSourceReport } from './lib/codex/source-validation.mjs';
+import { buildDrawingMep } from './lib/drawing-mep.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PROJECTS = path.join(ROOT, 'projects');
@@ -58,6 +60,8 @@ const PLAN_REVIEW_ENABLED = String(process.env.STUDIO_PLAN_REVIEW || '').trim().
 const IMPORT_ARTIFACTS = ['plan.json', 'review-plan.png', 'review-note.json'];
 const DRAWING_ARCHIVE_MANIFEST = '.upload.json';
 const CEILING_SOURCE_DIRECTORY = 'ceiling-drawings';
+const MEP_SOURCE_DIRECTORY = 'mep-drawings';
+const drawingDirectories = new Map([['ceiling', CEILING_SOURCE_DIRECTORY], ['mep', MEP_SOURCE_DIRECTORY]]);
 const DRAWING_PROGRESS_INSTRUCTIONS = '如果能发送独立的中途进度消息，请简短说明已完成的图纸核对。不要回显原始资料、工具输出或推理过程。最终答复仍遵守本任务的输出格式。';
 const MAX_CONCURRENT_TURNS = 4;
 const MAX_CHAT_SESSIONS = 6;
@@ -1342,17 +1346,17 @@ function drawingImportRequest(body) {
     ? body.files.filter((file) => file && typeof file.data === 'string' && file.data.length > 0)
     : [];
   if (!files.length) throw importJobError(400, '缺少 files（至少上传一个文件）');
-  if (files.length > 20) throw importJobError(413, '户型图和天花图合计最多上传 20 个文件。');
-  if (files.some(file => file.kind !== undefined && !['floor', 'ceiling'].includes(file.kind))) {
-    throw importJobError(400, '图纸用途必须是户型图或天花图。');
+  if (files.length > 20) throw importJobError(413, '户型图、天花图和水电图合计最多上传 20 个文件。');
+  if (files.some(file => file.kind !== undefined && !['floor', 'ceiling', 'mep'].includes(file.kind))) {
+    throw importJobError(400, '图纸用途必须是户型图、天花图或水电图。');
   }
-  if (!files.some(file => file.kind !== 'ceiling')) throw importJobError(400, '请至少上传一份户型图。');
+  if (!files.some(file => (file.kind ?? 'floor') === 'floor')) throw importJobError(400, '请至少上传一份户型图。');
   const note = typeof body.note === 'string' ? body.note.trim() : '';
   return { files, note };
 }
 
 function* drawingFiles(files) {
-  const used = new Set([...IMPORT_ARTIFACTS, CEILING_SOURCE_DIRECTORY]);
+  const used = new Set([...IMPORT_ARTIFACTS, ...drawingDirectories.values()]);
   for (const [index, file] of files.entries()) {
     const buffer = decodeBase64(file.data);
     if (!buffer) continue;
@@ -1367,7 +1371,7 @@ function* drawingFiles(files) {
     let suffix = index + 1;
     while (used.has(name.toLowerCase())) name = `${base}-${suffix++}${ext}`;
     used.add(name.toLowerCase());
-    const kind = file.kind === 'ceiling' ? 'ceiling' : 'floor';
+    const kind = file.kind ?? 'floor';
     yield { name, originalName, buffer, imageExtension, kind };
   }
 }
@@ -1382,7 +1386,7 @@ async function archiveDrawingUpload(body, directory) {
   const files = [];
   for (const {name, originalName, buffer, kind} of drawingFiles(body.files)) {
     await fsp.writeFile(path.join(directory, name), buffer, { mode: 0o600, flag: 'wx' });
-    files.push({ name, originalName, ...(kind === 'ceiling' ? { kind } : {}) });
+    files.push({ name, originalName, ...(kind !== 'floor' ? { kind } : {}) });
   }
   if (files.length !== body.files.length) throw importJobError(400, '部分上传文件无法解码，请重新选择图纸。');
   await writeDrawingManifest(directory, body.note, files);
@@ -1392,18 +1396,21 @@ async function archiveDrawingUpload(body, directory) {
 async function listDrawingSources(directory) {
   const metadata = await fsp.readFile(path.join(directory, DRAWING_ARCHIVE_MANIFEST), 'utf8')
     .then(JSON.parse).catch(() => null);
-  const explicitCeiling = new Set((Array.isArray(metadata?.files) ? metadata.files : [])
-    .filter(row => row?.kind === 'ceiling').map(row => row.name));
+  const explicitKinds = new Map((Array.isArray(metadata?.files) ? metadata.files : [])
+    .filter(row => drawingDirectories.has(row?.kind)).map(row => [row.name, row.kind]));
   const items = [];
   for (const entry of await fsp.readdir(directory, { withFileTypes: true })) {
     const name = entry.name;
     if (entry.isFile() && name !== DRAWING_ARCHIVE_MANIFEST && !IMPORT_ARTIFACTS.includes(name.toLowerCase())) {
-      items.push({ name, file: path.join(directory, name), kind: explicitCeiling.has(name) ? 'ceiling' : 'floor' });
+      items.push({ name, file: path.join(directory, name), kind: explicitKinds.get(name) ?? 'floor' });
     }
-    if (!entry.isDirectory() || name !== CEILING_SOURCE_DIRECTORY) continue;
-    const ceilingDirectory = path.join(directory, name);
-    for (const drawing of await fsp.readdir(ceilingDirectory, { withFileTypes: true })) {
-      if (drawing.isFile()) items.push({ name: drawing.name, file: path.join(ceilingDirectory, drawing.name), kind: 'ceiling' });
+    if (!entry.isDirectory()) continue;
+    for (const [kind, subdirectory] of drawingDirectories) {
+      if (name !== subdirectory) continue;
+      const sourceDirectory = path.join(directory, name);
+      for (const drawing of await fsp.readdir(sourceDirectory, { withFileTypes: true })) {
+        if (drawing.isFile()) items.push({ name: drawing.name, file: path.join(sourceDirectory, drawing.name), kind });
+      }
     }
   }
   return items.sort((a, b) => a.name.localeCompare(b.name));
@@ -1411,16 +1418,17 @@ async function listDrawingSources(directory) {
 
 async function copyDrawingFiles(from, to, asWork = false) {
   const sources = await listDrawingSources(from);
-  if (asWork && sources.some(item => item.kind === 'ceiling')) {
-    await fsp.mkdir(path.join(to, CEILING_SOURCE_DIRECTORY), { mode: 0o700 });
+  for (const [kind, subdirectory] of drawingDirectories) {
+    if (asWork && sources.some(item => item.kind === kind)) await fsp.mkdir(path.join(to, subdirectory), { mode: 0o700 });
   }
   const copied = [];
   for (const {name, file, kind} of sources) {
-    const directory = asWork && kind === 'ceiling' ? path.join(to, CEILING_SOURCE_DIRECTORY) : to;
+    const subdirectory = asWork && drawingDirectories.get(kind);
+    const directory = subdirectory ? path.join(to, subdirectory) : to;
     const destination = path.join(directory, name);
     await fsp.copyFile(file, destination, fs.constants.COPYFILE_EXCL);
     await fsp.chmod(destination, 0o600);
-    copied.push({ name, ...(kind === 'ceiling' ? { kind } : {}) });
+    copied.push({ name, ...(kind !== 'floor' ? { kind } : {}) });
   }
   return copied;
 }
@@ -1450,7 +1458,7 @@ async function handleImportJob(req, res, key, url, owner) {
       const job = await importJobs.submit(owner, async () => {
         const input = await readJson(req);
         const body = drawingImportRequest(input);
-        const file = safeFileName(body.files.find(file => file.kind !== 'ceiling').name, 1);
+        const file = safeFileName(body.files.find(file => (file.kind ?? 'floor') === 'floor').name, 1);
         const name = (typeof input.projectName === 'string' ? input.projectName : '')
           .replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100)
           || path.basename(file, path.extname(file));
@@ -1508,7 +1516,7 @@ async function prepareDrawingCeilingInputs(workDirectory, directory, sources, im
   const prepared = [];
   // Give the explicitly identified ceiling sheets first use of the PDF preview budget.
   const ordered = [...sources.filter(source => source.kind === 'ceiling'),
-    ...sources.filter(source => source.kind === 'floor')];
+    ...sources.filter(source => source.kind !== 'ceiling')];
   for (const [index, {name, file, kind, imageExtension}] of ordered.entries()) {
     signal.throwIfAborted();
     const source = {name, kind, path: path.relative(workDirectory, file)};
@@ -1564,7 +1572,7 @@ async function prepareDrawingCeilingInputs(workDirectory, directory, sources, im
 }
 
 async function runDrawingCeilingStage({
-  probe, workDirectory, sources, plan, furniture, note, signal, runner, onProgress, reviewingCeiling,
+  probe, workDirectory, sources, plan, furniture, note, signal, runner, onProgress, reviewingCeiling, recognition,
 }) {
   onProgress?.(reviewingCeiling ? '正在准备天花原图与复核底图。' : '正在准备天花图纸与户型底图。');
   const directory = await fsp.mkdtemp(path.join(workDirectory, '.ceiling-preview-'));
@@ -1572,7 +1580,8 @@ async function runDrawingCeilingStage({
     const floor = path.join(directory, 'ceiling-floor-reference.png');
     await fsp.writeFile(floor, renderPlanPng({...plan, furniture}), {mode: 0o600, signal});
     const images = [floor];
-    const prepared = await prepareDrawingCeilingInputs(workDirectory, directory, sources, images, signal);
+    const prepared = await prepareDrawingCeilingInputs(workDirectory, directory,
+      sources.filter(source => source.kind !== 'mep'), images, signal);
     const context = {
       plan, furniture, note: truncate(note, 2000),
       hasExplicitCeiling: sources.some(item => item.kind === 'ceiling'),
@@ -1585,6 +1594,15 @@ async function runDrawingCeilingStage({
           review: '正在独立核对天花标高、造型和顶装设备。',
         }[stage];
         onProgress?.(progress);
+        if (stage === 'recognize') {
+          const {reported} = await runDrawingDelegate({
+            probe, workDirectory, signal, role: 'ceiling_recognition',
+            prompt: await readPrompt('plan-import/ceiling-recognize.md'),
+            input: {stage, ...input}, images,
+            timeoutMs: CHAT_TIMEOUT_MS, onProgress,
+          });
+          return reported;
+        }
         const stageImages = images.slice();
         let stageInput = input;
         if (stage === 'review' && input.ceiling) {
@@ -1621,7 +1639,7 @@ async function runDrawingCeilingStage({
     };
     return await (reviewingCeiling
       ? reviewDrawingCeiling({...context, ...reviewingCeiling})
-      : buildDrawingCeiling(context));
+      : buildDrawingCeiling({...context, recognition}));
   } finally {
     await fsp.rm(directory, {recursive: true, force: true}).catch(() => {});
   }
@@ -1635,6 +1653,79 @@ async function prepareRecognitionResources(importDir) {
     fsp.cp(path.join(PROMPTS, 'plan-import'), path.join(resources, 'prompts'), { recursive: true }),
     fsp.copyFile(path.join(ROOT, 'js', 'furniture-catalog.js'), path.join(resources, 'catalog.cjs')),
   ]);
+}
+
+async function runDrawingDelegate({
+  probe, workDirectory, signal, role, prompt, input, images, timeoutMs, onProgress,
+}) {
+  if (!prompt.trim()) throw new Error('缺少图纸子任务的提示词。');
+  signal.throwIfAborted();
+  const session = await CodexSession.start({
+    install: probe.install, cwd: workDirectory, sandbox: 'read-only', approvalPolicy: 'never',
+    config: { 'features.multi_agent_v2': true },
+    developerInstructions: [
+      `你只负责把图纸任务交给独立的子 Agent。用原生 spawn_agent，task_name 必须为 ${role}。`,
+      `任务开头使用 [role:${role}]，完整转交下面的专业指令和本次输入，确保子 Agent 能读取工作目录原图。`,
+      '向子 Agent 说明由它直接核对图纸，无须再次派工。',
+      '等待这个子 Agent 完成后，原样转交其完整 JSON 对象。',
+      prompt,
+      DRAWING_PROGRESS_INSTRUCTIONS,
+    ].join('\n\n'),
+  });
+  let stopping;
+  const interrupt = () => {
+    stopping = session.interrupt().finally(() => session.dispose()).catch(() => {});
+  };
+  signal.addEventListener('abort', interrupt, { once: true });
+  try {
+    signal.throwIfAborted();
+    const turn = await session.runTurn({
+      input: [
+        { type: 'text', text: JSON.stringify(input), text_elements: [] },
+        ...images.map(file => ({ type: 'localImage', path: file })),
+      ],
+      timeoutMs,
+      onEvent: event => { if (event.type === 'commentary') onProgress?.(event.text); },
+    });
+    if (turn.outcome !== 'completed') throw new Error(turn.error || '图纸子任务未完成。');
+    const collaboration = verifyImportCollaboration(turn.items, {
+      rootThreadId: session.threadId, minimumRoles: 1, requiredRoles: [role],
+    });
+    if (!collaboration.ok) throw new Error(`图纸子任务 ${role} 缺少原生 Agent 完成记录。`);
+    const reported = extractJson(finalAgentReply(turn));
+    if (!reported || Array.isArray(reported)) throw new Error('图纸子任务缺少 JSON 结果。');
+    return {reported, collaboration};
+  } finally {
+    signal.removeEventListener('abort', interrupt);
+    await (stopping || session.dispose().catch(() => {}));
+  }
+}
+
+async function checkDrawingSources({
+  probe, workDirectory, signal, sources, candidate, previousReport, onProgress,
+}) {
+  const directory = await fsp.mkdtemp(path.join(workDirectory, '.source-validation-'));
+  try {
+    const images = [];
+    const prepared = await prepareDrawingCeilingInputs(workDirectory, directory, sources, images, signal);
+    const candidateVersion = sourceCandidateVersion(candidate);
+    const candidateFile = path.join(directory, 'candidate.json');
+    await fsp.writeFile(candidateFile, JSON.stringify(candidate), {mode: 0o600, signal});
+    onProgress?.('正在独立核对原图与同版本识别稿。');
+    const {reported, collaboration} = await limitTurns(async () => runDrawingDelegate({
+      probe, workDirectory, signal, role: 'source_validation',
+      prompt: await readPrompt('source-validation.md'),
+      input: {stage: 'source-validation', candidateVersion, candidateFile: path.relative(workDirectory, candidateFile),
+        sources: prepared}, images, timeoutMs: IMPORT_TIMEOUT_MS, onProgress,
+    }));
+    return {...validateSourceReport(reported, {sources, candidate, previousReport}), collaboration};
+  } catch (error) {
+    signal.throwIfAborted();
+    console.warn('原图一致性校验未完成：', errorMessage(error));
+    return unavailableSourceReport(candidate, '独立原图校验未完成，识别稿待核对。');
+  } finally {
+    await fsp.rm(directory, {recursive: true, force: true}).catch(() => {});
+  }
 }
 
 async function analyzePlanImport({ files, note }, { id, importDir, signal, cleanup, onProgress }) {
@@ -1655,16 +1746,15 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
     const sources = [];
     const images = [];
     const curveEvidence = [];
-    const ceilingDirectory = path.join(importDir, CEILING_SOURCE_DIRECTORY);
-    if (files.some(file => file.kind === 'ceiling')) {
-      await fsp.mkdir(ceilingDirectory, { mode: 0o700 });
+    for (const [kind, subdirectory] of drawingDirectories) {
+      if (files.some(file => file.kind === kind)) await fsp.mkdir(path.join(importDir, subdirectory), { mode: 0o700 });
     }
     for (const { name, buffer, imageExtension, kind } of drawingFiles(files)) {
       signal.throwIfAborted();
-      const file = path.join(kind === 'ceiling' ? ceilingDirectory : importDir, name);
+      const file = path.join(importDir, drawingDirectories.get(kind) ?? '', name);
       await fsp.writeFile(file, buffer, { mode: 0o600 });
-      sources.push({ name, file, kind, imageExtension });
-      if (kind === 'ceiling') continue;
+      sources.push({ name, file, kind, imageExtension, originalHash: crypto.createHash('sha256').update(buffer).digest('hex') });
+      if (kind !== 'floor') continue;
       if (imageExtension) images.push({ name, file });
       if (curveEvidence.length < 4) {
         const raster = imageExtension ? await readImageCurveEvidence(buffer, file, imageExtension, { signal }) : null;
@@ -1679,9 +1769,16 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
 
     await prepareRecognitionResources(importDir);
     const imageOnly = images.length === floorNames.length;
+    const hasExplicitMep = sources.some(source => source.kind === 'mep');
+    const requiresMep = hasExplicitMep || /(?:识别|提取|核对)(?:图上的|原图中(?:的)?|同一张图的)?(?:水电|电气|给排水)/.test(note);
+    const drawingManifest = sources.map(({name,file,kind}) => ({name,path:path.relative(importDir,file),kind}));
     const message = [
-      '请解析以下列出的户型文件，输出 Plan JSON。天花图资料由单独的顶面步骤处理，本轮只读取列出的户型文件，识别结构、地面家具和构件。',
+      '请按用途清单派工识别原图，输出统一坐标的 Plan JSON 与专业识别结果。',
       `文件：${floorNames.join('、')}`,
+      `图纸用途与原件路径：${JSON.stringify(drawingManifest)}`,
+      '本轮必须派独立 ceiling_recognition 核对天花证据及可对齐性。',
+      requiresMep ? '本轮必须派独立 mep_recognition 核对专图或用户指明的水电范围。' : '',
+      '若并行子任务席位不足，先收回已完成的分项，再派后续角色。',
       images.length ? `随本消息附上的图片顺序：${images.map(({ name }) => name).join('、')}` : '',
       describeCurveEvidence(curveEvidence),
       note ? `用户备注：${note}` : '',
@@ -1729,6 +1826,13 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
     if (result.outcome !== 'completed') {
       return reply(502, { error: result.error || 'codex 回合未正常完成（turn incomplete）' });
     }
+    for (const {file, originalHash} of sources) {
+      const contents = await fsp.readFile(file, {signal}).catch(() => null);
+      if (!contents || crypto.createHash('sha256').update(contents).digest('hex') !== originalHash) {
+        signal.throwIfAborted();
+        return reply(422, { error: '工作副本与归档原图不一致，请使用原图重新识别。' });
+      }
+    }
     onProgress?.('recognizing', '正在校验户型识别结果。');
 
     let rawPlan = null;
@@ -1752,9 +1856,19 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
       return reply(422, { error: validated.error, explanation: truncate(finalText, 2000) });
     }
 
-    const collaboration = verifyImportCollaboration(result.items, { rootThreadId });
+    const ceilingRecognition = rawPlan.ceilingRecognition;
+    const mepRecognition = rawPlan.mepRecognition;
+    const requiredRoles = ['ceiling_recognition'];
+    if (requiresMep || ['found', 'unaligned', 'uncertain'].includes(mepRecognition?.status)) {
+      requiredRoles.push('mep_recognition');
+    }
+    const collaboration = verifyImportCollaboration(result.items, { rootThreadId, requiredRoles });
     if (!collaboration.ok) {
       return reply(422, { error: 'Harness 子 Agent 分工未完成，请查看识别进度后重试。', collaboration });
+    }
+    const disciplineStatuses = ['found', 'absent', 'uncertain', 'unaligned'];
+    if (!disciplineStatuses.includes(ceilingRecognition?.status) || !disciplineStatuses.includes(mepRecognition?.status)) {
+      return reply(422, { error: '缺少水电或天花的原图识别结论。', collaboration });
     }
 
     const displaySummary = typeof rawPlan.explanation === 'string' ? rawPlan.explanation.trim() : '';
@@ -1764,7 +1878,7 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
     const furniture = validateImportedFurniture(rawPlan.furniture, validated.plan.bounds);
     const plan = validated.plan;
     const ceiling = await runDrawingCeilingStage({
-      probe, workDirectory: importDir, sources, plan, furniture, note, signal,
+      probe, workDirectory: importDir, sources, plan, furniture, note, signal, recognition: ceilingRecognition,
       runner: limitTurns, onProgress: text => onProgress?.('recognizing', text),
     }).catch(error => {
       signal.throwIfAborted();
@@ -1774,9 +1888,18 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
       } };
     });
     signal.throwIfAborted();
-    onProgress?.('validating', displaySummary || modelSummary);
+    const waterElectric = buildDrawingMep({
+      plan, furniture, ...ceiling, recognition: mepRecognition, hasExplicitMep, sources,
+    });
+    const candidate = {plan, furniture, ...ceiling, ...waterElectric};
+    const sourceValidation = await checkDrawingSources({
+      probe, workDirectory: importDir, sources, candidate, signal,
+      onProgress: text => onProgress?.('validating', text),
+    });
+    signal.throwIfAborted();
+    onProgress?.('validating', sourceValidation.summary || displaySummary || modelSummary);
     return {
-      ...reply(200, { plan, furniture, explanation, collaboration, ...ceiling }),
+      ...reply(200, { ...candidate, explanation, collaboration, sourceValidation }),
       inputs: { names: floorNames, images: images.map(({ file }) => file), curveEvidence, sources },
     };
   } catch (error) {
@@ -1877,6 +2000,10 @@ async function runPlanReview({
       check,
       fileNames: ['review-plan.png', ...inputs.names],
     }) + '\n\n本轮只使用清单列出的户型图原件，天花图独立复核。'
+      + (result.sourceValidation ? '\n\n\u539f\u56fe\u4e00\u81f4\u6027\u6821\u9a8c\u62a5\u544a\uff08sourceValidation\uff09\uff1a' + JSON.stringify({
+        status: result.sourceValidation.status,
+        checks: result.sourceValidation.checks?.filter(check => check.status === 'mismatch' || check.status === 'uncertain').slice(0, 24),
+      }) : '')
       + (inputs.curveEvidence.length ? '\n\n' + describeCurveEvidence(inputs.curveEvidence) : '');
     const prompt = await readPrompt('plan-verify.md');
     const developerInstructions = `${prompt}\n\n${DRAWING_PROGRESS_INSTRUCTIONS}`;
@@ -1929,6 +2056,21 @@ async function runPlanReview({
       })
       : null;
     signal.throwIfAborted();
+    if (result.sourceValidation && reviewed.fixed) {
+      const fixed = reviewed.fixed;
+      const candidate = {
+        plan: fixed.plan, furniture: fixed.furniture,
+        ceiling: fixed.ceiling ?? result.ceiling,
+        ceilingMeta: fixed.ceilingMeta ?? ceilingMeta ?? result.ceilingMeta,
+        ...(result.mep ? {mep: result.mep} : {}),
+        ...(result.mepMeta ? {mepMeta: result.mepMeta} : {}),
+      };
+      const sourceValidation = await checkDrawingSources({
+        probe, workDirectory, sources: inputs.sources, candidate, previousReport: result.sourceValidation,
+        signal, onProgress: text => onProgress('comparing', text),
+      });
+      reviewed.fixed = {...candidate, sourceValidation};
+    }
     await onProgress('validating');
     const review = {
       state: reviewed.verdict,
