@@ -388,7 +388,15 @@
   const signature=value=>JSON.stringify(value);
   const geometry=plan=>[plan?.walls,plan?.wins,plan?.windowHeights,plan?.doors,plan?.slides,plan?.rooms];
   const equipment=device=>device && [device.x,device.y,device.elevation,device.placement,device.kind,device.system,device.ports,device.spec,device.loadW,device.controls,device.switchMode,device.pairedSwitchId];
-  const furnitureGeometry=list=>(list || []).map(f=>[f.id,f.type,f.cx,f.cy,f.w,f.d,f.rot,f.bodyHeight,f.baseElevation,f.placement]);
+  // Only footprints in contact with the finished floor can obstruct a floor route.
+  function floorFurniture(list) {
+    return (list || []).filter(f=>{
+      if (!f || f.ceiling || ![f.cx,f.cy,f.w,f.d,f.rot ?? 0].every(Number.isFinite) || f.w<=0 || f.d<=0) return false;
+      const base = f.baseElevation ?? (f.placement ? 0 : globalThis.InteriorFurnitureHeight?.defaults(f).base);
+      return !Number.isFinite(base) || base<=0;
+    });
+  }
+  const furnitureGeometry=list=>floorFurniture(list).map(f=>[f.cx,f.cy,f.w,f.d,f.rot ?? 0]).sort();
   const ceilingGeometry=scene=>[scene?.baseHeight,Object.entries(scene?.rooms || {}).map(([id,room])=>[id,room.baseHeight,
     (room.zones || []).map(zone=>[zone.id,zone.poly,zone.arcs,zone.holes,zone.drop])])];
   const routeGeometry=(plan,state,settings)=>[geometry(plan),ceilingGeometry(state.ceiling),state.demolished,
@@ -456,7 +464,7 @@
     return mep;
   }
 
-  const model=Object.freeze({normalize,validate,projectedDevices,ports,portPosition,roomType,lengths,reconcile});
+  const model=Object.freeze({normalize,validate,projectedDevices,ports,portPosition,roomType,lengths,reconcile,floorFurniture});
   globalThis.MepModel=model;
   if (globalThis.App) globalThis.App.mepModel=model;
 })();

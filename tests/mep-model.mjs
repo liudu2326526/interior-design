@@ -63,6 +63,26 @@ test('wall height is resolved from the anchor, including changes made by a patch
   assert.equal(saved.placement.centerHeight,900);
 });
 
+test('wall points resolve against the saved head of an opening and legacy door defaults', () => {
+  const plan=makePlan(), state=makeState();
+  const rect=[800,-200,1600,0];
+  const socket={id:'s',kind:'socket',x:1200,y:30,hostId:'w0',elevation:2200};
+
+  plan.doors=[{rect,v:false,head:2050}];
+  const saved=Placement.place(plan,state,socket);
+  assert.equal(saved.elevation,2200);
+
+  plan.doors[0].head=2550;
+  assert.equal(Placement.resolveDevice(plan,state,saved),null);
+  assert.throws(()=>Placement.place(plan,state,{...socket,elevation:2450}),/可用墙面/);
+
+  plan.doors=[{rect,v:false}];
+  assert.equal(Placement.resolveDevice(plan,state,saved).elevation,2200);
+  plan.doors=[];
+  plan.slides=[{rect,v:true}];
+  assert.equal(Placement.resolveDevice(plan,state,saved),null);
+});
+
 test('ceiling links are idempotent, projected, and opt-out survives reload', () => {
   const plan=makePlan(), state=makeState();
   state.furniture=[{id:'light1',type:'spot',name:'射灯',cx:1500,cy:1000,rot:0,w:100,d:100,ceiling:{roomId:'k'}}];

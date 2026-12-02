@@ -68,14 +68,15 @@
       return [shape(rect ? rectPoly(wall) : curvedWall(wall),{kind,id,key:id || 'w'+i,straight:rect,
         height:(rect ? wall[5] : wall.height) ?? (kind==='low' ? 1000 : 2800)})];
     });
-    const door=(opening,slide)=>({box:opening.rect,sill:0,head:slide ? 2400 : 2100});
-    const openings=[...(plan.doors || []).map(o=>door(o,false)),...(plan.slides || []).map(o=>door(o,true))];
+    const openings=[...(plan.doors || []),...(plan.slides || [])].map(opening=>({
+      box:opening.rect,sill:0,head:globalThis.MepPlacement.doorHead(opening),
+    }));
     (plan.wins || []).forEach((win,i)=>{
       const levels=plan.windowHeights?.['win'+i];
       if(Array.isArray(win) && Number.isFinite(levels?.sill) && Number.isFinite(levels?.head))
         openings.push({box:win,sill:levels.sill,head:levels.head,window:true});
     });
-    const furniture=(state.furniture || []).filter(f=>!f.ceiling && f.w>0 && f.d>0).map(f=>{
+    const furniture=globalThis.MepModel.floorFurniture(state.furniture).map(f=>{
       const angle=(f.rot || 0)*Math.PI/180, cos=Math.cos(angle), sin=Math.sin(angle);
       const corners=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([x,y])=>
         [f.cx+x*f.w/2*cos-y*f.d/2*sin,f.cy+x*f.w/2*sin+y*f.d/2*cos]);

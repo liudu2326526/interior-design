@@ -9,6 +9,8 @@
   const rounded = value => Number(value.toFixed(6));
   const angle = value => ((value % 360) + 360) % 360;
   const wallId = id => typeof id==='string' && /^wall-[a-zA-Z0-9_-]{1,80}$/.test(id);
+  const doorHead = opening => globalThis.App?.plan?.doorHead?.(opening) ??
+    opening.head ?? (opening.v === true ? 2400 : 2100);
 
   function wallGeometry(raw) {
     if (Array.isArray(raw)) {
@@ -86,7 +88,7 @@
       return f.x>=x0-.01 && f.x<=x1+.01 && f.y>=y0-.01 && f.y<=y1+.01;
     });
     for (const door of [...(plan.doors || []),...(plan.slides || [])]) {
-      if (bottom<(typeof door.v==='boolean' ? 2400 : 2100) && overlapsRect(door.rect)) return true;
+      if (bottom<doorHead(door) && overlapsRect(door.rect)) return true;
     }
     return (plan.wins || []).some((window,index)=>{
       const levels=plan.windowHeights?.['win'+index];
@@ -213,7 +215,7 @@
     return resolved;
   }
 
-  const placement=Object.freeze({wallId,wallGeometry,roomAt,ceilingHeight,resolveDevice,resolveAll,place});
+  const placement=Object.freeze({wallId,wallGeometry,doorHead,roomAt,ceilingHeight,resolveDevice,resolveAll,place});
   globalThis.MepPlacement=placement;
   if (globalThis.App) globalThis.App.mepPlacement=placement;
 })();
