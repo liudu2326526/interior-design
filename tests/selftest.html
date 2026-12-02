@@ -1336,13 +1336,269 @@ async function main(){
     }
   });
 
+  await check('mep.sceneEditsAndPersistence', async () => {
+    const w = win(), S = studio(), {store} = w.App;
+    const baseline = S.projectJSON();
+    const plan = {...dimensionFixture(baseline.plan), name:'厨卫点位自测'};
+    assert(S.applyPlan(plan, {freshState:true,clearFurniture:true}).ok, '水电测试底图未载入');
+    const previous = JSON.stringify(S.projectJSON());
+    const device = {
+      id:'mep-selftest-drain', kind:'floorDrain', system:'drain', name:'测试地漏',
+      mount:'floor', x:1400, y:1200, elevation:0, source:'user',
+      placement:{kind:'floor',roomId:'west',x:1400,y:1200},
+    };
+    const addDevice = {action:'add',path:['state','mep','devices','-'],value:device};
+    const roomType = {action:'add',path:['plan','rooms',0,'type'],value:'bathroom'};
+    const change = (action, path, value) => ({action,path,value});
+    const apply = changes => S.applyOps([{op:'editScene',changes}]);
+    const invalid = {...device, id:'invalid-drain', x:'invalid', placement:{...device.placement,x:'invalid'}};
+    const rejected = apply([roomType, {...addDevice,value:invalid}]);
+    assert(rejected.applied === 0 && JSON.stringify(S.projectJSON()) === previous, '无效点位使混合补丁部分落地');
+    assert(typeof S.prepareMepEdit === 'function', '水电预览入口缺失');
+    S.prepareMepEdit([roomType,addDevice]);
+    assert(JSON.stringify(S.projectJSON()) === previous, '水电预览写入了正式方案');
+    assert(apply([roomType,addDevice]).applied === 1, '水电点位未应用');
+    assert(S.getPlan().rooms[0].type === 'bathroom' && S.getState().mep.devices.some(d=>d.id===device.id), '点位与房型未同时保存');
+    assert(apply([
+      change('replace',['state','mep','devices',0,'placement','x'],1650),
+      change('replace',['state','mep','devices',0,'placement','y'],1460),
+    ]).applied === 1, '地漏未移动');
+    assert(S.getState().mep.devices[0].x === 1650, '平面缓存未跟随权威挂装位置');
+    S.undo();
+    assert(S.getState().mep.devices[0].x === 1400, '撤销未恢复原点位');
+    S.redo();
+    assert(S.getState().mep.devices[0].x === 1650, '重做未恢复移动后的点位');
+    const stored = JSON.parse(w.localStorage.getItem('interior-state-v1' + w.App.core.projectScope));
+    assert(stored?.mep?.devices[0]?.x === 1650, '水电点位缺少持久化');
+    const restored = store.fixState(JSON.parse(JSON.stringify(stored)));
+    assert(restored.mep.devices[0].placement.y === 1460, '水电状态读回改变了点位');
+    return '混合编辑整批拒绝，预览无写入，点位移动、撤销、重做、存储往返通过';
+  });
+
+  await check('mep.transparencyAndModuleVisibility', async () => {
+    const w = win(), S = studio(), doc = w.document;
+    assert(await waitFor(() => w.App.view3d?.xrayDiagnostics, 9000), '3D 透视模块未加载');
+    const {view3d,io,ceilingEditor} = w.App;
+    const runs = [
+      {id:'xray-wire',kind:'conduit',system:'power',diameter:20,
+        nodes:[{x:700,y:1000,z:2530},{x:1400,y:1000,z:2530},{x:1400,y:1000,z:350}]},
+      {id:'xray-water',kind:'pipeCold',system:'supplyCold',diameter:20,
+        nodes:[{x:700,y:1450,z:-20},{x:1650,y:1450,z:-20}]},
+    ];
+    const result = S.applyOps([{op:'editScene',changes:[
+      {action:'add',path:['state','ceiling','rooms','west'],value:{
+        zones:[{id:'xray-zone',name:'透视自测吊顶',poly:[[420,420],[1800,420],[1800,1600],[420,1600]],drop:240,color:'#eee3d7'}],
+        edges:[],fixtures:[],
+      }},
+      {action:'add',path:['state','mep','devices','-'],value:{
+        id:'xray-socket',kind:'floorSocket',system:'power',name:'透视自测地插',mount:'floor',
+        x:1100,y:1650,elevation:0,source:'user',placement:{kind:'floor',roomId:'west',x:1100,y:1650},
+      }},
+      ...runs.map(run=>({action:'add',path:['state','mep','runs','-'],value:{...run,source:'user',pending:true,conductors:[]}})),
+    ]}]);
+    assert(result.applied === 1, '透视自测所需的吊顶、点位及管段未建成');
+    await io.setView('3d');
+    assert(S.is3D(), '3D 场景未启动');
+    const read = () => view3d.xrayDiagnostics();
+    const ceiling = doc.querySelector('#showCeiling');
+    const devices = doc.querySelector('#showMepDevices');
+    const pipes = doc.querySelector('#showMepRuns');
+    const slider = doc.querySelector('#ceilingXrayTransparency');
+    assert(ceiling && devices && pipes && slider?.type === 'range', '缺少独立的透明度、天花、水电或管线控件');
+    const shown = button => button.getAttribute('aria-pressed') === 'true';
+    const toggle = (button, visible) => {
+      if (shown(button) !== visible) button.click();
+      assert(shown(button) === visible, `${button.textContent.trim()}的开关未生效`);
+    };
+    const setTransparency = value => {
+      slider.value = String(value);
+      slider.dispatchEvent(new w.Event('input', {bubbles:true}));
+    };
+    const hasOpacity = (snapshot, kind, opacity) => snapshot.materials.some(mat =>
+      mat.kind === kind && mat.transparent && Math.abs(mat.opacity - opacity) < 1e-9);
+    const showsCeiling = snapshot => snapshot.ceilingRooms.some(room=>room.id==='west' && room.visible);
+    const system = (snapshot, name) => snapshot.groups.find(group=>group.system===name);
+    try {
+      assert(slider.getClientRects().length > 0 && !slider.disabled && slider.min === '0' && slider.max === '100' &&
+        slider.valueAsNumber === 0, '普通鸟瞰缺少可用的默认 0% 透明度滑块');
+      [ceiling,devices,pipes].forEach(button=>toggle(button,false));
+      const before = read();
+      const plain = view3d.shotURL({scale:.25,clean:true});
+      setTransparency(88);
+      const open = read();
+      assert(hasOpacity(open,'ceiling',.12) && hasOpacity(open,'wall',.16), '88% 时墙和天花的透视材质异常');
+      assert(!showsCeiling(open) && !system(open,'power').devicesVisible && !system(open,'power').runsVisible,
+        '调整透明度同时打开了天花、水电或管线');
+      assert(open.archBuilds === before.archBuilds && open.archObjectCount === before.archObjectCount &&
+        open.sceneObjectCount === before.sceneObjectCount, '调整透明度重建了建筑');
+      const project = JSON.stringify(S.projectJSON());
+      setTransparency(70);
+      assert(hasOpacity(read(),'ceiling',.30) && hasOpacity(read(),'wall',.34), '70% 时未实时调整天花和墙体透明度');
+      assert(JSON.stringify(S.projectJSON()) === project, '透明度写入了项目数据');
+      const fromXray = view3d.shotURL({scale:.25,clean:true});
+      assert(plain?.startsWith('data:image/png') && fromXray === plain && hasOpacity(read(),'ceiling',.30),
+        '截图带入了透视材质，或截图后没有恢复调整后的透明度');
+
+      toggle(ceiling,true);
+      let layers = read();
+      assert(showsCeiling(layers) && !system(layers,'power').devicesVisible && !system(layers,'power').runsVisible,
+        '天花开关影响了水电点位或管线');
+      toggle(devices,true);
+      layers = read();
+      assert(showsCeiling(layers) && system(layers,'power').devices > 0 && system(layers,'power').devicesVisible &&
+        !system(layers,'power').runsVisible,
+        '水电开关没有仅显示水电点位');
+      toggle(pipes,true);
+      toggle(ceiling,false);
+      toggle(devices,false);
+      layers = read();
+      assert(!showsCeiling(layers) && !system(layers,'power').devicesVisible && system(layers,'power').runsVisible &&
+        system(layers,'supplyCold').runsVisible, '关闭天花和水电点位后，管线没有独立保留');
+      assert(slider.valueAsNumber === 70 && hasOpacity(layers,'wall',.34), '模块开关联动修改了透明度');
+
+      toggle(devices,true);
+      doc.querySelector('#mep3dSystems [data-mep3d-system="water"]').click();
+      const filtered = read();
+      assert(!system(filtered,'supplyCold').runsVisible && system(filtered,'power').runsVisible &&
+        system(filtered,'power').devicesVisible, '给水筛选影响了强电点位或管段');
+      doc.querySelector('#mep3dSystems [data-mep3d-system="water"]').click();
+      toggle(pipes,false);
+      layers = read();
+      assert(system(layers,'power').devicesVisible && !system(layers,'power').runsVisible &&
+        !system(layers,'supplyCold').runsVisible, '关闭管线同时隐藏了水电点位或遗留了管段');
+      assert(layers.archBuilds === before.archBuilds && layers.sceneObjectCount === before.sceneObjectCount,
+        '透明度或模块开关重建了场景');
+      assert(JSON.stringify(S.projectJSON()) === project, '显示开关写入了项目数据');
+
+      doc.querySelector('#modes3d [data-mode="walk"]').click();
+      assert(view3d.walking() && slider.disabled && read().transparency === 0 && !hasOpacity(read(),'wall',.34), '漫游仍启用透视');
+      doc.querySelector('#modes3d [data-mode="orbit"]').click();
+      assert(!slider.disabled && slider.valueAsNumber === 70 && hasOpacity(read(),'wall',.34), '返回鸟瞰未恢复调整后的透明度');
+
+      toggle(pipes,true);
+      setTransparency(0);
+      const after = read();
+      assert(JSON.stringify(before.materials) === JSON.stringify(after.materials), '设为 0% 后材质标志没有逐项复原');
+      assert(JSON.stringify(before.castShadows) === JSON.stringify(after.castShadows), '设为 0% 后投影开关没有逐项复原');
+      assert(system(after,'power').devicesVisible && system(after,'power').runsVisible,
+        '设为 0% 同时改变了模块开关');
+
+      await io.setView('2d');
+      await ceilingEditor.open('west');
+      doc.querySelector('#viewSeg [data-view="3d"]').click();
+      assert(await waitFor(() => S.is3D() && view3d.roomId() === 'west', 6500), '天花编辑未打开单房间 3D');
+      toggle(ceiling,true);
+      assert(await waitFor(() => view3d.roomId() === 'west' && showsCeiling(read()) && read().transparency === 0, 3500),
+        '单房间点击天花开关改变了镜头或透明度');
+      toggle(ceiling,false);
+      setTransparency(70);
+      assert(!view3d.roomViewing() && slider.valueAsNumber === 70 && hasOpacity(read(),'wall',.34) && !shown(ceiling),
+        '单房间改变透明度未独立返回全屋鸟瞰');
+    } finally {
+      if (view3d.walking()) doc.querySelector('#modes3d [data-mode="orbit"]').click();
+      setTransparency(0);
+      [ceiling,devices,pipes].forEach(button=>{ if (shown(button) && !button.disabled) button.click(); });
+      await io.setView('2d');
+      ceilingEditor.close();
+    }
+    return '透明度和三种模块独立，分系统筛选，场景与项目数据保持，截图和漫游恢复普通材质';
+  });
+
+  await check('view3d.doorMeshClicks', async () => {
+    const w = win(), S = studio(), doc = w.document;
+    const {view3d,io} = w.App;
+    const fixture = {
+      ...dimensionFixture(S.getPlan()), name:'3D 门扇交互自测',
+      // 墙面留在视线旁，漫游线框不能抢先命中中央可见的门扇。
+      walls:[[610,2200,790,2470,'n']],
+      doors:[{name:'自测平开门',rect:[1000,2000,2100,2200],h:[1000,2100],c:[1,0],o:[0,1],len:1100,entry:true}],
+      slides:[{rect:[4200,2000,5800,2200],v:false}],
+    };
+    assert(S.applyPlan(fixture,{freshState:true,clearFurniture:true}).ok, '门扇测试底图未载入');
+    const sceneSnapshot = JSON.stringify(S.projectJSON());
+    await io.setView('3d');
+    assert(S.is3D(), '3D 门扇测试未进入场景');
+    const canvas = doc.querySelector('#view3d canvas');
+    assert(canvas, '3D 画布未就绪');
+    const capturePointer = canvas.setPointerCapture, releasePointer = canvas.releasePointerCapture;
+    // 合成 PointerEvent 无宿主指针，画布仍应走与实际点击相同的拾取链。
+    canvas.setPointerCapture = canvas.releasePointerCapture = () => {};
+    const aim = async (x,z,y,cx,cz) => {
+      view3d.flyToWorld(x,z,y,cx,cz,y);
+      assert(await waitFor(() => !view3d.flying(), 3000), '门扇测试机位未稳定');
+    };
+    const clickCenter = (button=0, horizontalTravel=0, verticalOffset=0) => {
+      const bounds = canvas.getBoundingClientRect();
+      const init = {clientX:bounds.left+bounds.width/2,clientY:bounds.top+bounds.height*(.5+verticalOffset),
+        button,pointerId:1701,pointerType:'mouse',isPrimary:true,bubbles:true};
+      canvas.dispatchEvent(new w.PointerEvent('pointerdown',{...init,buttons:button===0 ? 1 : 2}));
+      canvas.dispatchEvent(new w.PointerEvent('pointerup',{...init,clientX:init.clientX+horizontalTravel}));
+    };
+    const centerPixel = async () => {
+      const shot = new w.Image();
+      shot.src = view3d.shotURL({scale:.5,clean:true});
+      await shot.decode();
+      const crop = doc.createElement('canvas'); crop.width = crop.height = 1;
+      const context = crop.getContext('2d');
+      context.drawImage(shot,Math.floor(shot.width/2),Math.floor(shot.height/2),1,1,0,0,1,1);
+      return [...context.getImageData(0,0,1,1).data].slice(0,3);
+    };
+    const distance = (a,b) => a.reduce((sum,value,i)=>sum+Math.abs(value-b[i]),0);
+    const settle = () => new Promise(resolve=>setTimeout(resolve,650));
+    const mustMove = async (before, label) => {
+      await settle();
+      const after = await centerPixel();
+      assert(distance(before,after)>35, `${label}，画面中心 ${before} → ${after}`);
+    };
+    try {
+      await aim(1000,2650,1000,-1400,2650);
+      const swingOpen = await centerPixel();
+      clickCenter(0,60);
+      clickCenter(2);
+      await settle();
+      assert(distance(swingOpen,await centerPixel())<8, '拖动或右键点击误操作了门扇');
+      clickCenter();
+      await mustMove(swingOpen,'点击打开的平开门扇后门扇未关上');
+
+      await aim(1550,2100,1000,1550,-450);
+      const swingClosed = await centerPixel();
+      clickCenter();
+      await mustMove(swingClosed,'点击关闭的平开门扇后门扇未打开');
+
+      await aim(5500,2100,2070,5500,-450);
+      const slideClosed = await centerPixel();
+      // 顶部横框的像素用于验证移动，点击则落在下方的透明玻璃门扇上。
+      clickCenter(0,0,.28);
+      await mustMove(slideClosed,'点击推拉门扇后活动门扇未移开');
+      await aim(4550,2100,2070,4550,-450);
+      clickCenter(0,0,.28);
+      await settle();
+      await aim(5500,2100,2070,5500,-450);
+      assert(distance(slideClosed,await centerPixel())<20, '点击已打开的推拉门组后门扇未回到关门位置');
+      assert(!doc.querySelector('#view3d .door-control, #walkDoorAction'), '3D 场景仍含门旁开关按钮');
+      assert(JSON.stringify(S.projectJSON())===sceneSnapshot, '门扇临时开合修改了项目数据');
+
+      doc.querySelector('#modes3d [data-mode="walk"]').click();
+      assert(view3d.walking() && !doc.pointerLockElement, '门扇测试未进入暂停漫游');
+      await aim(1000,2650,1000,400,2650);
+      const pausedSwing = await centerPixel();
+      clickCenter();
+      await mustMove(pausedSwing,'暂停漫游时点击可见门扇未生效');
+    } finally {
+      canvas.setPointerCapture = capturePointer;
+      canvas.releasePointerCapture = releasePointer;
+      await io.setView('2d');
+    }
+    return '鸟瞰和暂停漫游直接点击门扇，平开门与玻璃推拉门正常开合，拖动和右键保持原状，画面无门旁按钮';
+  });
+
   finished = true;
   flush();
 }
 
 main().catch(e => {
   // 兜底：main 自身异常也要留下可解析的结果
-  if (!CHECKS.length) record('runner', false, '运行器异常：' + ((e && e.message) || e));
+  record('runner', false, '运行器异常：' + ((e && e.message) || e));
   finished = true;
   flush();
 });

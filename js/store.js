@@ -12,10 +12,12 @@
   let WALLS = [], WINS = [], DOORS = [], SLIDES = [], ROOMS = [], MATS = {};
   let BOUNDS = App.plan.FALLBACK_PLAN.bounds;
   let planRev = 0;                     // 每次换方案 +1：3D 用它判断顶层几何要不要重建
+  let stateRev = 0;
   // PLAN 各字段同步成模块级别名；planRev 变化会让 3D 顶层重建
   function installPlan(plan){
     PLAN = plan; planRev++;
     ui.ceilingPreview = null;
+    ui.mepPreview = null;
     WALLS = plan.walls.map(w => {
       if (Array.isArray(w)) return w;
       const curve = App.geom.curvedSpan(w);
@@ -109,6 +111,7 @@
     s.dimensionMarks = App.dimensions.normalizeMarks(s.dimensionMarks);
     s.walk = normalizeWalk(s.walk);
     s.renders = (Array.isArray(s.renders) ? s.renders : readRenders()).filter(r => r && typeof r.url === 'string').slice(-30);
+    s.mep = App.mepModel.normalize(s.mep, PLAN, s);
     return s;
   }
   function load(){
@@ -119,7 +122,7 @@
   /* ======================= 状态 / 历史 / 存储 ======================= */
   let state;
   const ui = {tool:'select', sel:null, mA:null, mCur:null,
-    layers:{dims:true, labels:true, furn:true, grid:false, bearing:false, wallSnap:true}, ceilingPreview:null};
+    layers:{dims:true, labels:true, furn:true, grid:false, bearing:false, wallSnap:true}, ceilingPreview:null, mepPreview:null};
   const view = {x0:0, y0:0, s:.06};
   const undoStack = [], redoStack = [];
   let onProjectSave = () => {};
@@ -137,12 +140,17 @@
   const snap = () => JSON.stringify({plan: PLAN, state: {...state, renders: undefined, walk: undefined}});
   function restore(snapshot){
     let o; try { o = JSON.parse(snapshot); } catch(e){ return; }
+    stateRev++;
+    ui.mepPreview = null;
     if (o && o.plan && o.state){ const r = App.plan.sanitizePlan(o.plan); if (r.ok) installPlan(r.plan); state = fixState({...o.state, renders: state.renders, walk:state.walk}); }
     else if (o && Array.isArray(o.furniture)) state = fixState({...o, renders: state.renders, walk:state.walk});   // 兼容旧格式快照
   }
   function commit(before){
     App.placement.resolveAll(state);
+    state.mep = App.mepModel.reconcile(before, PLAN, state);
+    stateRev++;
     ui.ceilingPreview = null;
+    ui.mepPreview = null;
     undoStack.push(before);
     if (undoStack.length > 150) undoStack.shift();
     redoStack.length = 0;
@@ -159,6 +167,9 @@
     if (sel.kind === 'room') return !!App.plan.roomDef(sel.id);
     if (sel.kind === 'wall') return !!App.plan.wallOf(sel.id);
     if (sel.kind === 'window') return typeof sel.id === 'string' && /^win(0|[1-9]\d*)$/.test(sel.id) && Number(sel.id.slice(3)) < WINS.length;
+    if (sel.kind === 'mep-device') return state.mep.devices.some(device => device.id === sel.id);
+    if (sel.kind === 'mep-run') return state.mep.runs.some(run => run.id === sel.id);
+    if (sel.kind === 'mep-circuit') return state.mep.circuits.some(circuit => circuit.id === sel.id);
     return false;
   }
   function validateSel(){ if (ui.sel && !selOk(ui.sel)) ui.sel = null; }
@@ -178,6 +189,7 @@
     MATS: {get: () => MATS},
     BOUNDS: {get: () => BOUNDS},
     planRev: {get: () => planRev},
+    revision: {get: () => planRev + ':' + stateRev},
     state: {get: () => state, set: value => { state = value; }},
     onProjectSave: {get: () => onProjectSave, set: value => { onProjectSave = value; }},
   });

@@ -288,6 +288,7 @@
 
   function resetChatHistory(){
     cancelCeilingReply?.();
+    cancelMepReply?.();
     for (const {attachmentUrls} of chatState.msgs) for (const url of attachmentUrls || []) URL.revokeObjectURL(url);
     chatState.msgs.length = 0;
     chatEls.msgs.replaceChildren();
@@ -350,6 +351,7 @@
     chatEls.root.hidden = !onChat;
     App.core.$('#render').hidden = !onRender;
     App.core.$('#panel').hidden = !(which === 'props');
+    App.mepEditor?.syncPane(which);
     App.core.$('aside.right').classList.toggle('chattab', onChat);
     document.querySelectorAll('#ptabs [data-pane]').forEach(b => b.classList.toggle('on', b.dataset.pane === which));
     if (!onChat) chatEls.compose.classList.remove('is-dropping');
@@ -366,6 +368,7 @@
   async function buildChatContext(includeSceneImage){
     const sel = App.io.studio.getSelection();
     const plan = App.io.studio.getPlan(), state = editableChatState();
+    const revision = App.store.revision;
     const selF = sel.kind === 'furn' ? App.store.getF(sel.id) : null;
     const ceiling = App.ceilingEditor?.context();
     let roomId = ceiling?.roomId || (sel.kind === 'room' ? sel.id : (selF ? roomAtPoint(selF.cx, selF.cy) : null));
@@ -389,8 +392,8 @@
         } catch(e){}
       }
     }
-    const mode = App.io.studio.is3D() ? '3d' : App.ceilingEditor?.active() ? 'ceiling' : '2d';
-    const context = {mode, selection:sel.kind ? sel : null, ceilingSelection:ceiling || null, plan, state, view};
+    const mode = App.mepEditor?.active?.() ? 'mep' : App.io.studio.is3D() ? '3d' : App.ceilingEditor?.active() ? 'ceiling' : '2d';
+    const context = {mode, selection:sel.kind ? sel : null, ceilingSelection:ceiling || null, plan, state, view, revision};
     return [context, images];
   }
 
@@ -453,10 +456,65 @@
   }
 
   let cancelCeilingReply = null;
+  let cancelMepReply = null;
 
   const chatSceneChanged = context =>
     JSON.stringify(context.plan) !== JSON.stringify(App.io.studio.getPlan()) ||
     JSON.stringify(context.state) !== JSON.stringify(editableChatState());
+
+  async function previewMepReply(ops, bubble, context){
+    const {tr} = App.core;
+    let changes, preview;
+    try {
+      changes = App.io.mepChangesForOps(ops);
+      preview = App.io.studio.prepareMepEdit(changes);
+    } catch (error) {
+      chatMeta(bubble, error.message);
+      return;
+    }
+    cancelMepReply?.();
+    const sceneKey = App.projects.activeSceneKey;
+    if (App.io.studio.is3D()) await App.io.setView('2d');
+    if (App.projects.activeSceneKey !== sceneKey || App.store.revision !== context.revision || chatSceneChanged(context)){
+      chatMeta(bubble, tr('方案已改变，请基于当前方案重新生成水电修改。', 'The design changed. Generate the MEP edits again.'));
+      return;
+    }
+    await App.mepEditor?.open();
+    chatPane('chat');
+    if (App.core.narrow()) App.panel.drawer('panel', true);
+    App.store.ui.mepPreview = preview;
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const apply = document.createElement('button'), cancel = document.createElement('button');
+    apply.type = cancel.type = 'button';
+    apply.className = 'btn primary';
+    cancel.className = 'btn';
+    apply.textContent = tr('应用水电修改', 'Apply MEP changes');
+    cancel.textContent = tr('取消', 'Cancel');
+    actions.append(apply, cancel);
+    bubble.el.append(actions);
+    const discard = message => {
+      if (App.store.ui.mepPreview === preview) App.store.ui.mepPreview = null;
+      cancelMepReply = null;
+      actions.remove();
+      if (message) chatMeta(bubble, message);
+      App.draw2d.renderAll();
+    };
+    cancelMepReply = () => discard(tr('预览已关闭', 'Preview closed'));
+    cancel.onclick = cancelMepReply;
+    apply.onclick = () => {
+      if (App.projects.activeSceneKey !== sceneKey || App.store.ui.mepPreview !== preview ||
+          App.store.revision !== context.revision || chatSceneChanged(context)){
+        discard(tr('方案已改变，请基于当前方案重新生成水电修改。', 'The design changed. Generate the MEP edits again.'));
+        return;
+      }
+      discard();
+      const result = App.io.studio.applyOps([{op:'editScene', changes}]);
+      chatMeta(bubble, result.applied ? tr('已应用水电修改，可撤销', 'MEP changes applied. Undo is available.') : result.errors[0]);
+    };
+    App.draw2d.renderAll();
+    chatMeta(bubble, tr('正在预览水电修改', 'Previewing MEP changes'));
+  }
 
   function previewCeilingReply(changes, bubble, context, focus){
     const {tr} = App.core;
@@ -555,6 +613,13 @@
   function chatResult(r, bubble, context){
     const ops = Array.isArray(r.ops) ? r.ops : [];
     if (ops.length){
+      if (ops.some(App.io.hasMepChanges)){
+        if (context.revision !== App.store.revision || chatSceneChanged(context)){
+          chatMeta(bubble, App.core.tr('方案已改变，请基于当前方案重新生成水电修改。', 'The design changed. Generate the MEP edits again.'));
+          return;
+        }
+        return previewMepReply(ops, bubble, context);
+      }
       if (ops.some(op => op?.op === 'editScene') && chatSceneChanged(context)){
         chatMeta(bubble, App.core.tr('等待回复时方案已改变，请基于当前方案重发这条指令。',
           'The design changed while the assistant was working. Send the request again for the current design.'));
@@ -604,6 +669,7 @@
     const message = chatEls.in.value.trim();
     if (!message && !chatState.attachments.length) return;
     cancelCeilingReply?.();
+    cancelMepReply?.();
     const sceneKey = App.projects.activeSceneKey;
     const files = chatState.attachments.splice(0);
     resetChatDraft();
@@ -654,7 +720,7 @@
             const r = ev.result;
             const reply = typeof r.reply === 'string' && r.reply.trim() ? r.reply : acc;
             const m = ensure(); m.text = reply; m.el.innerHTML = mdLite(reply);
-            chatResult(r, m, context);
+            await chatResult(r, m, context);
             await chatFurniture(r.furniture, m, sceneKey);
             if (App.projects.activeSceneKey !== sceneKey) return;
             chatScroll();

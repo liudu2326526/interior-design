@@ -69,7 +69,9 @@
     edgeIndex=vertexIndex=0;holeIndex=-1;
   }
   function enter(id,kind,itemId){
+    App.mepEditor?.close();
     const was=active(); enabled=true;
+    App.store.ui.mode='ceiling';
     const furniture=selectedFurniture();
     const selectedRoom=App.store.ui.sel?.kind==='room'?App.store.ui.sel.id:furniture?.ceiling.roomId;
     setRoom(id||selectedRoom||roomId||firstRoom()?.id);
@@ -83,7 +85,7 @@
     if(App.io.is3D?.()){ await App.io.setView('2d'); if(App.io.is3D() || openingScene !== App.projects.activeSceneKey)return; }
     enter(id,kind,itemId);
   }
-  function close(){enabled=false;clearTool();syncView();}
+  function close(){enabled=false;if(App.store.ui.mode==='ceiling')App.store.ui.mode='plan';clearTool();syncView();}
   function syncView(){
     document.body.classList.toggle('ceiling-edit',active());
     App.draw2d.renderAll();

@@ -37,6 +37,7 @@
   /* ======================= 右侧面板 ======================= */
 
   function renderPanel(){
+    if (App.mepEditor?.active()){ App.mepEditor.renderInspector(); return; }
     App.furniturePlacementUI?.activePick();
     renderFab();
     const p = App.core.$('#panel');
@@ -106,14 +107,14 @@
     <kbd>点家具</kbd><span>选中后拖动移动；拖顶部圆点旋转、右下方块改尺寸</span>
     <kbd>工具条</kbd><span>选中后底部可旋转 / 复制 / 删除</span>
     <kbd>测量</kbd><span>按住拖出一条线，或依次点两点</span>
-    <kbd>3D 漫游</kbd><span>左下摇杆移动，拖动屏幕转向，点门旁按钮开关</span>
+    <kbd>3D 漫游</kbd><span>左下摇杆移动，拖动屏幕转向，点按附近的门扇</span>
   </div></section>`, `<section><h3>Touch Controls</h3><div class="kbd">
     <kbd>1-finger drag</kbd><span>Pan on empty space</span><kbd>2 fingers</kbd><span>Pinch to zoom, drag to pan</span>
     <kbd>Library</kbd><span>Tap to place at center, or hold and drag right to a spot</span>
     <kbd>Tap item</kbd><span>Drag to move; top dot rotates, bottom-right square resizes</span>
     <kbd>Toolbar</kbd><span>Bottom bar can rotate / duplicate / delete</span>
     <kbd>Measure</kbd><span>Hold and drag a line, or tap two points</span>
-    <kbd>3D walk</kbd><span>Joystick moves, drag to look, tap doors to open</span>
+    <kbd>3D walk</kbd><span>Joystick moves, drag to look, tap a nearby door leaf</span>
   </div></section>`) : ''}
   ${App.core.tr(`<section><h3>键盘快捷键</h3><div class="kbd">
     <kbd>拖拽</kbd><span>左侧家具拖入平面图</span><kbd>V</kbd><span>选择 / 移动</span><kbd>M</kbd><span>测量（Shift 水平/垂直）</span>

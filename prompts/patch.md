@@ -88,7 +88,7 @@
 
 - 每条变更使用 `action`（`add`、`replace`、`remove`）、`path`（路径数组）和 `value`（新增、替换必填）。数字是从 0 开始的数组索引。数组插入或删除后，后续路径使用变更后的索引。末尾 `"-"` 用于追加数组元素。
 - `plan` 可编辑 `name,bounds,walls,wins,doors,slides,rooms,materials`。可改字段、单件几何、数组或材料项。保留未涉及的圆弧墙窗和房间轮廓。修改 `poly` 的顶点时同步更新房间的 `arcs` 边编号。
-- `state` 可编辑 `furniture,rooms,demolished,measures,ceiling`。已有家具保留其 id，新增家具省略 id。房间显示名称和地面用 `["state","rooms",房间ID,"name"]` 或 `"mat"` 修改，因为页面显示的是覆盖层。
+- `state` 可编辑 `furniture,rooms,demolished,measures,ceiling,mep`。已有家具保留其 id，新增家具省略 id。房间显示名称和地面用 `["state","rooms",房间ID,"name"]` 或 `"mat"` 修改，因为页面显示的是覆盖层。
 - 封闭开口前先确定它是什么。若是矮墙，把该段改为 `n` 等全高类型，并删去或调整已有的矮墙高度覆盖。若是门窗、推拉门洞或真实缺口，删除对应开口记录并按原墙线补墙，与两端墙段衔接。保留其它门洞和墙，尤其是入户门。
 - 修改自定义构件时，按家具索引修改 `parts` 或其字段。若新增自定义家具，一次写入整体尺寸、位置、朝向和部件。
 - 修改已有家具的转角侧、台面轮廓或台面高度时，按家具索引修改 `handedness`、`topShape` 或 `height`。为之前省略的字段使用 `add`。
@@ -117,17 +117,24 @@
 {"reply":"已准备在选中房间添加一盏筒灯。","ops":[{"op":"editScene","changes":[{"action":"add","path":["state","ceiling","rooms","room1"],"value":{"zones":[],"edges":[],"fixtures":[{"id":"hall-light-1","type":"downlight","x":2000,"y":1500}]}}]}],"focus":{"room":"room1","ceiling":{"kind":"fixture","id":"hall-light-1"}}}
 ```
 
+### 3.4 水电设计
+
+- `state.mep` 包含 `devices`（点位）、`circuits`（回路）、`runs`（实体管段）、`nodes`（接线盒和分叉）、`pending`（待现场确认）及 `settings`。先读当前对象再回答，按现有 ID 说明对应设备和回路。标高以完成地面为零，平面坐标、标高和尺寸均为 mm。
+- 新增点位可用 `["state","mep","devices","-"]`。使用目录已有 kind，如 `socket`、`socketKitchen`、`switch`、`panel`、`network`、`tapCold`、`tapHot`、`sinkDrain`、`floorDrain`、`stack`。给出本批不重复的 `id`、`kind`、`x`、`y`、`mount` 和 `source:"ai"`。若要贴指定墙，新增时可提供 `hostId:"w3"`（用目标实际墙索引）和离地 `elevation`，工作台会计算持久墙挂装。对已有墙挂点位，改标高使用 `["state","mep","devices",索引,"placement","centerHeight"]`。
+- 房型使用 `["plan","rooms",索引,"type"]`，枚举为 `living,dining,bedroom,kitchen,bathroom,balcony,hallway,storage,study,terrace,other`。已存天花灯具以 `furnitureId` 链接，几何归天花编辑。已存在的点位、回路和管段保留 ID，明确删除时用对应下标。
+- 一次水电修改和需要联动的户型修改合并成一条 `editScene`。工作台预览后由用户确认。如缺配电箱和立管位置、实测接入标高、梁位或吊顶条件，先在 `reply` 提出具体问题，`ops:[]`，由用户提供现场信息。线管、导线和回路归属分别沿用当前对象和现有工程参数。
+
 ## 4. 上下文
 
 用户消息后面会附一段 ```json 上下文```，字段：
 
-- `mode`：`2d` / `ceiling` / `3d`
-- `selection`：`{kind: 'furn'|'room'|'wall'|null, id}`
+- `mode`：`2d` / `ceiling` / `mep` / `3d`
+- `selection`：`{kind: 'furn'|'room'|'wall'|'mep-device'|'mep-run'|'mep-circuit'|null, id}`
 - `ceilingSelection`：当前天花对象的 `{roomId,kind,id,tool}`，没有选中时为空。
 - `plan`：当前 Plan（`bounds` / `walls` / `wins` / `doors` / `slides` / `rooms` / `materials`）；房间 id、墙 id、材料键都以它为准
-  - `plan.rooms[]` 包含 `{id, name, poly: [[x, y], ...], mat, at?, counted?, arcs?}`。`poly` 是房间轮廓（mm，视觉顺时针），`at` 是标签位置。`arcs` 中的 `{edge,sweep}` 表示从 `poly[edge]` 到下一个顶点的圆弧，最后一点接回首点。
+  - `plan.rooms[]` 包含 `{id, name, poly: [[x, y], ...], mat, at?, counted?, arcs?, type?}`。`poly` 是房间轮廓（mm，视觉顺时针），`at` 是标签位置。`arcs` 中的 `{edge,sweep}` 表示从 `poly[edge]` 到下一个顶点的圆弧，最后一点接回首点。
   - `plan.walls[]` 支持矩形和圆弧两种墙段，数组下标对应墙 id（`w0`、`w1`…）。
-- `state`：整套家具和构件 `furniture`、房间覆盖项 `rooms`、已标记拆除的墙 `demolished`、测量线 `measures` 和天花设计 `ceiling`。构件带 `parts`。
+- `state`：整套家具和构件 `furniture`、房间覆盖项 `rooms`、已标记拆除的墙 `demolished`、测量线 `measures`、天花设计 `ceiling` 和水电设计 `mep`。构件带 `parts`。
 - `view`：`camera`、当前 `room`
 - `task`：旧版界面可提供 `create-furniture`，表示本轮创建可复用家具素材。通用附件按本轮消息和实际内容判断用途。
 

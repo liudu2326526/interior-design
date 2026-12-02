@@ -182,6 +182,12 @@ body.m3d .seg .btn[data-view="2d"]{color:var(--ink)}
 body.m3d .seg .pill{transform:translateX(84px)}
 body.busy .seg{pointer-events:none}
 body.m3d .only2d,body:not(.m3d) .only3d{display:none!important}
+#mep3dSystems[hidden]{display:none}
+.xray-tools .btn:disabled{opacity:.48;cursor:not-allowed}
+#ceilingXrayControl .range{min-height:28px;white-space:nowrap}
+#ceilingXrayTransparency{width:84px}
+#ceilingXrayTransparency:disabled{opacity:.48;cursor:not-allowed}
+#ceilingXrayValue{min-width:4ch;text-align:right;font-variant-numeric:tabular-nums}
 .only2d,.only3d{animation:fadeIn .45s ease both}
 @keyframes fadeIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 #plan{transition:opacity .45s ease,transform .45s ease}
@@ -196,10 +202,6 @@ main.is3d #view3d{opacity:1;visibility:visible;transition:opacity .45s ease}
 #walkOverlay h3{margin:0 0 6px}
 #walkOverlay p{margin:4px 0;color:var(--muted)}
 #walkStart{margin-top:10px}
-#walkDoorAction[hidden],#walkDoorAction kbd[hidden]{display:none}
-#walkDoorAction{position:absolute;left:0;top:0;z-index:4;min-height:44px;max-width:min(270px,62%);padding-inline:12px;font-size:14px}
-#walkDoorAction span{overflow:hidden;text-overflow:ellipsis}
-#walkDoorAction[data-locked="true"]{pointer-events:none}
 .walk-dialog{width:min(620px,calc(100% - 28px));max-width:none;max-height:calc(100vh - 28px);max-height:calc(100dvh - 28px);
   padding:0;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--ink);
   box-shadow:0 12px 38px rgba(40,30,20,.24);overflow:auto;overscroll-behavior:contain}
@@ -231,18 +233,6 @@ main.animating #hint3d{opacity:0}
 .rlabel{font-size:12px;font-weight:600;color:#2b2824;background:rgba(255,253,249,.9);border:1px solid var(--line);
   border-radius:12px;padding:2px 9px;white-space:nowrap;pointer-events:none}
 .rlabel small{font-weight:400;color:var(--muted);margin-left:4px}
-.door-control{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:3px 8px;
-  border:1px solid #cabbab;border-radius:999px;background:#fffdf9;color:#754326;
-  box-shadow:0 2px 7px rgba(43,40,36,.18);font-size:11px;font-weight:600;line-height:1.2;
-  white-space:nowrap;pointer-events:auto;cursor:pointer;touch-action:manipulation}
-.door-control[data-open="true"]{color:#64574a}
-.door-control:hover,.door-control:focus-visible{background:#f3e3d8;border-color:#aa6442;color:#703b22}
-.door-control:focus-visible{outline:2px solid #a25734;outline-offset:2px}
-.door-control i{position:relative;width:10px;height:13px;border:1px solid currentColor;border-radius:1px}
-.door-control i::before{content:"";position:absolute;inset:0 2px 0 0;background:currentColor;opacity:.24;transform-origin:left}
-.door-control[data-open="true"] i::before{transform:skewY(-20deg) scaleX(.72)}
-.door-control i::after{content:"";position:absolute;right:2px;top:5px;width:2px;height:2px;border-radius:50%;background:currentColor}
-@media (pointer:coarse){.door-control{min-height:44px;padding:4px 11px;font-size:12px}}
 #roomList{padding:0 10px 6px;display:grid;grid-template-columns:1fr;gap:4px}
 #roomList button{display:flex;flex-direction:column;width:100%;border:1px solid var(--line);background:#fff;padding:5px 8px;border-radius:7px;cursor:pointer;text-align:left;line-height:1.3}
 #roomList button:hover{background:#f2ece2}
@@ -913,6 +903,51 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
   .scheme-compare-column svg.zoomed{touch-action:none}
 }
 #ceilingMode.on{background:var(--accent);color:#fff}
+#mepMode.on{background:var(--accent);color:#fff}
+body.mep-edit #lib,body.mep-edit #lib3d,body.mep-edit #tools,body.mep-edit #fab,
+body.mep-edit #clearAll,body.mep-edit #panel{display:none}
+body.mep-edit #gFurn{opacity:.42}
+body.mep-edit #gLabels{opacity:.72}
+body.mep-edit #gDims [data-dim-mark]{pointer-events:none}
+body.mep-draw #plan{cursor:crosshair}
+#gMep [data-mep-device],#gMep [data-mep-run],#gMep [data-mep-finding]{cursor:pointer}
+#gMep [data-mep-vertex]{cursor:move}
+#mepLibrary,#mepInspector,#mepChecks{padding:10px 12px;color:var(--ink)}
+#mepLibrary h3,#mepInspector h3,#mepChecks h3{font-size:15px;margin:0 0 7px}
+#mepLibrary h4,#mepInspector h4,#mepChecks h4{position:static;padding:0;margin:0 0 7px;color:var(--ink);letter-spacing:0}
+.mep-section{padding:10px 0;border-bottom:1px solid var(--line)}
+.mep-section:first-child{padding-top:0}
+.mep-note{margin:5px 0;color:var(--muted);font-size:12px;line-height:1.5}
+.mep-actions,.mep-filters{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.mep-actions .btn,.mep-filters .btn{border:1px solid var(--line);white-space:normal}
+.mep-filters label,.mep-check-label{display:flex;align-items:center;gap:4px;font-size:12px;line-height:1.35}
+.mep-filters input,.mep-check-label input{margin:0;accent-color:var(--accent)}
+.mep-swatch{width:8px;height:8px;flex:none;border-radius:50%;background:var(--system-color)}
+#mepDeviceSearch,.mep-field input,.mep-field textarea,.mep-field select{
+  width:100%;min-width:0;padding:5px 6px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--ink)}
+.mep-field{display:grid;gap:4px;font-size:12px;min-width:0}
+.mep-field textarea{resize:vertical}
+.mep-fields,.mep-catalog-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.mep-fields .full{grid-column:1/-1}
+.mep-catalog-grid .btn{display:grid;justify-items:start;gap:3px;min-width:0;text-align:start;white-space:normal;
+  overflow-wrap:anywhere;border:1px solid var(--line);background:#fff;padding:6px}
+.mep-catalog-grid .btn.on{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
+.mep-catalog-grid .btn small{color:var(--muted)}
+.mep-catalog-name{display:flex;gap:5px;align-items:center}
+.mep-list{display:grid;gap:4px}
+.mep-list button{display:flex;justify-content:space-between;gap:4px;text-align:start;white-space:normal;width:100%;
+  border:1px solid var(--line);overflow-wrap:anywhere}
+.mep-list button small{flex:none}
+.mep-list button.on{background:var(--accent-soft);color:var(--ink);border-color:var(--accent)}
+.mep-card{padding:7px;border:1px solid var(--line);border-radius:7px;background:#fff;min-width:0;overflow-wrap:anywhere}
+.mep-card[data-severity="error"]{border-left:3px solid #a7342b}
+.mep-card[data-severity="warn"]{border-left:3px solid #a77027}
+.mep-card[data-severity="info"]{border-left:3px solid var(--teal)}
+.mep-card>.btn{width:100%;white-space:normal;text-align:start;padding:0;overflow-wrap:anywhere}
+.mep-card p{margin:4px 0}
+#mepHint{position:absolute;z-index:3;top:9px;left:50%;transform:translateX(-50%);width:max-content;max-width:88%;
+  border:1px solid var(--line);border-radius:7px;padding:5px 9px;background:var(--panel);box-shadow:0 2px 8px #30271915;font-size:12px}
+#mepLibrary[hidden],#mepInspector[hidden],#mepChecks[hidden],#mepHint[hidden]{display:none}
 #ceilingLibrary{display:none;padding:10px}
 #ceilingPresetChoices{border:1px solid var(--line);border-radius:8px;background:#fff;padding:9px}
 #ceilingPresetChoices .btn{border:1px solid var(--line);white-space:normal}
@@ -1015,8 +1050,26 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
           title="将当前漫游画面设为效果图的参考图" data-en-title="Use the current walkthrough view as the render reference"
           data-en="Capture reference (P)">拍参考图 (P)</button>
       </div>
+      <div class="grp only3d xray-tools" aria-label="3D 图层">
+        <button class="btn chip" id="showCeiling" type="button" aria-pressed="false" data-en="Ceiling"
+          title="显示或隐藏天花及灯具模型" data-en-title="Show or hide the ceilings and light fixture models">天花</button>
+        <button class="btn chip" id="showMepDevices" type="button" aria-pressed="false" data-en="MEP points"
+          title="显示或隐藏水电点位" data-en-title="Show or hide MEP points">水电</button>
+        <button class="btn chip" id="showMepRuns" type="button" aria-pressed="false" data-en="Pipes" disabled
+          title="显示或隐藏已绘制或生成的管线" data-en-title="Show or hide drawn or generated pipes">管线</button>
+      </div>
+      <div class="grp only3d" id="ceilingXrayControl">
+        <div class="range">
+          <label for="ceilingXrayTransparency" data-en="Transparency">透明度</label>
+          <input type="range" id="ceilingXrayTransparency" min="0" max="100" step="1" value="0" aria-valuetext="0%"
+            title="0% 为普通视图。调高可透视，单房间视图会自动返回鸟瞰。"
+            data-en-title="0% shows normal materials. Increase to see through surfaces and return from a single-room view.">
+          <span id="ceilingXrayValue" aria-hidden="true">0%</span>
+        </div>
+      </div>
       <button class="btn toolbar-standalone only2d" id="fit" title="适应窗口 (F)" data-en-title="Fit to window (F)" data-en="Fit">适应</button>
       <button id="ceilingMode" type="button" class="btn chip toolbar-standalone only2d" aria-pressed="false" data-en="Ceiling design">天花板设计</button>
+      <button id="mepMode" type="button" class="btn chip toolbar-standalone only2d" aria-pressed="false" data-en="MEP design">水电设计</button>
     </div>
     <button class="btn toolbar-standalone" id="toolbarMore" type="button" aria-expanded="false" aria-controls="toolbarOptions" data-en="More">更多</button>
     <div id="toolbarOptions">
@@ -1048,6 +1101,15 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
         <button class="btn chip on" data-t="furn" data-en="Furniture">家具</button>
         <button class="btn chip on" data-t="labels" data-en="Labels">房间名</button>
         <button class="btn chip" data-t="night" data-en="Night">夜景</button>
+      </div>
+      <div class="grp only3d" id="mep3dSystems" aria-label="3D 水电系统" hidden>
+        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="power" data-en="Power">强电</button>
+        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="lighting" data-en="Lighting">照明</button>
+        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="weak" data-en="Low voltage">弱电</button>
+        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="water" data-en="Water supply">给水</button>
+        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="drain" data-en="Drainage">排水</button>
+        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="gas" data-en="Gas points">燃气</button>
+        <select id="mep3dCircuit" aria-label="高亮水电回路" data-en-aria-label="Highlight circuit" hidden></select>
       </div>
       <div class="grp only3d"><label class="range"><span data-en="Sun">日照</span> <input type="range" id="sun" min="7" max="18" step=".25" value="10" style="width:84px"><span id="sunT">10:00</span></label></div>
       <div class="spacer"></div>
@@ -1111,6 +1173,19 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
       <div id="roomList"></div>
     </div>
     <section id="ceilingLibrary" aria-label="天花板设计工具"></section>
+    <section id="mepLibrary" aria-labelledby="mepLibraryTitle" hidden>
+      <section class="mep-section">
+        <h3 id="mepLibraryTitle" data-en="MEP design">水电设计</h3>
+        <div id="mepFilters" class="mep-filters"></div>
+      </section>
+      <section class="mep-section only2d">
+        <h4 data-en="Place a device">放置设备</h4>
+        <input id="mepDeviceSearch" type="search" aria-label="搜索水电设备" aria-controls="mepCatalog" placeholder="搜索水电设备" autocomplete="off">
+        <div id="mepCatalog"></div>
+      </section>
+      <section id="mepCommands" class="mep-section"></section>
+      <section id="mepCircuitList" class="mep-section"></section>
+    </section>
     <section id="lib" aria-labelledby="libTitle">
       <div class="lib-controls">
         <h4 id="libTitle" data-en="Furniture library">家具库</h4>
@@ -1145,6 +1220,7 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
       <g id="gMeasure" pointer-events="none"></g>
       <g id="gSel"></g>
       <g id="ceilingSketch"></g>
+      <g id="gMep"></g>
     </svg>
     <div id="view3d">
       <div id="walkOverlay"><div><h3 data-en="Walk mode">漫游模式</h3>
@@ -1153,7 +1229,6 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
         <p id="wo3"></p>
         <button class="btn primary" id="walkStart" type="button" data-en="Start walking">开始漫游</button>
       </div></div>
-      <button id="walkDoorAction" type="button" class="door-control" hidden><i aria-hidden="true"></i><span></span><kbd hidden>E</kbd></button>
       <div id="cross"></div>
       <div id="joy"><i></i></div>
       <button class="btn primary" id="walkExit" data-en="Exit walk">退出漫游</button>
@@ -1204,6 +1279,7 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
     </div>
     <div class="scalebar" id="scalebar"><span id="sbText">1 m</span><div class="bar" id="sbBar"></div></div>
     <div id="ceilingTask" hidden><span id="ceilingTaskHint" role="status"></span><button type="button" class="btn primary" id="ceilingFinish" data-en="Close shape">闭合</button><button type="button" class="btn" id="ceilingCancel" data-en="Finish">结束</button></div>
+    <div id="mepHint" role="status" hidden></div>
     <div class="modehint" id="modehint"></div>
     <section id="dimensionEditor" aria-labelledby="dimensionEditorTitle" hidden>
       <header><strong id="dimensionEditorTitle" data-en="Segment dimension">分段尺寸</strong>
@@ -1229,10 +1305,13 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
   <aside class="right" id="propertyPane">
     <div class="ptabs" id="ptabs">
       <button class="btn on" data-pane="props" data-en="Properties">属性</button>
+      <button class="btn" id="mepChecksTab" data-pane="mep-checks" data-en="Checks" hidden>校核</button>
       <button class="btn" data-pane="chat" data-en="Assistant">助手</button>
       <button class="btn" data-pane="render" data-en="Renders">效果图</button>
     </div>
     <div id="panel"></div>
+    <div id="mepInspector" hidden></div>
+    <div id="mepChecks" hidden></div>
     <div id="render" hidden>
       <div class="chat-off" id="renderOff"></div>
       <section class="rsec">
@@ -1467,7 +1546,7 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
 </dialog>
 
 <script src="./js/core.js?v=3"></script>
-<script src="./js/plan.js?v=5"></script>
+<script src="./js/plan.js?v=6"></script>
 <script src="./js/furniture-catalog.js?v=2"></script>
 <script src="./js/furniture-height.js?v=2"></script>
 <script src="./js/geom.js?v=9"></script>
@@ -1479,24 +1558,30 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
 <script src="./js/furniture-placement.js?v=2"></script>
 <script src="./js/window-height.js"></script>
 <script src="./js/window-furniture-review.js?v=1"></script>
-<script src="./js/store.js?v=7"></script>
-<script src="./js/dimension-calibration.js?v=5"></script>
-<script src="./js/draw2d.js?v=10"></script>
+<script src="./js/mep-catalog.js"></script>
+<script src="./js/mep-placement.js"></script>
+<script src="./js/mep-model.js"></script>
+<script src="./js/mep-network.js"></script>
+<script src="./js/mep-rules.js"></script>
+<script src="./js/store.js?v=8"></script>
+<script src="./js/dimension-calibration.js?v=6"></script>
+<script src="./js/draw2d.js?v=11"></script>
 <script src="./js/furniture-elevation.js?v=1"></script>
 <script src="./js/furniture-placement-ui.js?v=3"></script>
-<script src="./js/panel.js?v=12"></script>
-<script src="./js/interact.js?v=12"></script>
-<script src="./js/ceiling-editor.js?v=7"></script>
-<script src="./js/io.js?v=12"></script>
+<script src="./js/panel.js?v=13"></script>
+<script src="./js/interact.js?v=13"></script>
+<script src="./js/ceiling-editor.js?v=8"></script>
+<script src="./js/io.js?v=14"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
 <script src="./js/import.js?v=12"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
-<script src="./js/assistant.js?v=10"></script>
+<script src="./js/assistant.js?v=11"></script>
 <script src="./js/schemes-compare.js"></script>
 <script src="./js/schemes-ui.js"></script>
 <script src="./js/projects.js?v=16"></script>
 <script src="./js/tour.js?v=2"></script>
 <script src="./js/view3d-models.js?v=6"></script>
-<script src="./js/view3d.js?v=17"></script>
+<script src="./js/view3d.js?v=22"></script>
+<script src="./js/mep-editor.js?v=2"></script>
 </body>
 </html>

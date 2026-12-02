@@ -197,7 +197,7 @@
     const nice = [100,200,500,1000,2000,5000].find(v => v*App.store.view.s >= 60) || 5000;
     App.core.$('#sbBar').style.width = nice*App.store.view.s + 'px';
     App.core.$('#sbText').textContent = nice >= 1000 ? `${nice/1000} m` : `${nice} mm`;
-    App.draw2d.renderSel(); App.draw2d.renderMeasure(); App.dimensions.updateView(); App.draw2d.resizeMountedSymbols(); App.ceilingEditor?.renderSketch();
+    App.draw2d.renderSel(); App.draw2d.renderMeasure(); App.dimensions.updateView(); App.draw2d.resizeMountedSymbols(); App.ceilingEditor?.renderSketch(); App.mepEditor?.renderOverlay();
   }
   function fitView(){
     const W = App.core.svg.clientWidth, H = App.core.svg.clientHeight;
@@ -263,6 +263,7 @@
     const d = drag; drag = null; App.core.svg.classList.remove('panning');
     if (!d) return;
     if (d.kind === 'ceiling'){ App.ceilingEditor.endPointer(d, cancel); return; }
+    if (d.kind === 'mep'){ App.mepEditor.endPointer(d, cancel); return; }
     if (d.kind === 'measure'){
       if (cancel){ App.store.ui.mA = App.store.ui.mCur = null; App.draw2d.renderMeasure(); return; }
       if (d.moved && App.store.ui.mA && App.store.ui.mCur && Math.hypot(App.store.ui.mCur.x-App.store.ui.mA.x, App.store.ui.mCur.y-App.store.ui.mA.y) > 20){
@@ -303,7 +304,7 @@
       touches.set(e.pointerId, {x:e.clientX, y:e.clientY});
       App.core.svg.setPointerCapture(e.pointerId);
       if (touches.size >= 2){                    // 第二根手指落下：取消单指操作，进入双指缩放 / 平移
-        endDrag(!!drag?.original || ['measure','pan','dimension','ceiling'].includes(drag?.kind));
+        endDrag(!!drag?.original || ['measure','pan','dimension','ceiling','mep'].includes(drag?.kind));
         const {d, c} = pinchInfo();
         pinch = {d, c, s:App.store.view.s, px:App.store.view.x0 + c[0]/App.store.view.s, py:App.store.view.y0 + c[1]/App.store.view.s};
         return;
@@ -311,6 +312,12 @@
     }
     if (pinch) return;
     const p = toMM(e), t = e.target;
+    const mepDrag = App.mepEditor?.startPointer(e, p);
+    if (mepDrag){
+      drag = mepDrag;
+      App.core.svg.setPointerCapture(e.pointerId);
+      return;
+    }
     if (App.furniturePlacementUI?.activePick()){
       const elements = document.elementsFromPoint(e.clientX,e.clientY);
       const hosts = elements.map(node=>node.closest('#plan [data-fid]')?.dataset.fid).filter(Boolean);
@@ -386,6 +393,7 @@
     }
     const far = Math.hypot(e.clientX-drag.sx, e.clientY-drag.sy) >= App.core.TAP;
     if (drag.kind === 'ceiling'){ App.ceilingEditor.movePointer(drag,e,p,far); return; }
+    if (drag.kind === 'mep'){ App.mepEditor.movePointer(drag,p,far); return; }
     if (drag.kind === 'measure'){
       if (far) drag.moved = true;
       App.store.ui.mCur = snapPoint(p, e.shiftKey); App.draw2d.renderMeasure(); return;
@@ -476,6 +484,7 @@
     }
     if (mod && k === 'z'){ e.preventDefault(); e.shiftKey ? App.store.redo() : App.store.undo(); return; }
     if (mod && k === 'y'){ e.preventDefault(); App.store.redo(); return; }
+    if (App.mepEditor?.active() && App.mepEditor.key(e)) return;
     if (App.ceilingEditor?.active() && App.ceilingEditor.key(e)) return;
     if (mod && k === 'd'){ e.preventDefault(); duplicateSel(); return; }
     if (mod) return;
