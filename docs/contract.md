@@ -38,6 +38,8 @@ type Point = [x:number, y:number]
 type Rect = [x0:number, y0:number, x1:number, y1:number]
 type ArcBand = { from:Point, to:Point, sweep:number, thickness:number }
 type WallKind = 'e' | 'b' | 'n' | 'low'
+type RoomType = 'living' | 'dining' | 'bedroom' | 'kitchen' | 'bathroom' | 'balcony' |
+                'hallway' | 'storage' | 'study' | 'terrace' | 'other'
 
 type ElevationSource = "drawing" | "ai" | "user"
 type WindowLevels = {sill:number, head:number, sillSource:ElevationSource, headSource:ElevationSource}
@@ -55,7 +57,8 @@ type Plan = {
   doors: { name:string, rect:Rect, h:Point, c:Point, o:Point, len:number, entry?:boolean, head?:number }[],
   slides: { rect:Rect, v:boolean, head?:number }[],
   rooms: { id:string, name:string, poly:Point[], arcs?:{edge:number,sweep:number}[], mat:string, at?:Point, counted?:boolean,
-           outdoor?:true, bay?:{roomId?:string,openingEdges?:number[],sillHeight?:number} }[],
+           outdoor?:true, bay?:{roomId?:string,openingEdges?:number[],sillHeight?:number},
+           type?:RoomType, typeSource?:'user' }[],
   materials: Record<string, { name:string, price:number, sw:string }>
 }
 ```
@@ -83,6 +86,7 @@ type State = {
   dimensionMarks?: {id: string, axis: 'x' | 'y', a: DimensionAnchor, b: DimensionAnchor, original?: number}[],
   ceiling?: {version: 1, baseHeight: number, rooms: Record<roomId, CeilingRoom>},
   ceilingMeta?: DrawingCeilingMeta,
+  mep?: MepState,
   walk?: {recent: WalkPose[], views: {id: string, name: string, pose: WalkPose,
     scene?: {hour: number, night: boolean, furn: boolean}}[]},
   renders?: RenderRecord[]
@@ -114,6 +118,8 @@ type CeilingRoom = {
 台面摆放使用同一份家具 `placement` 数据。家具库标记可叠放物件及有可用顶面的桌柜。放置时检查底面、台面形状和已有物件，内置电视使用底座的占地，开源模型使用实际模型的平面外包尺寸。成功后拾取点和角度存为相对台面的值，台面移动、旋转或调整高度时随之更新。飘窗台使用所属区域和窗台标高，内嵌设备与门窗、墙挂、顶装按各自的位置规则编辑。
 
 `walk` 随当前方案保存。`recent` 在退出漫游时记录各漫游范围最近的相机位置和方向，`views` 用于兼容已有项目数据。`x`、`y` 沿用户型毫米坐标，`height` 用米，`yaw`、`pitch` 用弧度。编辑撤销保留漫游记录。漫游截图用作当前方案会话的效果图参考。
+
+`mep` 保存当前方案的水电设置、点位、回路、物理管段、连接节点和现场待确认项。旧方案缺字段时补空结构。墙挂点位引用 `Plan.wallMountIds` 的持久 ID，沿墙距离、安装侧和 `placement.centerHeight` 决定其位置。已关联的顶装灯具从 `furniture` 解析位置。管段的 `nodes[]` 使用毫米和本层完成面标高，`conductors[]` 记录实体线管中承载的导线。分系统筛选与透视是临时视图状态。字段定义见[水电设计规格](superpowers/specs/2026-12-02-mep-construction-design.md)。
 
 ### 2.1 项目存储与完整项目 JSON
 
@@ -198,7 +204,7 @@ codex 的最终回答必须是**一个 JSON 对象**（允许包在 ```json 围�
 ```
 
 - `action` 是 `add`、`replace` 或 `remove`。新增和替换带 `value`，路径里的数字代表从零起算的数组索引，末尾的 `"-"` 表示追加。
-- `plan` 支持名称、范围、墙体、门窗、推拉门、房间和材质。`state` 支持家具和构件（含 `parts`）、房间覆盖、拆墙记录、测量线和 `ceiling`。纯 `state.ceiling` 的助手改动在页面预览后由用户确认应用。
+- `plan` 支持名称、范围、墙体、门窗、推拉门、房间和材质。`state` 支持家具和构件（含 `parts`）、房间覆盖、拆墙记录、测量线、`ceiling` 和 `mep`。纯天花改动及包含水电的助手改动在页面预览后由用户确认应用。户型和水电的联动变更通过同一条 `editScene` 提交。
 - `placeFurniture` 将已有家具设为自由放置（`mode:"free", baseElevation`）、放在柜面（`mode:"surface",hostId`）、放在飘窗台（再加 `surface:"bay"`）或挂墙（`mode:"wall",hostId:"w0",centerHeight`）。可用同批 `addFurniture` 的唯一 ID 引用新电视。带挂装的批次作为一步提交和撤销，安装目标失效时整批还原。
 - 同一条 `editScene` 的变更按顺序对临时副本执行，整体校验后写入并可一次撤销。对话等待期间若方案又被编辑，此前生成的索引补丁会被拦截。
 
@@ -266,6 +272,8 @@ SSE 包含 `status`、`image`、`error` 和 `done` 事件。`image` 事件返回
 请求使用 `application/json`，包含当前 `plan`、`state` 的 `furniture`、`rooms`、`demolished` 以及 `dimensions`。每行尺寸包含 `axis`、标注线位置 `at`、几何锚点数组 `points: [{value, across}]`、`kind: 'overall' | 'chain' | 'manual'`，人工标注可附带 `original`。
 
 正常响应通过 `Content-Disposition` 下载 AutoCAD 2000 DWG（`AC1015`）。图形采用毫米和 1:1 模型空间，按用途分层。服务将经过校验的方案转换成 CAD 图形，并调用本机 `dxf2dwg`。转换器缺失返回 503，输入无效返回 422。
+
+水电出图沿用此地址。请求以 `scope:"mep"` 指定水电，`state` 同时传入 `mep`、完整 `furniture` 和 `ceiling`。指定 `stage:"draft"` 可出带草案标记的图纸。指定 `stage:"formal"` 时服务端按请求快照重新校核，阻塞项以 HTTP 422 返回。`format` 可选 `dwg`（默认）、`dxf` 和 `preview`。预览返回 `{sheets:[{id,title,width,height,svg}]}`。`sheets` 可选择点位草图 `points` 或专业图号 `E01` 至 `E05`、`P01` 至 `P03`，省略时出专业图纸集。
 
 ### `POST /api/ceiling-import` → JSON
 

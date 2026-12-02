@@ -61,6 +61,7 @@
 7. 有依据进行几何修正时，`fixed.plan` 给出完整、能被 `validatePlan` 接受的 Plan（schema 同 `plan-import.md` §2，至少一个房间）。用几何坐标体现尺寸修正，并在 `issues` 说明图纸依据。
 8. 给出修正结果时，`fixed.furniture` 包含完整的家具数组。没有家具时用 `[]`。家具字段与识别结果保持一致（`type`、`name`、`cx`、`cy`、`w`、`d`、`rot`，可选 `color` 等）。
 9. 首轮已保留开口，原图仍不足以判定门型时，在 `summary` 注明位置和待确认项。若没有其他明确偏差或标注矛盾，返回 `verdict:"match"`、`issues:[]`、`fixed:null`。若别处有明确可修正的问题，只在 `fixed` 修正有依据的差异，原有开口照录。
+10. 仅在原图标注或明确的固定用途提供证据时，填补或更正 `rooms[].type`。保留 `typeSource:"user"` 的人工确认值和该来源字段。
 
 ## 4. 输出
 

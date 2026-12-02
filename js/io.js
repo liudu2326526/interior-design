@@ -125,7 +125,7 @@
   const is3D = () => viewMode === '3d';
   const TIPS = () => App.core.COARSE
     ? {'2d':App.core.tr('点或拖动家具库添加 · 单指拖动平移 · 双指缩放 · 选中家具后底部工具条可旋转 / 复制 / 删除', 'Tap or drag from the library · 1 finger pans · pinch zooms · bottom bar rotates / duplicates / deletes'),
-       '3d':App.core.tr('单指旋转 · 双指缩放 / 平移 · 点家具或地面编辑 · 点门旁按钮开关', '1 finger orbits · 2 fingers zoom / pan · tap furniture or floor to edit · tap the door button')}
+       '3d':App.core.tr('单指旋转 · 双指缩放 / 平移 · 点家具或地面编辑 · 点按门扇', '1 finger orbits · 2 fingers zoom / pan · tap furniture or floor to edit · tap a door leaf')}
     : {'2d':App.core.tr('拖动左侧家具到平面图 · 滚轮缩放 · 拖动空白处平移 · T 切换 3D', 'Drag furniture onto the plan · scroll to zoom · drag empty space to pan · T for 3D'),
        '3d':App.core.tr('3D 场景与平面方案实时同步 · 右侧面板修改会立即生效 · T 返回 2D', '3D stays in sync with the plan · panel edits apply instantly · T for 2D')};
   async function setView(m){
@@ -145,6 +145,7 @@
     App.core.$('#tip').textContent = TIPS()[viewMode];
     switching = false; document.body.classList.remove('busy');
     App.ceilingEditor?.syncView();
+    App.mepEditor?.render();
     App.assistant.renderViewSync();
   }
   // 2D 房间面板 / 房间列表的「进入房间」：必要时先切 3D，再飞到室内机位
@@ -330,9 +331,37 @@
     return {ceiling, furniture, ceilingMeta:drawingCeilingMeta(source.ceilingMeta)};
   }
 
+  function preserveConfirmedRoomTypes(plan, previous, sameRoom = () => true){
+    const confirmed = new Map((previous?.rooms || []).filter(room => room.typeSource === 'user' && room.type)
+      .map(room => [room.id, room]));
+    for (const room of plan.rooms){
+      const prior = confirmed.get(room.id);
+      if (prior && sameRoom(prior, room)) Object.assign(room, {type:prior.type, typeSource:'user'});
+    }
+  }
+
+  // 跨识别版本只继承唯一且几何相同的墙。未能匹配的设备保留为待复核。
+  function preserveWallMountIds(plan, previous){
+    if (!previous?.wallMountIds) return;
+    const before = uniqueWallValues(previous.walls), after = uniqueWallValues(plan.walls);
+    const addresses = {...plan.wallMountIds}, assigned = new Set(Object.values(addresses));
+    for (const [address, id] of Object.entries(previous.wallMountIds)){
+      const wall = previous.walls[Number(address.slice(1))];
+      const key = spanKey(wall), next = after.get(key);
+      if (!wall || before.get(key) !== wall || !next || JSON.stringify(next) !== JSON.stringify(wall) || assigned.has(id)) continue;
+      const newAddress = 'w' + plan.walls.indexOf(next);
+      if (addresses[newAddress]) continue;
+      addresses[newAddress] = id;
+      assigned.add(id);
+    }
+    if (Object.keys(addresses).length) plan.wallMountIds = addresses;
+  }
+
   function snapshotFromRecognition(plan, furniture, {ceiling, ceilingMeta, fallbackSnapshot} = {}){
     const result = App.plan.sanitizePlan(plan);
     if (!result.ok) return null;
+    preserveConfirmedRoomTypes(result.plan, fallbackSnapshot?.plan);
+    preserveWallMountIds(result.plan, fallbackSnapshot?.plan);
     const recognized = drawingFurniture(furniture);
     const mounted = App.ceilingFurniture;
     let projected;
@@ -350,16 +379,25 @@
     if (previous) state.ceiling = previous.ceiling;
     const meta = previous ? previous.ceilingMeta : drawingCeilingMeta(ceilingMeta);
     if (meta) state.ceilingMeta = meta;
+    if (fallbackSnapshot?.state?.mep){
+      state.mep = App.core.deepCopy(fallbackSnapshot.state.mep);
+      state.mep = App.mepModel.reconcile(fallbackSnapshot, result.plan, state);
+    }
     return {version:2, plan:result.plan, state};
   }
 
   // 换方案：校验 → 安装 PLAN → 按新房间重建 state → 清越界拆除索引 / 无效选中 → 入撤销栈
   // opts.furniture：导入的家具；opts.clearFurniture：移除原有家具；opts.freshState：清除拆改、测量和房间覆盖项
   function applyPlan(plan, opts = {}){
-    const b = opts.history === false ? null : App.store.snap();
+    const before = App.store.snap();
     const res = App.plan.sanitizePlan(plan);
     if (!res.ok) return {ok:false, errors:res.errors};
     const old = App.store.PLAN;
+    if (!opts.freshState){
+      preserveConfirmedRoomTypes(res.plan, old, (prior, room) =>
+        room.typeSource !== 'user' && JSON.stringify([prior.poly, prior.arcs]) === JSON.stringify([room.poly, room.arcs]));
+      preserveWallMountIds(res.plan, old);
+    }
     const roomEdges = rooms => rooms.map(({id, poly, arcs}) => [id, poly, arcs]);
     const sameRooms = JSON.stringify(roomEdges(res.plan.rooms)) === JSON.stringify(roomEdges(old.rooms));
     const sameAnchors = JSON.stringify(res.plan.walls) === JSON.stringify(old.walls) && sameRooms;
@@ -378,10 +416,14 @@
       delete App.store.state.ceiling;
       delete App.store.state.ceilingMeta;
     }
-    if (opts.freshState){ App.store.state.demolished = []; App.store.state.measures = []; App.store.state.rooms = {}; }
+    if (opts.freshState){
+      App.store.state.demolished = []; App.store.state.measures = []; App.store.state.rooms = {};
+      delete App.store.state.mep;
+    }
     App.store.state = App.store.fixState(App.store.state);
     App.store.ui.sel = null; App.store.ui.mA = App.store.ui.mCur = null;
-    if (b !== null) App.store.commit(b);
+    if (opts.history !== false) App.store.commit(before);
+    else App.store.state.mep = App.mepModel.reconcile(before, res.plan, App.store.state);
     App.store.save();
     App.geom.buildDefs(); App.draw2d.renderDims(); App.draw2d.renderOpenings();
     App.draw2d.renderAll(); refit();
@@ -471,7 +513,7 @@
 
   const sceneFields = {
     plan: new Set(['name', 'bounds', 'walls', 'wins', 'windowHeights', 'doors', 'slides', 'openingModels', 'rooms', 'materials']),
-    state: new Set(['furniture', 'rooms', 'demolished', 'measures', 'ceiling']),
+    state: new Set(['furniture', 'rooms', 'demolished', 'measures', 'ceiling', 'mep']),
   };
   const planSpanGroups = {
     walls:{prefix:'w', fields:['wallMountIds']},
@@ -553,6 +595,16 @@
   }
 
   const ceilingChange = change => change?.path?.[0] === 'state' && change.path[1] === 'ceiling';
+  const roomTypeChange = path => path?.length === 4 && path[0] === 'plan' && path[1] === 'rooms' && path[3] === 'type';
+  const mepChange = change => (change?.path?.[0] === 'state' && change.path[1] === 'mep') || roomTypeChange(change?.path);
+  const hasMepChanges = op => op?.op === 'editScene' && Array.isArray(op.changes) && op.changes.some(mepChange);
+
+  function mepChangesForOps(ops){
+    if (!ops.every(op => op?.op === 'editScene' && Array.isArray(op.changes) && op.changes.length)){
+      throw new Error(App.core.tr('水电与户型联动需要使用同一组场景编辑操作。', 'Use a single set of scene edits for combined MEP and plan changes.'));
+    }
+    return ops.flatMap(op => op.changes);
+  }
 
   function validateCeiling(draft, rooms){
     if (!Object.hasOwn(draft, 'ceiling')) return App.ceilingModel.normalize(undefined, rooms);
@@ -584,20 +636,14 @@
     });
   }
 
-  function applySceneEdit(changes){
+  function checkSceneChanges(changes){
     if (!Array.isArray(changes) || !changes.length || changes.length > 200){
       throw new Error(App.core.tr('场景编辑需要 1 至 200 项改动', 'A scene edit needs 1 to 200 changes'));
     }
-    if (changes.every(ceilingChange)){
-      const ceiling = prepareCeilingEdit(changes);
-      const state = App.store.state;
-      const data = App.ceilingFurniture.split(ceiling,state.furniture,true,App.ceilingFurniture.current());
-      data.furniture = validateChangedCeilingItems(data, App.store.PLAN.rooms);
-      if (JSON.stringify(data.ceiling) === JSON.stringify(state.ceiling) &&
-          JSON.stringify(data.furniture) === JSON.stringify(state.furniture)) return null;
-      Object.assign(state,data);
-      return true;
-    }
+  }
+
+  function prepareSceneEdit(changes){
+    checkSceneChanges(changes);
     const draft = JSON.parse(App.store.snap());
     const priorCeiling = changes.some(ceilingChange) ? App.ceilingFurniture.current() : null;
     if (priorCeiling) draft.state.ceiling = App.core.deepCopy(priorCeiling);
@@ -611,6 +657,11 @@
       const previousItems=tracking && path.length<=3 && tracking.fields.some(field => draft.plan[field]) ? [...previous] : null;
       const replaced=group && path.length===3 && change.action==='replace' && previous?.[path[2]];
       patchSceneValue(draft,change);
+      if (roomTypeChange(path)){
+        const room = draft.plan.rooms[path[2]];
+        if (change.action === 'remove') delete room.typeSource;
+        else room.typeSource = 'user';
+      }
       if (!group) continue;
       if (path.length===2){
         const before=uniqueWallValues(previous), after=uniqueWallValues(draft.plan[group]);
@@ -745,6 +796,15 @@
           mount.side*=-1;
         }
       }
+      for (const device of (Array.isArray(stateDraft.mep?.devices) ? stateDraft.mep.devices : [])){
+        const mount=device?.placement;
+        if (mount?.kind !== 'wall' || mount.hostId !== id) continue;
+        const prior = App.store.state.mep.devices.find(item => item.id === device.id)?.placement;
+        if (mount.along === prior?.along && mount.side === prior?.side){
+          mount.along = Math.max(0, length - mount.along);
+          mount.side *= -1;
+        }
+      }
     }
     const combined = App.ceilingFurniture.split(stateDraft.ceiling, items, Boolean(priorCeiling), priorCeiling);
     combined.furniture = validateChangedCeilingItems(combined, plan.rooms);
@@ -756,12 +816,57 @@
     const selectedWall = App.store.ui.sel?.kind === 'wall' ? remapWall(App.store.ui.sel.id) : null;
     const dimensionMarks = App.dimensions.remapMarks(App.store.state.dimensionMarks, remapWall);
     const boundsChanged = JSON.stringify(plan.bounds) !== JSON.stringify(App.store.PLAN.bounds);
-    if (JSON.stringify(plan) !== JSON.stringify(App.store.PLAN)) App.store.installPlan(plan);
     const {renders, walk} = App.store.state;
-    App.store.state = App.store.fixState({...stateDraft, ...combined, measures, rooms, demolished, dimensionMarks, renders, walk});
+    const state = {...stateDraft, ...combined, measures, rooms, demolished, dimensionMarks, renders, walk};
+    if (changes.some(mepChange)){
+      if (Array.isArray(state.mep?.devices)){
+        const previousDevices = App.store.state.mep.devices;
+        const previousIds = new Set(previousDevices.map(device => device.id));
+        const requestedIds = new Set(state.mep.devices.map(device => device?.id));
+        const fixtures = new Set(state.furniture.map(item => item.id));
+        const removedLinks = previousDevices.filter(device => device.furnitureId && !requestedIds.has(device.id) &&
+          fixtures.has(device.furnitureId)).map(device => device.furnitureId);
+        if (removedLinks.length && (state.mep.linkOptOut === undefined || Array.isArray(state.mep.linkOptOut))){
+          state.mep.linkOptOut = [...new Set([...(state.mep.linkOptOut || []), ...removedLinks])];
+        }
+        state.mep.devices = state.mep.devices.map(device => {
+          if (!device || previousIds.has(device.id) || device.furnitureId || device.placement ||
+              !['wall', 'ceiling', 'floor'].includes(device.mount) || ![device.x, device.y].every(Number.isFinite)) return device;
+          return App.mepPlacement.place(plan, state, device);
+        });
+      }
+      state.mep = App.mepModel.validate(state.mep, plan, state);
+    }
+    return {plan, state, selectedWall, selectedWindow, selectedOpening, boundsChanged};
+  }
+
+  function prepareMepEdit(changes){
+    if (!Array.isArray(changes) || !changes.some(mepChange)){
+      throw new Error(App.core.tr('水电预览需要水电或房型改动。', 'The MEP preview needs MEP or room type changes.'));
+    }
+    const {plan, state} = prepareSceneEdit(changes);
+    state.mep = App.mepModel.reconcile(App.store.snap(), plan, state);
+    return {plan, state};
+  }
+
+  function applySceneEdit(changes){
+    checkSceneChanges(changes);
+    if (changes.every(ceilingChange)){
+      const ceiling = prepareCeilingEdit(changes);
+      const state = App.store.state;
+      const data = App.ceilingFurniture.split(ceiling,state.furniture,true,App.ceilingFurniture.current());
+      data.furniture = validateChangedCeilingItems(data, App.store.PLAN.rooms);
+      if (JSON.stringify(data.ceiling) === JSON.stringify(state.ceiling) &&
+          JSON.stringify(data.furniture) === JSON.stringify(state.furniture)) return null;
+      Object.assign(state,data);
+      return true;
+    }
+    const {plan, state, selectedWall, selectedWindow, selectedOpening, boundsChanged} = prepareSceneEdit(changes);
+    if (JSON.stringify(plan) !== JSON.stringify(App.store.PLAN)) App.store.installPlan(plan);
+    App.store.state = App.store.fixState(state);
     if (App.store.ui.sel?.kind === 'wall') App.store.ui.sel = selectedWall ? {kind:'wall', id:selectedWall} : null;
     if (App.store.ui.sel?.kind === 'window') App.store.ui.sel = selectedWindow ? {kind:'window',id:selectedWindow} : null;
-    if (openingId) App.store.ui.sel = selectedOpening ? {kind:'opening',id:selectedOpening} : null;
+    if (App.store.ui.sel?.kind === 'opening') App.store.ui.sel = selectedOpening ? {kind:'opening',id:selectedOpening} : null;
     App.store.validateSel();
     if (boundsChanged) refit();
     return true;
@@ -875,8 +980,13 @@
 
   // 一批操作整体作为一个撤销步骤；未知 id 跳过不抛错，返回 {applied, skipped, errors}
   function applyOps(ops){
-    const list = Array.isArray(ops) ? ops : [], res = {applied:0, skipped:0, errors:[]};
+    let list = Array.isArray(ops) ? ops : [];
+    const res = {applied:0, skipped:0, errors:[]};
     if (!list.length) return res;
+    if (list.some(hasMepChanges)){
+      try { list = [{op:'editScene', changes:mepChangesForOps(list)}]; }
+      catch(error){ return {applied:0, skipped:list.length, errors:[error.message]}; }
+    }
     const b = App.store.snap();
     const atomicPlacement=list.some(op=>op?.op==='placeFurniture');
     const previousSelection=App.store.ui.sel;
@@ -911,6 +1021,7 @@
     applyPlan,
     applyOps,
     prepareCeilingEdit,
+    prepareMepEdit,
     getSelection: () => App.store.ui.sel ? {kind:App.store.ui.sel.kind, id:App.store.ui.sel.id} : {kind:null, id:null},
     select: sel => App.interact.select(sel),
     flyToRoom(id){ if (is3D() && App.view3d?.flyToRoom){
@@ -930,6 +1041,7 @@
 
   Object.assign(App.io, {
     download, dataURLBlob, is3D, TIPS, setView, studioEnterRoom, toggleFullscreen, syncFullscreen,
+    hasMepChanges, mepChangesForOps,
     drawingFurniture, drawingCeilingMeta, snapshotFromRecognition, applyPlan, loadPlanFile, hasStoredPlan, hydrateDefaultPlan, refit, studio,
   });
 })();

@@ -33,20 +33,20 @@
   const PC = () => App.store.PLAN ? {x: App.store.PLAN.bounds.x + App.store.PLAN.bounds.w/2, y: App.store.PLAN.bounds.y + App.store.PLAN.bounds.h/2} : {x:6000, y:5300};
   const wx = x => (x - PC().x) / 1000, wz = y => (y - PC().y) / 1000, M = v => v / 1000;
   const SW = () => stage.clientWidth, SH = () => stage.clientHeight;
-  const opt = {cut:2.8, furn:true, labels:true, night:false, hour:10, mode:'orbit'};
+  const opt = {cut:2.8, furn:true, labels:true, night:false, hour:10, mode:'orbit', transparency:0,
+    ceiling:null, mepDevices:false, mepRuns:false};
 
   let inited = false, active = false, raf = 0, anim = null, fly = null, wholeView = null;
   let renderer, labelRenderer, scene, camera, orbit, walkCtl, hemi, sun, ground, glassMat, wallMat, capMat, frameMat;
-  let archFloor, archUp, furnG, labelG, doorG, lampG, ceilingG, colliders = [], selKey = null, selHelper = null;
+  let archFloor, archUp, furnG, labelG, lampG, ceilingG, mepG, colliders = [], selKey = null, selHelper = null;
   let attachedBays = [];
-  let sigArch = '', sigFurn = '', sigLabels = '', grow = 1, furnGrow = 1;
+  let sigArch = '', sigFurn = '', sigLabels = '', sigMep = '', grow = 1, furnGrow = 1;
+  const xrayMats = new Map(), xrayMeshes = new Map();
+  const mepGroups = new Map(), mepSystemsOff = new Set();
+  let mepCircuit = null, captureView = false, archBuilds = 0;
   const doors = [], keys = {};
-  let doorPlanRev = -1, lastDoorVisibility = -Infinity;
-  const WALK_DOOR_REACH=.9, WALK_DOOR_RELEASE=1;
-  const walkDoorButton=App.core.$('#walkDoorAction');
-  const walkPauseControls=[App.core.$('#walkStart')], walkTouchControls=[App.core.$('#joy'),App.core.$('#walkExit')];
-  const walkControlRects=[];
-  let walkDoor=null, doorButtonHalfWidth=56, doorButtonHalfHeight=24;
+  let doorPlanRev = -1;
+  const WALK_DOOR_REACH=.9;
 
   /* ======================= 初始化 ======================= */
   function init(){
@@ -100,22 +100,29 @@
 
     const pm = new THREE.PMREMGenerator(renderer); envTex = pm.fromScene(new RoomEnvironment(), .04).texture; pm.dispose();
     glassMat = new THREE.MeshPhysicalMaterial({color:0xcfe6ef, roughness:.05, transparent:true, opacity:.28, depthWrite:false, side:THREE.DoubleSide});
-    wallMat = mat('#ffffff', {roughness:.93}); capMat = mat('#34312d', {roughness:.9}); frameMat = mat('#5d6166', {roughness:.5, metalness:.4});
+    wallMat = mat('#ffffff', {roughness:.93}, 'wall'); capMat = mat('#34312d', {roughness:.9}, 'wall');
+    frameMat = mat('#5d6166', {roughness:.5, metalness:.4});
 
     archFloor = new THREE.Group(); archUp = new THREE.Group(); furnG = new THREE.Group(); labelG = new THREE.Group();
-    doorG = new THREE.Group(); lampG = new THREE.Group(); ceilingG = new THREE.Group();
-    scene.add(archFloor, archUp, furnG, labelG, doorG, lampG, ceilingG);
+    lampG = new THREE.Group(); ceilingG = new THREE.Group(); mepG = new THREE.Group();
+    mepG.visible = false;
+    scene.add(archFloor, archUp, furnG, labelG, lampG, ceilingG, mepG);
 
     const cv = renderer.domElement; let downAt = null, look = null;
     cv.addEventListener('pointerdown', e => {
-      downAt = [e.clientX, e.clientY]; App.panel.closeDrawers();
-      if (touchWalk && !look){ look = {id:e.pointerId, x:e.clientX, y:e.clientY}; cv.setPointerCapture(e.pointerId); }
+      if (e.isPrimary) downAt = {id:e.pointerId,x:e.clientX,y:e.clientY};
+      App.panel.closeDrawers();
+      if (touchWalk && !look && e.isPrimary && e.button === 0){ look = {id:e.pointerId, x:e.clientX, y:e.clientY}; cv.setPointerCapture(e.pointerId); }
     });
     cv.addEventListener('pointermove', e => {
+      if (downAt?.id === e.pointerId && Math.hypot(e.clientX-downAt.x,e.clientY-downAt.y) > App.core.TAP) downAt = null;
       if (!touchWalk || !look || e.pointerId !== look.id) return;
       lookBy(e.clientX - look.x, e.clientY - look.y); look.x = e.clientX; look.y = e.clientY;
     });
-    cv.addEventListener('pointercancel', e => { if (look?.id === e.pointerId) look = null; });
+    cv.addEventListener('pointercancel', e => {
+      if (look?.id === e.pointerId) look = null;
+      if (downAt?.id === e.pointerId) downAt = null;
+    });
 
     // 沿首次命中的标高拖动家具；顶装件继续沿可见安装面移动。
     // 在父元素上用捕获阶段监听，赶在 OrbitControls 之前关掉它，避免同时旋转镜头
@@ -184,11 +191,12 @@
     cv.addEventListener('pointerup', endF); cv.addEventListener('pointercancel', endF);
 
     cv.addEventListener('pointerup', e => {
-      const tap = downAt && Math.hypot(e.clientX-downAt[0], e.clientY-downAt[1]) <= App.core.TAP;
-      downAt = null;
-      if (look?.id === e.pointerId){
-        look = null;
-        if (tap){ const h=pick(e); if (h?.door && nearbyWalkDoor(false,h.door)) toggleDoor(h.door); }
+      const startedHere = downAt?.id === e.pointerId;
+      const tap = startedHere && Math.hypot(e.clientX-downAt.x,e.clientY-downAt.y) <= App.core.TAP;
+      if (startedHere) downAt = null;
+      if (look?.id === e.pointerId) look = null;
+      if (opt.mode === 'walk'){
+        if (tap && e.button === 0 && !walkCtl.isLocked) toggleWalkDoor(pick(e)?.door);
         return;
       }
       if (anim || opt.mode !== 'orbit' || !tap) return;
@@ -217,6 +225,10 @@
         if (fly) fly.B = fitted;
         else setPose(fitted);
       }
+      if (active){
+        renderer.render(scene, camera);
+        labelRenderer.render(scene, camera);
+      }
     }).observe(stage);
     bindUI();
   }
@@ -224,8 +236,8 @@
   /* ======================= 材质 ======================= */
   const matCache = new Map();
   let envTex = null, envK = 1;
-  function mat(color, o = {}){
-    const key = color + JSON.stringify(o);
+  function mat(color, o = {}, scope = ''){
+    const key = scope + ':' + color + JSON.stringify(o);
     if (!matCache.has(key)){
       const m = new THREE.MeshStandardMaterial({color, roughness:.7, ...o});
       // 金属 / 光滑表面挂环境反射，墙面等哑光材质不挂，避免整体变亮
@@ -484,15 +496,54 @@
     });
     g.clear();
   }
+  function watchXray(mesh, kind){
+    const {material} = mesh;
+    for (const m of Array.isArray(material) ? material : [material]){
+      if (!xrayMats.has(m)) xrayMats.set(m, {kind, transparent:m.transparent, opacity:m.opacity, depthWrite:m.depthWrite, side:m.side});
+    }
+    xrayMeshes.set(mesh, {kind, castShadow:mesh.castShadow});
+    return mesh;
+  }
+
+  function activeTransparency(){
+    return !captureView && opt.mode === 'orbit' && !roomView.id ? opt.transparency : 0;
+  }
+
+  function applyTransparency(transparency = activeTransparency()){
+    if (!inited) return;
+    const throughFloor = transparency > 0 && [...mepGroups.values()].some(layer => layer.belowFloor);
+    // 有地面下管段时，由透明度揭开完成层，保持管段的原标高。
+    const usesXray = kind => kind === 'floor' ? throughFloor : transparency > 0;
+    const ceilingOpacity = 100 - transparency;
+    for (const [material, original] of xrayMats){
+      const through = usesXray(original.kind);
+      const transparent = through || original.transparent;
+      const side = through && original.kind === 'ceiling' ? THREE.DoubleSide : original.side;
+      if (material.transparent !== transparent || material.side !== side){
+        material.transparent = transparent;
+        material.side = side;
+        material.needsUpdate = true;
+      }
+      const opacity = original.kind === 'ceiling' ? ceilingOpacity : ceilingOpacity + 4;
+      material.opacity = through ? Math.min(opacity,100) / 100 : original.opacity;
+      material.depthWrite = through ? false : original.depthWrite;
+    }
+    for (const [mesh, original] of xrayMeshes) mesh.castShadow = !usesXray(original.kind) && original.castShadow;
+    ground.visible = !throughFloor;
+    updateCeilingVisibility();
+    updateMepVisibility();
+    if (opt.night) updateRoomLights(true);
+  }
+
   function wallBox([x0, y0, x1, y1], yb, yt, m){
     if (yt <= yb) return;
     const o = new THREE.Mesh(new THREE.BoxGeometry(M(x1-x0), yt-yb, M(y1-y0)), m || [wallMat, wallMat, capMat, wallMat, wallMat, wallMat]);
-    o.position.set(wx((x0+x1)/2), (yb+yt)/2, wz((y0+y1)/2)); o.castShadow = o.receiveShadow = true; archUp.add(o);
+    o.position.set(wx((x0+x1)/2), (yb+yt)/2, wz((y0+y1)/2)); o.castShadow = o.receiveShadow = true; archUp.add(watchXray(o, 'wall'));
     // 漫游辅助：墙体棱线 + 踢脚线，让相邻墙面、墙角一眼可分（仅漫游模式显示）
-    const ln = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry), edgeMat); ln.position.copy(o.position); ln.userData.walkOnly = true; ln.visible = opt.mode === 'walk'; archUp.add(ln);
+    const ln = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry), edgeMat); ln.position.copy(o.position); ln.userData.walkOnly = true; ln.visible = opt.mode === 'walk'; archUp.add(watchXray(ln, 'wall'));
     if (yb <= .001){
       const p = o.geometry.parameters, sh = Math.min(.12, yt), sk = new THREE.Mesh(new THREE.BoxGeometry(p.width + .02, sh, p.depth + .02), skirtMat);
-      sk.position.set(o.position.x, sh/2, o.position.z); sk.userData.walkOnly = true; sk.visible = opt.mode === 'walk'; archUp.add(sk);
+      sk.position.set(o.position.x, sh/2, o.position.z); sk.userData.walkOnly = true; sk.visible = opt.mode === 'walk'; archUp.add(watchXray(sk, 'wall'));
     }
     return o;
   }
@@ -512,14 +563,16 @@
     if (top <= bottom) return;
     const solid = curvedSolid(curve, curve.thickness, bottom, top, [capMat, wallMat]);
     solid.castShadow = solid.receiveShadow = true;
+    watchXray(solid, 'wall');
     // 圆弧采样之间的细小折线不作为漫游时的墙体棱线。
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(solid.geometry, 30), edgeMat);
     edges.position.copy(solid.position);
     edges.userData.walkOnly = true; edges.visible = opt.mode === 'walk';
-    archUp.add(edges);
+    archUp.add(watchXray(edges, 'wall'));
     if (bottom <= .001){
       const skirt = curvedSolid(curve, curve.thickness + 20, 0, Math.min(.12, top), skirtMat);
       skirt.userData.walkOnly = true; skirt.visible = opt.mode === 'walk';
+      watchXray(skirt, 'wall');
     }
   }
   function curvedWindow(curve, sill, head, top){
@@ -675,56 +728,9 @@
     for (const part of fallback) part.visible=!model.visible;
   }
 
-  function doorLabel(door){
-    const action = door.open ? App.core.tr('关门','Close door') : App.core.tr('开门','Open door');
-    const label = `${action} · ${door.name ? App.core.nm(door.name) : App.core.tr('推拉门','Sliding door')}`;
-    return {action,label};
-  }
-  function labelDoor(door){
-    const {action,label}=doorLabel(door), button=door.marker.element;
-    door.text.textContent = action;
-    button.dataset.open = String(door.open);
-    button.title = label;
-    button.setAttribute('aria-label', label);
-  }
-  function toggleDoor(door){
-    door.open = !door.open;
-    labelDoor(door);
-    if (walkDoor===door) showWalkDoor(door);
-  }
-  function showWalkDoor(door){
-    walkDoor=door;
-    if (!door){
-      if (!walkDoorButton.hidden){
-        walkDoorButton.hidden=true;
-        delete walkDoorButton.dataset.doorKey;
-      }
-      return;
-    }
-    const locked=walkCtl.isLocked;
-    const {label}=doorLabel(door);
-    if (walkDoorButton.dataset.doorKey===door.key && walkDoorButton.dataset.open===String(door.open) &&
-        walkDoorButton.dataset.locked===String(locked) && walkDoorButton.getAttribute('aria-label')===label) return;
-    walkDoorButton.querySelector('span').textContent=label;
-    walkDoorButton.dataset.doorKey=door.key;
-    walkDoorButton.dataset.open=String(door.open);
-    walkDoorButton.dataset.locked=String(locked);
-    walkDoorButton.querySelector('kbd').hidden=!locked;
-    walkDoorButton.setAttribute('aria-label',label);
-    walkDoorButton.hidden=false;
-    doorButtonHalfWidth=walkDoorButton.offsetWidth/2+3;
-    doorButtonHalfHeight=walkDoorButton.offsetHeight/2+3;
-  }
-  function addDoor({key, name, open, rect, height, move, blocks}){
-    const button = document.createElement('button');
-    button.type = 'button'; button.className = 'door-control';
-    const icon = document.createElement('i'), text = document.createElement('span');
-    icon.setAttribute('aria-hidden', 'true'); button.append(icon, text);
-    const marker = new CSS2DObject(button);
-    marker.position.set(wx((rect[0]+rect[2])/2), Math.max(.12, height - .12), wz((rect[1]+rect[3])/2));
-    marker.center.y = .85;
-    marker.visible = false;
-    marker.renderOrder = 1;
+  function toggleDoor(door){ door.open = !door.open; }
+
+  function addDoor({key, open, rect, height, move, blocks}){
     const x0=wx(rect[0]),x1=wx(rect[2]),z0=wz(rect[1]),z1=wz(rect[3]);
     const horizontal=x1-x0>=z1-z0, start=horizontal ? x0 : z0, end=horizontal ? x1 : z1;
     const across=horizontal ? (z0+z1)/2 : (x0+x1)/2;
@@ -738,11 +744,9 @@
       const offset=(end-start)*.47*i/count;
       anchors.push(point(center-offset),point(center+offset));
     }
-    const door = {key, name, open, opening, anchors, walkPoint:new THREE.Vector3(), marker, text, progress:Number(open), move, blocks};
+    const door = {key, open, opening, anchors, progress:Number(open), move, blocks};
     move(door.progress);
-    labelDoor(door);
-    button.onclick = () => toggleDoor(door);
-    doors.push(door); doorG.add(marker);
+    doors.push(door);
     return door;
   }
 
@@ -786,7 +790,7 @@
     const geo=new THREE.BufferGeometry();
     geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
     geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,4));geo.setIndex(indices);
-    const wash=new THREE.Mesh(geo,ceilingJointMat);wash.renderOrder=panel.renderOrder+1;panel.add(wash);
+    const wash=new THREE.Mesh(geo,ceilingJointMat);wash.renderOrder=panel.renderOrder+1;panel.add(watchXray(wash, 'ceiling'));
   }
   function surfaceMesh(zone,top,room,index){
     const {poly,holes,color}=zone, bottom=M(zone.height), rise=Math.max(.001,top-bottom);
@@ -810,7 +814,7 @@
       shades.fill(shade,i*3,i*3+3);
     }
     geometry.setAttribute('color',new THREE.BufferAttribute(shades,3));
-    const panel=new THREE.Mesh(geometry,mat(color,{vertexColors:true,roughness:.91,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-index-1}));
+    const panel=new THREE.Mesh(geometry,mat(color,{vertexColors:true,roughness:.91,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-index-1}, 'ceiling'));
     panel.position.y=bottom; panel.receiveShadow=true; panel.renderOrder=index+1;
     if(rise>.004){
       ceilingJoints(panel,poly,false,room.poly,rise,floating);
@@ -818,15 +822,15 @@
     }
     if(floating){
       const [x0,y0,x1,y1]=App.geom.bbox(poly), gap=rise-thickness;
-      const stem=mat('#858b8b',{roughness:.57,metalness:.4});
+      const stem=mat('#858b8b',{roughness:.57,metalness:.4}, 'ceiling');
       for(const u of [.24,.76]) for(const v of [.24,.76]){
         const x=x0+(x1-x0)*u, y=y0+(y1-y0)*v;
         if(!App.assistant.pointInPoly(x,y,poly)||holes.some(h=>App.assistant.pointInPoly(x,y,h)))continue;
         const hanger=new THREE.Mesh(new THREE.CylinderGeometry(.006,.006,gap,8),stem);
-        hanger.position.set(wx(x),thickness+gap/2,wz(y)); panel.add(hanger);
+        hanger.position.set(wx(x),thickness+gap/2,wz(y)); panel.add(watchXray(hanger, 'ceiling'));
       }
     }
-    return panel;
+    return watchXray(panel, 'ceiling');
   }
   function warmLight(kelvin){
     // Visual white balance anchors for warm, neutral daylight and cool-white lamps.
@@ -834,8 +838,8 @@
     return k<=5000 ? new THREE.Color('#ffac61').lerp(new THREE.Color('#fff6e8'),(k-1800)/3200)
       : new THREE.Color('#fff6e8').lerp(new THREE.Color('#c4d9ff'),(k-5000)/5000);
   }
-  function lens(color,brightness=1){
-    const key=color+':'+brightness;
+  function lens(color,brightness=1,scope=''){
+    const key=scope+':'+color+':'+brightness;
     if (!lensMaterials.has(key)){
       const m=new THREE.MeshStandardMaterial({color,emissive:color,roughness:.45});
       m.userData.brightness=brightness;
@@ -1054,7 +1058,7 @@
     const points=ceilingModel.edgePoints(surface,edge.edge);
     const width=M(edge.width), depth=M(edge.depth), mount=base-M(zone?.drop||0);
     const sign=(isClockwise(ceilingModel.outline(surface)) ? 1 : -1)*(edge.hole!=null ? -1 : 1);
-    const cove=edge.type==='cove', material=cove ? lens(edge.color,.65) : mat(edge.color,{roughness:.75});
+    const cove=edge.type==='cove', material=cove ? lens(edge.color,.65,'ceiling') : mat(edge.color,{roughness:.75}, 'ceiling');
     const spans=[]; let totalLength=0;
     for (let i=1;i<points.length;i++){
       const [a,b]=[points[i-1],points[i]], dx=M(b[0]-a[0]), dz=M(b[1]-a[1]);
@@ -1063,17 +1067,17 @@
       strip.position.set(wx((a[0]+b[0])/2)-sign*dz/len*width/2,mount,wz((a[1]+b[1])/2)+sign*dx/len*width/2);
       strip.rotation.y=-Math.atan2(dz,dx); group.add(strip);
       if (cove){
-        const liner=mat('#c3b9a6');
+        const liner=mat('#c3b9a6', {}, 'ceiling');
         for (const side of [-1,1]){
           const lip=new THREE.Mesh(new THREE.BoxGeometry(len,depth,width*.12),liner);
-          lip.position.set(0,-depth/2,side*width*.44); strip.add(lip);
+          lip.position.set(0,-depth/2,side*width*.44); strip.add(watchXray(lip, 'ceiling'));
         }
         const led=new THREE.Mesh(new THREE.BoxGeometry(len,.003,width*.70),material);
-        led.position.y=-Math.max(.003,depth*.22); strip.add(led);
+        led.position.y=-Math.max(.003,depth*.22); strip.add(watchXray(led, 'ceiling'));
         spans.push({a,b,len,start:totalLength}); totalLength+=len;
       }else{
         const trim=new THREE.Mesh(new THREE.BoxGeometry(len,depth,width),material);
-        trim.position.y=-depth/2; strip.add(trim);
+        trim.position.y=-depth/2; strip.add(watchXray(trim, 'ceiling'));
       }
     }
     // Sample by arclength so curved and long coves wash the wall along their length.
@@ -1094,10 +1098,10 @@
     group.userData.room=def.id; group.userData.height=h; group.userData.footprint=def.poly; ceilingG.add(group);
     if (!openAir){
       const geom=new THREE.ShapeGeometry(shapeOf(def.poly,true)); geom.rotateX(Math.PI/2);
-      const original=new THREE.Mesh(geom,mat(design.color || ceilingModel.defaultColor,{roughness:.97}));
+      const original=new THREE.Mesh(geom,mat(design.color || ceilingModel.defaultColor,{roughness:.97}, 'ceiling'));
       original.userData.baseCeiling=true;
       if(design.finish) original.userData.finish=design.finish;
-      original.position.y=h; group.add(original);
+      original.position.y=h; group.add(watchXray(original, 'ceiling'));
     }
     ceilingModel.shapes(data,def).forEach((shape,i)=>{
       const mesh=surfaceMesh(shape,h,def,i);
@@ -1114,16 +1118,19 @@
       fixtureMesh(def,group,{type:'downlight',width:440,x:def.at[0],y:def.at[1]},h,true);
     }
   }
+  function ceilingLayerVisible(){ return opt.ceiling ?? (opt.mode === 'walk' || Boolean(roomView.id)); }
+
   function updateCeilingVisibility(){
     const full=opt.cut===FULL_WALL_MODE && grow>.99;
-    ceilingG.visible=full;
+    ceilingG.visible=full && (captureView || ceilingLayerVisible());
     lampG.visible=opt.night && grow>.99;
-    if (!full) return;
+    if (!ceilingG.visible) return;
+    const wholeCeiling=!captureView && opt.ceiling===true && opt.mode==='orbit' && !roomView.id;
     const planOrigin=PC(), px=planOrigin.x+camera.position.x*1000, py=planOrigin.y+camera.position.z*1000;
     for(const group of ceilingG.children){
       const {room,footprint,height}=group.userData;
       const selected=roomView.id===room || attachedBays.some(b=>b.roomId===roomView.id && b.id===room);
-      group.visible=opt.mode==='walk' || (camera.position.y<height+.05 &&
+      group.visible=wholeCeiling || opt.mode==='walk' || (camera.position.y<height+.05 &&
         (roomView.id ? selected : App.assistant.pointInPoly(px,py,footprint)));
     }
   }
@@ -1208,11 +1215,13 @@
   }
 
   function buildArch(){
+    archBuilds++;
     const previousDoors = new Map(doorPlanRev === App.store.planRev ? doors.map(d => [d.key, d.open]) : []);
     doorPlanRev = App.store.planRev;
-    doorG.clear(); showWalkDoor(null); lastDoorVisibility = -Infinity;
     resetSceneModels(archUp,openingModelIds);
     resetSceneModels(ceilingG,fixtureModelIds);
+    applyTransparency(0);
+    xrayMats.clear(); xrayMeshes.clear();
     clearGroup(archFloor); clearGroup(archUp); clearGroup(ceilingG);
     mountedFixtures.clear();selKey=null;
     lensMaterials.forEach(m=>m.dispose()); lensMaterials.clear(); lightSites.length = 0; doors.length = 0; colliders = [];
@@ -1228,9 +1237,10 @@
       const m = floorMat(App.store.roomState(r.id).mat), bay = bayById.get(r.id), openAir = outdoors(r);
       const geo = bay ? new THREE.ExtrudeGeometry(shapeOf(r.poly), {depth:M(bay.sill), bevelEnabled:false}) : new THREE.ShapeGeometry(shapeOf(r.poly));
       geo.rotateX(-Math.PI/2);
-      const fl = new THREE.Mesh(geo, bay ? [m, mat('#e9e4da')] : m);
+      const fl = new THREE.Mesh(geo, bay ? [m, mat('#e9e4da', {}, 'floor')] : m);
       fl.receiveShadow = true; fl.userData.room = r.id;
       if (bay){ fl.castShadow = true; archUp.add(fl); } else archFloor.add(fl);
+      watchXray(fl, 'floor');
       buildCeiling(r,openAir,bay);
     });
     const models=App.store.PLAN.openingModels ?? {}, floorOpenings=new Map();
@@ -1301,8 +1311,7 @@
         return {pivot, length, start, turn};
       });
       const fallback=pivots.map(({pivot})=>pivot);
-      const name = leaves.length === 1 ? leaves[0].name : leaves.map(d => d.name).join(' / ');
-      const door = addDoor({key, name, open:previousDoors.get(key) ?? !style, rect, height:dh,
+      const door = addDoor({key, open:previousDoors.get(key) ?? !style, rect, height:dh,
         move(t){
           for (const {pivot, start, turn} of pivots) pivot.rotation.y = start + turn*t;
           showClosedOpening(styled,fallback,t);
@@ -1349,7 +1358,7 @@
       });
       panels[0].position[axis] = start + pl/2;
       let styled;
-      const door = addDoor({key, name:'', open:previousDoors.get(key) ?? false, rect, height:ph,
+      const door = addDoor({key, open:previousDoors.get(key) ?? false, rect, height:ph,
         move(t){
           panels[1].position[axis] = start + pl/2 + travel*(1-t);
           showClosedOpening(styled,panels,t);
@@ -1430,6 +1439,178 @@
     });
   }
 
+  /* ======================= 水电三维 ======================= */
+  const mepFilterKey = system => system === 'supplyCold' || system === 'supplyHot' ? 'water' : system;
+  const currentMep = () => App.store.ui.mepPreview?.state?.mep ?? App.store.ui.mepPreview?.mep ?? App.store.state.mep;
+  const mepCylinder = new THREE.CylinderGeometry(1, 1, 1, 8);
+  const mepMarker = new THREE.BoxGeometry(1, 1, 1);
+  const mepUp = new THREE.Vector3(0, 1, 0);
+  const mepMaterials = new Map();
+
+  function mepGroup(system){
+    const color = globalThis.MepCatalog?.systems?.[system]?.color;
+    if (!color) return null;
+    if (!mepGroups.has(system)){
+      const root = new THREE.Group(), devices = new THREE.Group(), runs = new THREE.Group();
+      root.name = system;
+      root.add(devices, runs);
+      mepGroups.set(system, {root,devices,runs,belowFloor:false});
+      mepG.add(root);
+    }
+    if (!mepMaterials.has(system)) mepMaterials.set(system, {
+      normal:new THREE.MeshBasicMaterial({color, toneMapped:false}),
+      dimmed:new THREE.MeshBasicMaterial({color, toneMapped:false, transparent:true, opacity:.25, depthWrite:false}),
+    });
+    return mepGroups.get(system);
+  }
+
+  function addMepPipes(runs){
+    for (const run of runs){
+      const group = mepGroup(run.system);
+      if (!group) continue;
+      const radius = M(Math.max(1, run.diameter || 16)) / 2;
+      const circuits = [run.circuitId, ...(run.conductors || []).map(item=>item.circuitId)].filter(Boolean);
+      for (let i = 1; i < run.nodes.length; i++){
+        const a = run.nodes[i - 1], b = run.nodes[i];
+        if (![a.x,a.y,a.z,b.x,b.y,b.z].every(Number.isFinite)) continue;
+        const start = new THREE.Vector3(wx(a.x), M(a.z), wz(a.y));
+        const end = new THREE.Vector3(wx(b.x), M(b.z), wz(b.y));
+        const direction = end.clone().sub(start), length = direction.length();
+        if (length < 1e-5) continue;
+        const pipe = new THREE.Mesh(mepCylinder, mepMaterials.get(run.system).normal);
+        pipe.position.copy(start).addScaledVector(direction, .5);
+        pipe.quaternion.setFromUnitVectors(mepUp, direction.divideScalar(length));
+        pipe.scale.set(radius,length,radius);
+        pipe.userData = {mepRun:run.id, radius, circuits};
+        group.belowFloor ||= Math.min(a.z,b.z) < 0;
+        group.runs.add(pipe);
+      }
+    }
+  }
+
+  function buildMep(){
+    mepG.clear();
+    mepGroups.clear();
+    const state = App.store.state, mep = currentMep();
+    if (!mep) return;
+    const devices = globalThis.MepModel?.projectedDevices(mep, App.store.PLAN, state) ?? mep.devices;
+    for (const device of devices || []){
+      if (device.placementInvalid) continue;
+      const group = mepGroup(device.system);
+      if (!group || ![device.x,device.y,device.elevation].every(Number.isFinite)) continue;
+      const marker = new THREE.Mesh(mepMarker, mepMaterials.get(device.system).normal);
+      marker.position.set(wx(device.x), M(device.elevation), wz(device.y));
+      marker.rotation.y = -(device.rot || 0) * Math.PI / 180;
+      const size = globalThis.MepCatalog.devices?.[device.kind];
+      if (device.furnitureId) marker.scale.setScalar(M(55));
+      else marker.scale.set(M(size?.width || 55), M(size?.height || 55), M(size?.depth || 55));
+      marker.userData = {mepDevice:device.id, circuits:device.circuitId ? [device.circuitId] : []};
+      group.devices.add(marker);
+    }
+    addMepPipes(mep.runs || []);
+  }
+
+  function updateMepVisibility(){
+    const hasVisibleContent = [...mepGroups.values()].some(({devices,runs}) =>
+      opt.mepDevices && devices.children.length || opt.mepRuns && runs.children.length);
+    mepG.visible = !captureView && opt.mode === 'orbit' && hasVisibleContent;
+    for (const [system, layer] of mepGroups){
+      layer.root.visible = !mepSystemsOff.has(mepFilterKey(system));
+      layer.devices.visible = opt.mepDevices;
+      layer.runs.visible = opt.mepRuns;
+    }
+  }
+
+  function updateMepEmphasis(){
+    for (const [system, {root}] of mepGroups){
+      const materials = mepMaterials.get(system);
+      root.traverse(object => {
+        if (!object.isMesh) return;
+        const matched = mepCircuit && object.userData.circuits.includes(mepCircuit);
+        object.material = !mepCircuit || matched ? materials.normal : materials.dimmed;
+        const radius = object.userData.radius;
+        if (radius !== undefined) object.scale.x = object.scale.z = radius * (matched ? 1.7 : 1);
+      });
+    }
+  }
+
+  function syncLayerControls(){
+    const {$} = App.core;
+    const orbitMode = opt.mode === 'orbit';
+    const hasRuns = Boolean(currentMep()?.runs?.length);
+    const fullWalls = opt.cut===FULL_WALL_MODE;
+    for (const [id, pressed, enabled] of [
+      ['#showCeiling',fullWalls && ceilingLayerVisible(),fullWalls],
+      ['#showMepDevices',orbitMode && opt.mepDevices,orbitMode],
+      ['#showMepRuns',orbitMode && hasRuns && opt.mepRuns,orbitMode && hasRuns],
+    ]){
+      const button = $(id);
+      if (!button) continue;
+      button.classList.toggle('on', pressed);
+      button.setAttribute('aria-pressed', String(pressed));
+      button.disabled = !enabled;
+    }
+    const transparency = $('#ceilingXrayTransparency'), value = `${opt.transparency}%`;
+    transparency.disabled = !orbitMode;
+    transparency.value = opt.transparency;
+    transparency.setAttribute('aria-valuetext', value);
+    $('#ceilingXrayValue').textContent = value;
+    const filters = $('#mep3dSystems');
+    if (filters) filters.hidden = !mepG?.visible;
+    const picker = $('#mep3dCircuit');
+    if (picker) picker.hidden = !mepG?.visible || picker.options.length < 2;
+  }
+
+  function syncMepCircuits(){
+    const select = App.core.$('#mep3dCircuit');
+    if (!select) return;
+    const circuits = currentMep()?.circuits || [];
+    select.replaceChildren(new Option(App.core.tr('全部回路', 'All circuits'), ''));
+    for (const circuit of circuits) select.add(new Option([circuit.no,circuit.name].filter(Boolean).join(' · '), circuit.id));
+    if (!circuits.some(circuit => circuit.id === mepCircuit)) mepCircuit = null;
+    select.value = mepCircuit || '';
+  }
+
+  function setTransparency(percent){
+    if (!inited || opt.mode !== 'orbit' || !Number.isFinite(percent)) return false;
+    opt.transparency = Math.min(100,Math.max(0,Math.round(percent)));
+    if (roomView.id && opt.transparency > 0) exitRoom();
+    else {
+      applyTransparency();
+      syncLayerControls();
+    }
+    return true;
+  }
+
+  function setLayerVisible(layer,visible){
+    if (!inited || !['ceiling','mepDevices','mepRuns'].includes(layer)) return false;
+    if (layer !== 'ceiling' && opt.mode !== 'orbit') return false;
+    opt[layer] = Boolean(visible);
+    if (layer === 'ceiling') updateCeilingVisibility();
+    else updateMepVisibility();
+    syncLayerControls();
+    return true;
+  }
+
+  function setMepSystem(system, visible){
+    system = mepFilterKey(system);
+    if (visible) mepSystemsOff.delete(system);
+    else mepSystemsOff.add(system);
+    for (const button of document.querySelectorAll('#mep3dSystems [data-mep3d-system]')){
+      const selected = !mepSystemsOff.has(button.dataset.mep3dSystem);
+      button.classList.toggle('on', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    }
+    if (inited) updateMepVisibility();
+  }
+
+  function setMepCircuit(id){
+    mepCircuit = id || null;
+    const select = App.core.$('#mep3dCircuit');
+    if (select) select.value = mepCircuit || '';
+    if (inited) updateMepEmphasis();
+  }
+
   // 只重建变化的部分（换方案也算变化：planRev）
   function sync(force){
     if (!inited || (!active && !force)) return;
@@ -1439,11 +1620,21 @@
       ceilingSnapshot, Boolean(App.store.ui.ceilingPreview), opt.cut]);
     const f = JSON.stringify([App.store.planRev,App.store.state.furniture.filter(item=>!isCeilingFurniture(item))]);
     const l = JSON.stringify([App.store.planRev,App.store.state.rooms,opt.cut,App.store.ROOMS.map(r=>ceilingY(r.id))]);
+    const m = JSON.stringify([App.store.planRev,currentMep()]);
     const sourcesChanged=force || a!==sigArch || f!==sigFurn;
-    if (force || a !== sigArch){ sigArch = a; buildArch(); }
+    const archChanged=force || a !== sigArch;
+    if (archChanged){ sigArch = a; buildArch(); }
     if (force || f !== sigFurn){ sigFurn = f; buildFurn(); }
     if (sourcesChanged){ syncLightPool(); applyLight(); }
     if (force || l !== sigLabels){ sigLabels = l; buildLabels(); }
+    if (archChanged || m !== sigMep){
+      sigMep = m;
+      buildMep();
+      syncMepCircuits();
+      updateMepEmphasis();
+      applyTransparency();
+      syncLayerControls();
+    }
     // 室内视角：面积 / 地面材质 / 名称变化后标题条实时更新，房间轮廓变了就重算裁切面
     if (roomView.id){
       if (!App.plan.roomDef(roomView.id)) exitRoom({silent: true});
@@ -1705,6 +1896,7 @@
     roomLens(Boolean(opts.ceiling));
     if (opt.cut !== FULL_WALL_MODE){ opt.cut = FULL_WALL_MODE; syncCutBtns(); sync(); }   // 室内需要整墙与天花
     roomView.id = id; roomView.arrived = false; roomView.fallback = false;
+    applyTransparency(); syncLayerControls();
     stage.classList.add('roomview');
     orbit.enabled = false; fly = null;
     syncRoomListSel(id);
@@ -1728,6 +1920,7 @@
     if (App.ceilingShowcase?.roomChanged(null)) sync();
     roomLens(false);
     roomView.id = null; roomView.arrived = false; roomView.fallback = false;
+    applyTransparency(); syncLayerControls();
     stage.classList.remove('roomview');
     syncRoomListSel();
     applyRoomClip(null);                                      // 清除裁切（恢复默认 null）
@@ -1748,8 +1941,8 @@
     renderer.setSize(SW(), SH()); labelRenderer.setSize(SW(), SH()); camera.aspect = SW()/SH(); camera.updateProjectionMatrix();
     roomView.id = null; roomView.arrived = false; roomView.fallback = false;
     stage.classList.remove('roomview'); renderRoomBar();
-    sync(true);
-    opt.mode = 'orbit'; orbit.enabled = false; showLabels(false);
+    opt.mode = 'orbit'; orbit.enabled = false;
+    sync(true); syncModeBtns(); showLabels(false);
     const A = planPose(), B = isoWhole();
     wholeView = B.wholeView;
     grow = 0; furnGrow = 0; applyGrow(); setPose(A);
@@ -1768,7 +1961,7 @@
     stage.classList.remove('animating');
   }
   async function exit(){
-    if (opt.mode === 'walk'){ showWalkDoor(null); rememberWalkExit(); walkCtl.unlock(); stopTouchWalk(); clearWalkKeys(); App.core.$('#walkOverlay').style.display = 'none'; App.core.$('#cross').style.display = 'none';
+    if (opt.mode === 'walk'){ rememberWalkExit(); walkCtl.unlock(); stopTouchWalk(); clearWalkKeys(); App.core.$('#walkOverlay').style.display = 'none'; App.core.$('#cross').style.display = 'none';
       const dir = new THREE.Vector3(); camera.getWorldDirection(dir); orbit.target.copy(camera.position).addScaledVector(dir, 3).setY(0); opt.mode = 'orbit'; syncModeBtns(); syncHint3d(); }
     exitRoom({silent: true});                             // 清室内裁切 / 标题条，再走 3D → 2D 动画
     fly = null; wholeView = null; orbit.enabled = false; showLabels(false); stage.classList.add('animating');
@@ -1791,86 +1984,17 @@
   const doorRay = new THREE.Raycaster(), doorDirection = new THREE.Vector3(), doorScreen = new THREE.Vector3();
   const clipped = p => roomView.planes?.some(plane => plane.distanceToPoint(p) < -.005);
 
-  function updateDoorControls(now){
-    if (fly || stage.classList.contains('animating')){
-      if (walkDoor) showWalkDoor(null);
-      doors.forEach(d => { d.marker.visible = false; });
-      lastDoorVisibility = -Infinity;
-      return;
-    }
-    if (opt.mode==='walk'){
-      // Reproject every frame so the control moves with the door as the user turns.
-      // Raycast less frequently unless the active anchor just left the viewport.
-      if (now-lastDoorVisibility>=85 || (walkDoor && !projectWalkPoint(walkDoor.walkPoint))){
-        lastDoorVisibility=now;
-        doors.forEach(d=>{d.marker.visible=false;});
-        showWalkDoor(nearbyWalkDoor());
-      }
-      if (walkDoor){
-        if (!projectWalkPoint(walkDoor.walkPoint) && !findWalkAnchor(walkDoor)){ showWalkDoor(null); return; }
-        const x=(1+doorScreen.x)*SW()/2, y=(1-doorScreen.y)*SH()/2;
-        walkDoorButton.style.transform=`translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) translate(-50%,-50%)`;
-      }
-      return;
-    }
-    if (now - lastDoorVisibility < 85) return;
-    lastDoorVisibility = now;
-    if (walkDoor) showWalkDoor(null);
-    const w = SW(), h = SH(), candidates = [];
-    const gapX = App.core.LANG === 'en' ? 92 : App.core.COARSE ? 68 : 54, gapY = App.core.COARSE ? 48 : 31;
-    for (const door of doors){
-      const {marker} = door, at = marker.position;
-      marker.visible = false;
-      if (clipped(at)) continue;
-      doorScreen.copy(at).project(camera);
-      const x = (1 + doorScreen.x)*w/2, y = (1 - doorScreen.y)*h/2;
-      if (doorScreen.z < -1 || doorScreen.z > 1 || x < gapX/2 || x > w - gapX/2 || y < gapY || y > h - gapY/2) continue;
-      candidates.push({door, x, y, depth:doorScreen.z});
-    }
-    candidates.sort((a, b) => a.depth - b.depth);
-    const placed = [];
-    for (const {door, x, y} of candidates){
-      if (placed.some(p => Math.abs(p.x - x) < gapX && Math.abs(p.y - y) < gapY)) continue;
-      if (!canReachDoorPoint(door,door.marker.position,false)) continue;
-      door.marker.visible = true;
-      placed.push({x, y});
-    }
-  }
-
   const doorPoint=new THREE.Vector3(), walkLookDirection=new THREE.Vector3();
-  function canReachDoorPoint(door,at,walking){
+  function canReachDoorPoint(door,at){
     if (clipped(at)) return false;
     doorDirection.copy(at).sub(camera.position);
     const distance=doorDirection.length();
-    if (distance<=.07) return walking;
+    if (distance<=.07) return true;
     doorRay.far=distance-.07;
     doorRay.set(camera.position,doorDirection.divideScalar(distance));
-    const objects=walking && opt.furn ? [archUp,furnG] : [archUp];
-    return !doorRay.intersectObjects(objects,true).some(hit=>hit.object.isMesh &&
-      visibleInScene(hit.object) && (walking || hit.object.material!==glassMat) &&
-      hit.object!==door.lintel && hit.object.userData.door!==door &&
+    return !doorRay.intersectObjects(opt.furn ? [archUp,furnG] : [archUp],true).some(hit=>hit.object.isMesh &&
+      visibleInScene(hit.object) && hit.object!==door.lintel && hit.object.userData.door!==door &&
       !hit.object.userData.doorLintelIds?.some(id=>door.openingIds.includes(id)) && !clipped(hit.point));
-  }
-
-  function measureWalkControls(){
-    walkControlRects.length=0;
-    if (walkCtl.isLocked) return;
-    const area=host.getBoundingClientRect();
-    for (const control of touchWalk ? walkTouchControls : walkPauseControls){
-      const r=control.getBoundingClientRect();
-      if (r.width && r.height) walkControlRects.push({
-        left:r.left-area.left,right:r.right-area.left,top:r.top-area.top,bottom:r.bottom-area.top,
-      });
-    }
-  }
-
-  function projectWalkPoint(at){
-    doorScreen.copy(at).project(camera);
-    if (!(doorScreen.z>=-1 && doorScreen.z<=1)) return false;
-    const w=SW(), h=SH(), x=(1+doorScreen.x)*w/2, y=(1-doorScreen.y)*h/2;
-    const left=x-doorButtonHalfWidth, right=x+doorButtonHalfWidth, top=y-doorButtonHalfHeight, bottom=y+doorButtonHalfHeight;
-    return left>=0 && right<=w && top>=0 && bottom<=h &&
-      !walkControlRects.some(r=>left<r.right && right>r.left && top<r.bottom && bottom>r.top);
   }
 
   function walkPortalHit(door){
@@ -1882,41 +2006,31 @@
     return doorPoint[along]>=start && doorPoint[along]<=end && doorPoint.y>=0 && doorPoint.y<=height;
   }
 
-  function findWalkAnchor(door){
-    const visible=point=>projectWalkPoint(point) && canReachDoorPoint(door,point,true);
-    if (door===walkDoor && visible(door.walkPoint)) return true;
-    // The center and side stations stay fixed on the doorway as its leaves move.
-    // At very close range only a small part of a wide doorway may fit in the frame.
-    const anchor=door.anchors.find(visible);
-    if (anchor){ door.walkPoint.copy(anchor); return true; }
-    if (walkPortalHit(door) && visible(doorPoint)){ door.walkPoint.copy(doorPoint); return true; }
-    return false;
+  function walkDoorDistance(door){
+    const {horizontal,start,end,across}=door.opening;
+    const along=horizontal ? camera.position.x : camera.position.z;
+    return Math.hypot(Math.max(start-along,0,along-end),(horizontal ? camera.position.z : camera.position.x)-across);
   }
 
-  function nearbyWalkDoor(aimOnly=false,onlyDoor=null){
-    if (!active || opt.mode!=='walk' || fly || anim || !doors.length) return null;
-    measureWalkControls();
+  function toggleWalkDoor(door){
+    if (door && active && !fly && !anim && walkDoorDistance(door)<=WALK_DOOR_REACH) toggleDoor(door);
+  }
+
+  function nearbyWalkDoor(){
+    if (fly || anim) return null;
+    const hit=pick()?.door;
+    if (hit && walkDoorDistance(hit)<=WALK_DOOR_REACH) return hit;
     camera.getWorldDirection(walkLookDirection);
-    const cameraAt=camera.position, nearby=[];
-    for (const door of onlyDoor ? [onlyDoor] : doors){
-      const {horizontal,start,end,across}=door.opening;
-      const along=horizontal ? cameraAt.x : cameraAt.z;
-      const distance=Math.hypot(Math.max(start-along,0,along-end),(horizontal ? cameraAt.z : cameraAt.x)-across);
-      if (distance>(door===walkDoor ? WALK_DOOR_RELEASE : WALK_DOOR_REACH) || !findWalkAnchor(door)) continue;
-      nearby.push({door,distance});
-    }
-    if (!nearby.length) return null;
-    if (!aimOnly && nearby.length===1) return nearby[0].door;
-    const hit=pick();
-    if (hit?.door && nearby.some(candidate=>candidate.door===hit.door)) return hit.door;
-    // Aiming through an open doorway also selects it after the leaf swings aside.
-    nearby.sort((a,b)=>a.distance-b.distance);
+    const nearby=doors.map(door=>({door,distance:walkDoorDistance(door)}))
+      .filter(({distance})=>distance<=WALK_DOOR_REACH).sort((a,b)=>a.distance-b.distance);
+    // Keyboard activation can still target the opening after the leaf swings aside.
     for (const {door} of nearby){
-      if (walkPortalHit(door) && canReachDoorPoint(door,doorPoint,true)) return door;
+      if (walkPortalHit(door) && canReachDoorPoint(door,doorPoint)) return door;
     }
-    if (aimOnly) return null;
-    const current=nearby.find(candidate=>candidate.door===walkDoor);
-    return current && current.distance<nearby[0].distance+.12 ? walkDoor : nearby[0].door;
+    return nearby.find(({door})=>door.anchors.some(point=>{
+      doorScreen.copy(point).project(camera);
+      return Math.abs(doorScreen.x)<=1 && Math.abs(doorScreen.y)<=1 && Math.abs(doorScreen.z)<=1 && canReachDoorPoint(door,point);
+    }))?.door;
   }
 
   function wallHitSide(id,hit){
@@ -1940,7 +2054,7 @@
     const furnitureHits=[];
     for (const h of hits){
       const o = h.object;
-      if (!visibleInScene(o) || o.userData.concealed || clipped(h.point)) continue;
+      if (!o.isMesh || !visibleInScene(o) || o.userData.concealed || clipped(h.point)) continue;
       // Collect each furniture ID only until the first architectural surface.
       // Meshes behind a wall or window never enter the selection menu.
       const fid=furnitureHitId(o);
@@ -2052,10 +2166,10 @@
 
   /* ======================= 漫游 ======================= */
   // 触屏漫游：左下虚拟摇杆移动，在画面上拖动转向（iPad 不支持鼠标指针锁定）
-  const HINT_ORBIT = () => App.core.COARSE ? App.core.tr('单指旋转 · 双指缩放 / 平移 · 点选家具后可拖动摆放 · 点门旁按钮开关', '1 finger orbits · 2 fingers zoom / pan · select furniture to drag it · tap the door button')
-    : App.core.tr('左键旋转 · 右键平移 · 滚轮缩放 · 选中家具后可拖动 · 点门旁按钮开关', 'Left-drag orbits · right-drag pans · scroll zooms · drag selected furniture · click the door button');
-  const HINT_TOUCHWALK = () => App.core.tr('左下摇杆移动 · 拖动转向 · 靠近门时点按开关', 'Joystick moves · drag to look · tap to open or close nearby doors');
-  const HINT_WALK = () => App.core.tr('WASD 移动 · E 开关附近的门 · P 设为效果参考图 · Esc 暂停', 'WASD moves · E opens or closes nearby doors · P captures a render reference · Esc pauses');
+  const HINT_ORBIT = () => App.core.COARSE ? App.core.tr('单指旋转 · 双指缩放 / 平移 · 点选家具后可拖动摆放 · 点按门扇', '1 finger orbits · 2 fingers zoom / pan · select furniture to drag it · tap a door leaf')
+    : App.core.tr('左键旋转 · 右键平移 · 滚轮缩放 · 选中家具后可拖动 · 点击门扇', 'Left-drag orbits · right-drag pans · scroll zooms · drag selected furniture · click a door leaf');
+  const HINT_TOUCHWALK = () => App.core.tr('左下摇杆移动 · 拖动转向 · 点按附近的门扇', 'Joystick moves · drag to look · tap a nearby door leaf');
+  const HINT_WALK = () => App.core.tr('WASD 移动 · 对准门扇点击或按 E · P 设为效果参考图 · Esc 暂停', 'WASD moves · aim and click a door leaf or press E · P captures a render reference · Esc pauses');
   function syncHint3d(){ App.core.$('#hint3d').textContent = opt.mode === 'orbit' ? HINT_ORBIT() : touchWalk ? HINT_TOUCHWALK() : HINT_WALK(); }
   let touchWalk = false;
   const joy = {x:0, y:0, id:null}, walkLook = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -2114,7 +2228,7 @@
     const {$} = App.core;
     if ($('#walkPicker').open) $('#walkPicker').close();
     if (!inited) return;
-    showWalkDoor(null); opt.mode = 'orbit'; walkCtl.unlock(); stopTouchWalk(); clearWalkKeys();
+    opt.mode = 'orbit'; walkCtl.unlock(); stopTouchWalk(); clearWalkKeys();
     fly = null; orbit.enabled = active;
     $('#walkOverlay').style.display = 'none'; $('#cross').style.display = 'none';
     exitRoom({silent:true});
@@ -2212,7 +2326,7 @@
       return false;
     }
     if (opt.mode === 'walk' && m === 'orbit') rememberWalkExit();
-    showWalkDoor(null); lastDoorVisibility=-Infinity; opt.mode = m; roomLens(false); syncModeBtns();
+    opt.mode = m; roomLens(false); syncModeBtns();
     if (m === 'walk'){
       App.interact.select(null);
       if (opt.cut !== FULL_WALL_MODE){ opt.cut = FULL_WALL_MODE; syncCutBtns(); sync(); }
@@ -2306,12 +2420,8 @@
       }
     }
   }
-  function useWalkDoor(aimOnly=false){
-    const door=nearbyWalkDoor(aimOnly);
-    if (door){ showWalkDoor(door); toggleDoor(door); }
-  }
   addEventListener('pointerup', e => {
-    if (active && opt.mode === 'walk' && walkCtl.isLocked && e.button === 0) useWalkDoor(true);
+    if (active && opt.mode === 'walk' && walkCtl.isLocked && e.isPrimary && e.button === 0) toggleWalkDoor(pick()?.door);
   });
   addEventListener('keydown', e => {
     if (!active || opt.mode !== 'walk' || e.defaultPrevented || e.isComposing ||
@@ -2322,7 +2432,7 @@
       return;
     }
     keys[e.code] = true;
-    if (e.code === 'KeyE' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) useWalkDoor();
+    if (e.code === 'KeyE' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) toggleWalkDoor(nearbyWalkDoor());
   });
   addEventListener('keyup', e => keys[e.code] = false);
   addEventListener('blur', clearWalkKeys);
@@ -2333,21 +2443,32 @@
   function syncModeBtns(){
     document.querySelectorAll('#modes3d .btn').forEach(b => b.classList.toggle('on', b.dataset.mode === opt.mode));
     App.core.$('#walkShot').hidden = opt.mode !== 'walk' || App.core.PUBLIC_ACCESS === 'guest';
+    applyTransparency(); syncLayerControls();
   }
   function syncCutBtns(){ document.querySelectorAll('[data-cut]').forEach(b => b.classList.toggle('on', +b.dataset.cut === opt.cut)); }
   function syncWalkTexts(){
     const t = App.core.COARSE
       ? [App.core.tr('从当前站立点继续', 'Continue from the current standing point'), App.core.tr('左下摇杆移动 · 在画面上拖动转向', 'Joystick moves · drag on screen to look'),
-         App.core.tr('靠近门时点按开关 · 点「退出漫游」回到鸟瞰', 'Tap to open or close nearby doors · "Exit walk" returns to orbit')]
+         App.core.tr('点按附近的门扇 · 点「退出漫游」回到鸟瞰', 'Tap a nearby door leaf · "Exit walk" returns to orbit')]
       : [App.core.tr('从当前站立点继续', 'Continue from the current standing point'),
          App.core.tr('<kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> 移动 · 鼠标转向 · <kbd>Shift</kbd> 快走', '<kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> move · mouse looks · <kbd>Shift</kbd> runs'),
-         App.core.tr('<kbd>E</kbd> 开关门 · <kbd>P</kbd> 设为效果参考图 · <kbd>Esc</kbd> 暂停', '<kbd>E</kbd> toggles doors · <kbd>P</kbd> captures a render reference · <kbd>Esc</kbd> pauses')];
+         App.core.tr('对准门扇点击或按 <kbd>E</kbd> · <kbd>P</kbd> 设为效果参考图 · <kbd>Esc</kbd> 暂停', 'Aim and click a door leaf or press <kbd>E</kbd> · <kbd>P</kbd> captures a render reference · <kbd>Esc</kbd> pauses')];
     t.forEach((h, i) => App.core.$('#wo' + (i + 1)).innerHTML = h);
     syncHint3d();
   }
   function bindUI(){
     const {$} = App.core;
     document.querySelectorAll('#modes3d .btn').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+    const transparency = $('#ceilingXrayTransparency');
+    transparency.addEventListener('input', () => setTransparency(transparency.valueAsNumber));
+    $('#showCeiling').onclick = () => setLayerVisible('ceiling',!ceilingLayerVisible());
+    $('#showMepDevices').onclick = () => setLayerVisible('mepDevices',!opt.mepDevices);
+    $('#showMepRuns').onclick = () => setLayerVisible('mepRuns',!opt.mepRuns);
+    $('#mep3dSystems')?.addEventListener('click', e => {
+      const system = e.target.closest('[data-mep3d-system]')?.dataset.mep3dSystem;
+      if (system) setMepSystem(system, mepSystemsOff.has(system));
+    });
+    $('#mep3dCircuit')?.addEventListener('change', e => setMepCircuit(e.target.value));
     $('#walkChoose').onclick = $('#rbStand').onclick = openWalkPicker;
     $('#walkLastPoint').onclick = chooseLastWalkExit;
     const map = $('#walkMap');
@@ -2365,10 +2486,6 @@
     $('#walkShot').onclick = () => void App.assistant.captureWalkReference();
     // 触屏设备用摇杆漫游；桌面端锁定鼠标，锁定失败时也退回到摇杆
     $('#walkStart').onclick = () => App.core.COARSE ? startTouchWalk() : walkCtl.lock();
-    walkDoorButton.onclick=e=>{
-      e.stopPropagation();
-      if (opt.mode==='walk' && !walkCtl.isLocked && walkDoor && nearbyWalkDoor()===walkDoor) toggleDoor(walkDoor);
-    };
     document.addEventListener('pointerlockerror', () => {
       if (active && opt.mode === 'walk' && !$('#walkPicker').open) startTouchWalk();
     });
@@ -2426,13 +2543,25 @@
     });
     updateSel(); updateCeilingVisibility(); updateRoomLights(false,now);
     renderer.render(scene, camera);
-    updateDoorControls(now);
     labelRenderer.render(scene, camera);
   }
 
   // 截图：scale 放大时按比例改渲染尺寸离屏渲染，再恢复；clean 隐藏房间标签与选中框
   function shotURL(opts = {}){
     if (!inited) return null;
+    if (!activeTransparency() && !mepG.visible && opt.ceiling === null) return renderShot(opts);
+    captureView = true;
+    try {
+      applyTransparency();
+      return renderShot(opts);
+    } finally {
+      captureView = false;
+      applyTransparency();
+      renderer.render(scene,camera);
+    }
+  }
+
+  function renderShot(opts){
     const scale = Math.max(.25, Math.min(4, Number(opts.scale) || 1));
     const clean = !!opts.clean;
     if (opt.night) updateRoomLights(true);
@@ -2455,6 +2584,31 @@
     }
   }
 
+  function xrayDiagnostics(){
+    const count = group => {
+      let total = 0;
+      group?.traverse(() => total++);
+      return total;
+    };
+    return {
+      transparency:activeTransparency(),
+      archBuilds, archObjectCount:count(archUp) + count(ceilingG), sceneObjectCount:count(scene),
+      materials:[...xrayMats].map(([m, {kind}]) => ({
+        kind,id:m.id,transparent:m.transparent,opacity:m.opacity,depthWrite:m.depthWrite,side:m.side,
+      })),
+      castShadows:[...xrayMeshes].map(([mesh, {kind}]) => ({id:mesh.id,kind,castShadow:mesh.castShadow})),
+      ceilingRooms:(ceilingG?.children || []).map(group => ({
+        id:group.userData.room, visible:ceilingG.visible && group.visible,
+      })),
+      groups:[...mepGroups].map(([system, {root,devices,runs}]) => ({
+        system,devices:devices.children.length,runs:runs.children.length,
+        devicesVisible:Boolean(mepG.visible && root.visible && devices.visible && devices.children.length),
+        runsVisible:Boolean(mepG.visible && root.visible && runs.visible && runs.children.length),
+      })),
+      mepVisible:Boolean(mepG?.visible),
+    };
+  }
+
   // 相机位姿（契约外的小扩展，供对话上下文使用）：未在 3D 时返回 null
   function viewInfo(){
     if (!active || !camera) return null;
@@ -2463,9 +2617,10 @@
     return {mode: opt.mode, fov: camera.fov, position: r3(camera.position), target: r3(target), room: roomView.id || null};
   }
 
-  function relang(){ syncWalkTexts(); if (inited){ buildLabels(); doors.forEach(labelDoor); renderRoomBar(); } }
+  function relang(){ syncWalkTexts(); if (inited){ buildLabels(); renderRoomBar(); syncMepCircuits(); } }
 
   App.view3d = window.View3D = {enter, exit, relang, sync:() => sync(), shotURL, previewFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
+    setTransparency, setLayerVisible, setMepSystem, setMepCircuit, xrayDiagnostics,
     flyIso: () => active && !anim && flyTo(isoWhole()),
     flyTop: () => active && !anim && flyTo(topWhole()),
     flyToWorld: (...a) => active && !anim && flyToWorld(...a),

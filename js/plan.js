@@ -59,6 +59,7 @@
 
   /* ---------- Plan 校验 / 安装（与 lib/codex/plan.mjs 的 validatePlan 口径一致） ---------- */
   const WALL_KINDS = ['e', 'b', 'n', 'low'];
+  const ROOM_TYPES = new Set(['living','dining','bedroom','kitchen','bathroom','balcony','hallway','storage','study','terrace','other']);
   const DEFAULT_WALL_HEIGHT = 2800, DEFAULT_LOW_WALL_HEIGHT = 1000;
   const doorHead = opening => opening.head ?? (opening.v === true ? 2400 : 2100);
   const wallHeight = wall => wall[5] ?? (wall[4] === 'low' ? DEFAULT_LOW_WALL_HEIGHT : DEFAULT_WALL_HEIGHT);
@@ -191,6 +192,10 @@
         poly,
         mat: pickMat(typeof r.mat === 'string' ? r.mat : DEFAULT_ROOM_MAT),
       };
+      if (ROOM_TYPES.has(r.type)){
+        room.type = r.type;
+        if (r.typeSource === 'user') room.typeSource = 'user';
+      }
       room.at = App.geom.normPoint(r.at) || App.geom.polyCenter(poly);
       if (r.outdoor === true || r.counted === false) room.counted = false;
       if (r.outdoor === true){

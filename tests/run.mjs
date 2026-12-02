@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /* ============================================================
  * 零依赖自测跑分器
- *   1. 用 Node 内置 http 在空闲端口静态服务项目根
- *   2. 用系统 Chrome（headless）打开 tests/selftest.html，等待页面报告测试完成
- *   3. 从 <pre id="result"> 解析 JSON，打印通过/失败明细；失败退出码 1
+ *   1. 运行跨浏览器与服务端共享的水电单元测试
+ *   2. 用 Node 静态服务和系统 Chrome 运行 tests/selftest.html
+ *   3. 从 <pre id="result"> 解析浏览器断言；失败退出码 1
  * 不安装任何依赖，端口由系统分配，路径全部相对项目根拼接。
  * ============================================================ */
 import { createServer } from 'node:http';
@@ -16,9 +16,10 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const CHROME = process.env.STUDIO_TEST_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PAGE = '/tests/selftest.html';
-const RESULT_TIMEOUT_MS = 30000;  // 与 selftest.html 内部 15s 等待上限留余量
+const RESULT_TIMEOUT_MS = 60000;
+const unitCases = ['mep-model', 'mep-rules', 'mep-routing', 'mep-schematic', 'mep-export', 'plan-roundtrip'];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -36,12 +37,14 @@ const MIME = {
   '.md': 'text/markdown; charset=utf-8',
 };
 
-function skip(reason){
-  console.log('SKIP: ' + reason);
-  process.exit(0);
+function runUnitCases(){
+  return new Promise((resolve, reject) => {
+    const files = unitCases.map(name => join(ROOT, 'tests', name + '.mjs'));
+    const child = spawn(process.execPath, ['--test', ...files], {cwd:ROOT, stdio:'inherit'});
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error('水电单元测试失败')));
+  });
 }
-
-if (!existsSync(CHROME)) skip('未找到 Chrome（' + CHROME + '），跳过自测');
 
 /* ---------------- 静态服务（只读，防路径穿越） ---------------- */
 function serve(){
@@ -75,7 +78,8 @@ function serve(){
 /* ---------------- Chrome 结果 ---------------- */
 async function runChrome(url, profileDir){
   const chrome = spawn(CHROME, [
-    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+    '--no-first-run', '--no-default-browser-check',
     '--disable-extensions', '--mute-audio', '--user-data-dir=' + profileDir,
     '--remote-debugging-pipe', 'about:blank',
   ], {stdio:['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
@@ -158,26 +162,27 @@ let profileDir = null;
 let exitCode = 0;
 
 try {
-  server = await serve();
-  const port = server.address().port;
-  const url = 'http://127.0.0.1:' + port + PAGE;
-  profileDir = await mkdtemp(join(tmpdir(), 'studio-selftest-'));
+  await runUnitCases();
+  if (!existsSync(CHROME)) {
+    console.log('SKIP: 未找到 Chrome（' + CHROME + '），跳过浏览器自测');
+  } else {
+    server = await serve();
+    const port = server.address().port;
+    const url = 'http://127.0.0.1:' + port + PAGE;
+    profileDir = await mkdtemp(join(tmpdir(), 'studio-selftest-'));
 
-  console.log('selftest: ' + url);
-  const data = await runChrome(url, profileDir);
-  const passed = data.checks.filter(c => c.ok).length;
-  const failed = data.checks.length - passed;
-  console.log('selftest: ' + passed + ' passed, ' + failed + ' failed');
-  for (const c of data.checks) {
-    const name = String(c && c.name || '(unnamed)');
-    const detail = c && c.detail ? ' — ' + String(c.detail) : '';
-    console.log('  ' + (c && c.ok ? 'PASS' : 'FAIL') + '  ' + name + detail);
-  }
-  if (data.done !== true) {
-    console.error('FAIL: 自测未跑完（done != true），结果可能不完整');
-    exitCode = 1;
-  } else if (failed > 0 || passed === 0) {
-    exitCode = 1;
+    console.log('selftest: ' + url);
+    const data = await runChrome(url, profileDir);
+    const passed = data.checks.filter(c => c.ok).length;
+    const failed = data.checks.length - passed;
+    console.log('selftest: ' + passed + ' passed, ' + failed + ' failed');
+    for (const c of data.checks) {
+      const name = String(c && c.name || '(unnamed)');
+      const detail = c && c.detail ? ' — ' + String(c.detail) : '';
+      console.log('  ' + (c && c.ok ? 'PASS' : 'FAIL') + '  ' + name + detail);
+    }
+    if (data.done !== true) console.error('FAIL: 自测未跑完（done != true），结果可能不完整');
+    if (data.done !== true || failed > 0 || passed === 0) exitCode = 1;
   }
 } catch (e) {
   console.error('FAIL: ' + ((e && e.stack) || e));

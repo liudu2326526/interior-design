@@ -22,7 +22,7 @@ import { buildDrawingCeiling, reviewDrawingCeiling, validateDrawingCeiling } fro
 import { archiveUploads } from './lib/upload-archive.mjs';
 import { renderPlanPng } from './lib/plan-render.mjs';
 import { buildReviewMessage, checkPlan, parseReviewReply, reviewDelta } from './lib/plan-review.mjs';
-import { buildCadDxf } from './lib/cad-dxf.mjs';
+import { buildCadDxf, buildMepSheetPreviews } from './lib/cad-dxf.mjs';
 import { convertDxfToDwg } from './lib/cad-dwg.mjs';
 import { readCadCurveEvidence } from './lib/cad-import.mjs';
 import { readImageCurveEvidence } from './lib/raster-import-evidence.mjs';
@@ -537,24 +537,34 @@ async function handleDwgExport(req, res) {
     if (['walls', 'wins', 'doors', 'slides', 'rooms'].some(key => plan[key].length !== (body.plan[key]?.length ?? 0))) {
       return sendJson(res, 422, { error: '部分户型几何无效，请修正方案后再导出 DWG。' });
     }
+    const scope = body?.scope ?? 'plan';
+    const format = body?.format ?? 'dwg';
+    if (!['plan','mep'].includes(scope) || !(scope === 'mep' ? ['dwg','dxf','preview'] : ['dwg']).includes(format)){
+      return sendJson(res,422,{error:'无效的图纸范围或文件格式。'});
+    }
+    const drawing = {plan, state:body.state, dimensions:body.dimensions, scope, stage:body.stage,
+      sheets:body.sheets, scale:body.scale};
     let dxf;
     try {
-      dxf = buildCadDxf({ plan, state: body.state, dimensions: body.dimensions });
+      if (format === 'preview') return sendJson(res,200,{sheets:buildMepSheetPreviews(drawing)});
+      dxf = buildCadDxf(drawing);
     } catch (error) {
-      return sendJson(res, 422, { error: errorMessage(error) });
+      return sendJson(res, 422, {error:errorMessage(error), ...(error.findings && {findings:error.findings})});
     }
-    const dwg = await convertDxfToDwg(dxf, { signal: controller.signal });
+    const contents = format === 'dxf' ? Buffer.from(dxf,'ascii') :
+      await convertDxfToDwg(dxf, {signal:controller.signal});
     if (controller.signal.aborted) return;
-    const name = safeFileName(plan.name || 'floor-plan', 1).toWellFormed();
-    const encoded = encodeURIComponent(name + '.dwg').replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16));
+    const suffix = scope === 'mep' ? (body.stage === 'formal' ? '-水电施工图' : '-水电草案') : '';
+    const name = safeFileName((plan.name || 'floor-plan')+suffix,1).toWellFormed();
+    const encoded = encodeURIComponent(name+'.'+format).replace(/['()*]/g,char => '%'+char.charCodeAt(0).toString(16));
     res.writeHead(200, {
-      'Content-Type': 'image/vnd.dwg',
-      'Content-Disposition': `attachment; filename="floor-plan.dwg"; filename*=UTF-8''${encoded}`,
-      'Content-Length': dwg.length,
+      'Content-Type': format === 'dxf' ? 'image/vnd.dxf' : 'image/vnd.dwg',
+      'Content-Disposition': `attachment; filename="${scope === 'mep' ? 'mep' : 'floor-plan'}.${format}"; filename*=UTF-8''${encoded}`,
+      'Content-Length': contents.length,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     });
-    res.end(dwg);
+    res.end(contents);
   } catch (error) {
     if (!controller.signal.aborted) {
       sendJson(res, error.status ?? 502, { error: errorMessage(error) });

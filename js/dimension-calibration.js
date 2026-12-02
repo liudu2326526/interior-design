@@ -85,7 +85,7 @@
       return {...raw, x, y};
     };
 
-    let nextPlan, furniture, measures, ceiling;
+    let nextPlan, furniture, measures, ceiling, mep;
     try {
       const actual = Math.abs(point(b)[coordinate] - a[coordinate]);
       if (actual <= 0 || Math.abs(actual - target) > Math.max(1e-7, target * 1e-12)) return invalidGeometry();
@@ -123,6 +123,20 @@
       }]));
       ceiling = {...previousCeiling, rooms:ceilingRooms};
       App.ceilingModel.validate(App.ceilingFurniture.project(ceiling,furniture,nextPlan.rooms), nextPlan.rooms);
+      const currentMep = App.store.state.mep;
+      if (currentMep){
+        const devices = currentMep.devices.map(device => {
+          const placement = device.placement;
+          let scaled = Number.isFinite(device.x) && Number.isFinite(device.y) ? measurePoint(device) : {...device};
+          if (placement?.kind === 'wall') scaled.placement = {...placement, along:length(placement.along)};
+          else if (placement?.kind === 'floor') scaled.placement = measurePoint(placement);
+          return scaled;
+        });
+        const runs = currentMep.runs.map(run => ({...run, nodes:run.nodes.map(measurePoint), pending:true}));
+        const nodes = currentMep.nodes.map(measurePoint);
+        const pending = currentMep.pending.map(item => isPoint(item.at) ? {...item, at:point(item.at)} : item);
+        mep = {...currentMep, devices, runs, nodes, pending};
+      }
     } catch {
       return invalidGeometry();
     }
@@ -131,6 +145,7 @@
       state.furniture = furniture;
       state.measures = measures;
       state.ceiling = ceiling;
+      if (mep) state.mep = mep;
     });
   }
 
