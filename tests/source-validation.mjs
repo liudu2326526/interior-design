@@ -77,6 +77,35 @@ test('the exterior extent ignores sub-micrometre geometry noise without hiding m
   }).status, 'mismatch');
 });
 
+test('matching room outlines do not establish a match for the exterior walls', () => {
+  const scene = candidate();
+  scene.plan.rooms[0].poly = [[0, -91], [37200, -91], [37200, 16859], [0, 16859]];
+  scene.plan.walls = [[1000, 16859, 2000, 17072, 'e'], [5, 16859, 15, 18000, 'n']];
+  const depth = { ...widthCheck(16950), field: '房间轮廓总深', dimension: { scope: 'exterior', axis: 'y', value: 16950 } };
+  const result = validateSourceReport(completedReport(scene, [depth]), { sources, candidate: scene });
+  assert.equal(result.status, 'needs_review');
+  assert.equal(result.checks.at(-2).actual, 16950);
+  assert.equal(result.checks.at(-2).status, 'match');
+  assert.match(result.checks.at(-1).field, /2D 外包总深/);
+  assert.equal(result.checks.at(-1).actual, 17163);
+  assert.equal(result.checks.at(-1).status, 'uncertain');
+
+  const exterior = { ...depth, field: '外包总深', dimension: { ...depth.dimension, scope: 'model-envelope' } };
+  const confirmed = validateSourceReport(completedReport(scene, [depth, exterior]), { sources, candidate: scene });
+  assert.equal(confirmed.status, 'mismatch');
+  assert.equal(confirmed.checks.length, result.checks.length);
+  assert.equal(confirmed.checks.at(-1).actual, 17163);
+
+  const separatelyLabeled = { ...exterior, dimension: { ...exterior.dimension, value: 17163 } };
+  const matched = validateSourceReport(completedReport(scene, [depth, separatelyLabeled]), { sources, candidate: scene });
+  assert.equal(matched.status, 'pass');
+  assert.equal(matched.checks.length, result.checks.length);
+
+  scene.plan.walls[0][3] = 16859;
+  const revised = validateSourceReport(completedReport(scene, [depth]), { sources, candidate: scene, previousReport: result });
+  assert.equal(revised.status, 'pass');
+});
+
 test('a pass requires every uploaded source and all five professional domains', () => {
   const scene = candidate();
   const raw = completedReport(scene);

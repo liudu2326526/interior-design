@@ -138,7 +138,8 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
             summary: '原件核查完成',
             sources: sources.map(item => ({name:item.name, checked:true, evidence:'核查了原件的第 1 页'})),
             checks:[
-              {...checked('structure',floor,'总宽',width), dimension:{scope:'exterior',axis:'x',value:width}},
+              {...checked('structure',floor,'房间轮廓总宽',width), dimension:{scope:'exterior',axis:'x',value:width}},
+              {...checked('structure',floor,'外包总宽',width+480), dimension:{scope:'model-envelope',axis:'x',value:width+480}},
               checked('openings',floor,'西窗数量',candidate.plan.wins.length),
               checked('furniture',floor,'固定柜体',candidate.furniture.length),
               waterSheet ? checked('mep',waterSheet.name,'地插',candidate.mep.devices.length) : absent('mep',floor),
@@ -253,8 +254,8 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
   assert.equal(automatic.fixed.ceiling.rooms.room1.zones[0].drop, 160);
   const baseline = await result(first);
   assert.equal(baseline.ceiling.rooms.room1.zones[0].drop, 150);
-  assert.equal(baseline.sourceValidation.status, 'pass');
-  assert.equal(automatic.fixed.sourceValidation.status, 'pass');
+  assert.equal(baseline.sourceValidation.status, 'pass', JSON.stringify(baseline.sourceValidation));
+  assert.equal(automatic.fixed.sourceValidation.status, 'pass', JSON.stringify(automatic.fixed.sourceValidation));
   assert.notEqual(automatic.fixed.sourceValidation.candidateVersion, baseline.sourceValidation.candidateVersion);
   await until(async () => access(path.join(jobPath, 'work')).then(() => false, () => true));
   await stop(first.child);
