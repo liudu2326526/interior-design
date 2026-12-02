@@ -1,0 +1,482 @@
+{
+  "sweet-home-3d-contributions-frontdoordark": {
+    "use": "swing",
+    "width": 1128,
+    "height": 2050,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-patioglassdoorunit": {
+    "use": "swing",
+    "width": 1610,
+    "height": 2000,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-frenchdoors": {
+    "use": "sliding",
+    "width": 2392,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-emergencyglassdoubledoor": {
+    "use": "double",
+    "width": 2191,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-doorglasspanels": {
+    "use": "swing",
+    "width": 771,
+    "height": 2057,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-door1": {
+    "use": "swing",
+    "width": 914,
+    "height": 2137,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-patiodoor": {
+    "use": "swing",
+    "width": 994,
+    "height": 2000,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-patiosidedoor": {
+    "use": "swing",
+    "width": 607,
+    "height": 2000,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-fancyfrontdoor": {
+    "use": "swing",
+    "width": 998,
+    "height": 2000,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-double-door": {
+    "use": "double",
+    "width": 1700,
+    "height": 2080,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-frontdoor2": {
+    "use": "swing",
+    "width": 1120,
+    "height": 2160,
+    "sill": 0
+  },
+  "sweet-home-3d-katorlegaz-exterior-door-01": {
+    "use": "swing",
+    "width": 1049,
+    "height": 2080,
+    "sill": 0
+  },
+  "sweet-home-3d-katorlegaz-exterior-door-02": {
+    "use": "swing",
+    "width": 986,
+    "height": 2050,
+    "sill": 0
+  },
+  "sweet-home-3d-katorlegaz-exterior-door-03": {
+    "use": "swing",
+    "width": 1042,
+    "height": 2050,
+    "sill": 0
+  },
+  "sweet-home-3d-katorlegaz-exterior-door-05": {
+    "use": "swing",
+    "width": 990,
+    "height": 2050,
+    "sill": 0
+  },
+  "sweet-home-3d-katorlegaz-exterior-door-07": {
+    "use": "swing",
+    "width": 1020,
+    "height": 2050,
+    "sill": 0
+  },
+  "sweet-home-3d-scopia-puerta": {
+    "use": "swing",
+    "width": 870,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-scopia-door": {
+    "use": "swing",
+    "width": 960,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-scopia-double-door-2": {
+    "use": "double",
+    "width": 1760,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-scopia-double-door-with-little-part": {
+    "use": "double",
+    "width": 1327,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-scopia-double-door": {
+    "use": "double",
+    "width": 1760,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-scopia-glass-door": {
+    "use": "swing",
+    "width": 1044,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-scopia-glassdoor2": {
+    "use": "swing",
+    "width": 845,
+    "height": 2040,
+    "sill": 0
+  },
+  "sweet-home-3d-scopia-double-plain-door-with-little-part": {
+    "use": "double",
+    "width": 1327,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-default-door": {
+    "use": "swing",
+    "width": 915,
+    "height": 2085,
+    "sill": 0
+  },
+  "sweet-home-3d-default-frontdoor": {
+    "use": "swing",
+    "width": 1015,
+    "height": 2085,
+    "sill": 0
+  },
+  "quaternius-door-1": {
+    "use": "swing",
+    "width": 781,
+    "height": 1885,
+    "sill": 0
+  },
+  "quaternius-door-2": {
+    "use": "swing",
+    "width": 783,
+    "height": 1889,
+    "sill": 0
+  },
+  "quaternius-door-3": {
+    "use": "swing",
+    "width": 781,
+    "height": 1885,
+    "sill": 0
+  },
+  "quaternius-door-4": {
+    "use": "swing",
+    "width": 783,
+    "height": 1889,
+    "sill": 0
+  },
+  "quaternius-door-5": {
+    "use": "swing",
+    "width": 783,
+    "height": 1889,
+    "sill": 0
+  },
+  "quaternius-door-6": {
+    "use": "swing",
+    "width": 783,
+    "height": 1889,
+    "sill": 0
+  },
+  "quaternius-door-7": {
+    "use": "swing",
+    "width": 783,
+    "height": 1889,
+    "sill": 0
+  },
+  "quaternius-door-8": {
+    "use": "swing",
+    "width": 783,
+    "height": 1889,
+    "sill": 0
+  },
+  "quaternius-door-9": {
+    "use": "swing",
+    "width": 783,
+    "height": 1889,
+    "sill": 0
+  },
+  "quaternius-door-double": {
+    "use": "double",
+    "width": 1567,
+    "height": 1885,
+    "sill": 0
+  },
+  "kenney-doorway": {
+    "use": "swing",
+    "width": 972,
+    "height": 2019,
+    "sill": 0
+  },
+  "kenney-doorway-front": {
+    "use": "swing",
+    "width": 972,
+    "height": 2019,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-rectangularfivepaneswindow": {
+    "use": "rectangular",
+    "width": 2132,
+    "height": 1332,
+    "sill": 470
+  },
+  "sweet-home-3d-contributions-dianawindow": {
+    "use": "rectangular",
+    "width": 3896,
+    "height": 2100,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-fancywindow": {
+    "use": "rectangular",
+    "width": 609,
+    "height": 1280,
+    "sill": 910
+  },
+  "sweet-home-3d-contributions-newwindowdk": {
+    "use": "rectangular",
+    "width": 609,
+    "height": 949,
+    "sill": 1260
+  },
+  "sweet-home-3d-contributions-windowfrostedglass": {
+    "use": "rectangular",
+    "width": 609,
+    "height": 949,
+    "sill": 1260
+  },
+  "sweet-home-3d-contributions-window-double-3x3": {
+    "use": "rectangular",
+    "width": 1350,
+    "height": 900,
+    "sill": 1310
+  },
+  "sweet-home-3d-contributions-window-stain-glass": {
+    "use": "rectangular",
+    "width": 800,
+    "height": 1200,
+    "sill": 1010
+  },
+  "sweet-home-3d-contributions-fixed-window-2x2": {
+    "use": "rectangular",
+    "width": 600,
+    "height": 600,
+    "sill": 1610
+  },
+  "sweet-home-3d-contributions-window-shop": {
+    "use": "rectangular",
+    "width": 3000,
+    "height": 2000,
+    "sill": 350
+  },
+  "sweet-home-3d-contributions-doublefrenchwindow2": {
+    "use": "rectangular",
+    "width": 1500,
+    "height": 2210,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-doublewindow2": {
+    "use": "rectangular",
+    "width": 1500,
+    "height": 1260,
+    "sill": 950
+  },
+  "sweet-home-3d-contributions-frenchwindow2": {
+    "use": "rectangular",
+    "width": 1000,
+    "height": 2210,
+    "sill": 0
+  },
+  "sweet-home-3d-contributions-smallwindow2": {
+    "use": "rectangular",
+    "width": 1000,
+    "height": 760,
+    "sill": 1450
+  },
+  "sweet-home-3d-contributions-window2": {
+    "use": "rectangular",
+    "width": 1000,
+    "height": 1260,
+    "sill": 950
+  },
+  "sweet-home-3d-katorlegaz-window-01": {
+    "use": "rectangular",
+    "width": 553,
+    "height": 1280,
+    "sill": 930
+  },
+  "sweet-home-3d-katorlegaz-window-08": {
+    "use": "rectangular",
+    "width": 626,
+    "height": 1280,
+    "sill": 910
+  },
+  "sweet-home-3d-katorlegaz-window-08-02": {
+    "use": "rectangular",
+    "width": 626,
+    "height": 1280,
+    "sill": 910
+  },
+  "sweet-home-3d-scopia-turn-window": {
+    "use": "rectangular",
+    "width": 590,
+    "height": 1020,
+    "sill": 1040
+  },
+  "sweet-home-3d-scopia-window-2x1-medium-with-large-pane": {
+    "use": "rectangular",
+    "width": 1100,
+    "height": 1300,
+    "sill": 850
+  },
+  "sweet-home-3d-scopia-window-2x1-with-sliders": {
+    "use": "rectangular",
+    "width": 1880,
+    "height": 2180,
+    "sill": 110
+  },
+  "sweet-home-3d-scopia-window-2x3-regular": {
+    "use": "rectangular",
+    "width": 1085,
+    "height": 2000,
+    "sill": 290
+  },
+  "sweet-home-3d-scopia-window-2x3": {
+    "use": "rectangular",
+    "width": 1085,
+    "height": 2180,
+    "sill": 110
+  },
+  "sweet-home-3d-scopia-window-2x4": {
+    "use": "rectangular",
+    "width": 1085,
+    "height": 2000,
+    "sill": 290
+  },
+  "sweet-home-3d-scopia-window-2x6": {
+    "use": "rectangular",
+    "width": 1085,
+    "height": 2180,
+    "sill": 110
+  },
+  "sweet-home-3d-scopia-window-3x1": {
+    "use": "rectangular",
+    "width": 1880,
+    "height": 2180,
+    "sill": 110
+  },
+  "sweet-home-3d-scopia-window-4x1": {
+    "use": "rectangular",
+    "width": 2503,
+    "height": 2180,
+    "sill": 110
+  },
+  "sweet-home-3d-scopia-window-4x3": {
+    "use": "rectangular",
+    "width": 1603,
+    "height": 2180,
+    "sill": 110
+  },
+  "sweet-home-3d-scopia-window-4x5": {
+    "use": "rectangular",
+    "width": 1603,
+    "height": 2180,
+    "sill": 110
+  },
+  "sweet-home-3d-default-window85x123": {
+    "use": "rectangular",
+    "width": 910,
+    "height": 1340,
+    "sill": 870
+  },
+  "sweet-home-3d-default-window85x163": {
+    "use": "rectangular",
+    "width": 910,
+    "height": 1740,
+    "sill": 470
+  },
+  "sweet-home-3d-default-frenchwindow85x200": {
+    "use": "rectangular",
+    "width": 910,
+    "height": 2100,
+    "sill": 110
+  },
+  "sweet-home-3d-default-doublewindow126x123": {
+    "use": "rectangular",
+    "width": 1320,
+    "height": 1340,
+    "sill": 870
+  },
+  "sweet-home-3d-default-doublewindow126x163": {
+    "use": "rectangular",
+    "width": 1320,
+    "height": 1740,
+    "sill": 470
+  },
+  "sweet-home-3d-default-doublefrenchwindow126x200": {
+    "use": "rectangular",
+    "width": 1320,
+    "height": 2100,
+    "sill": 110
+  },
+  "sweet-home-3d-default-doublehungwindow80x122": {
+    "use": "rectangular",
+    "width": 810,
+    "height": 1280,
+    "sill": 930
+  },
+  "sweet-home-3d-default-sliderwindow126x200": {
+    "use": "rectangular",
+    "width": 1320,
+    "height": 2100,
+    "sill": 110
+  },
+  "sweet-home-3d-default-fixedwindow85x123": {
+    "use": "rectangular",
+    "width": 910,
+    "height": 1340,
+    "sill": 870
+  },
+  "quaternius-window-large1": {
+    "use": "rectangular",
+    "width": 825,
+    "height": 764,
+    "sill": 900
+  },
+  "quaternius-window-large2": {
+    "use": "rectangular",
+    "width": 825,
+    "height": 764,
+    "sill": 900
+  },
+  "quaternius-window-small1": {
+    "use": "rectangular",
+    "width": 418,
+    "height": 557,
+    "sill": 900
+  },
+  "quaternius-window-small2": {
+    "use": "rectangular",
+    "width": 418,
+    "height": 557,
+    "sill": 900
+  },
+  "quaternius-window-small3": {
+    "use": "rectangular",
+    "width": 418,
+    "height": 557,
+    "sill": 900
+  }
+}
