@@ -8,6 +8,7 @@
   const newButton = $('#schemeNew');
   const compareButton = $('#schemeCompare');
   const menu = $('#schemeMore');
+  const menuTrigger = menu.querySelector('summary');
   const renameButton = $('#schemeRename');
   const deleteButton = $('#schemeDelete');
   const editDialog = $('#schemeEditDialog');
@@ -78,7 +79,7 @@
     return base + ' ' + index;
   }
 
-  function openEdit(mode, trigger){
+  function openEdit(mode){
     const project = App.projects.getActiveProject();
     const scheme = project?.schemes.find(item => item.id === App.projects.activeSchemeId);
     if (!scheme || pending || (mode === 'delete' && project.schemes.length < 2)) return;
@@ -86,7 +87,7 @@
     const create = mode === 'new';
     const remove = mode === 'delete';
     action = {
-      mode, id:scheme.id, sceneKey:App.projects.activeSceneKey, trigger,
+      mode, id:scheme.id, sceneKey:App.projects.activeSceneKey,
       baselineName:App.projects.defaultSchemeName(), copyName:suggestedCopyName(project, scheme),
     };
     $('#schemeEditTitle').textContent = create ? tr('新建方案', 'New scheme')
@@ -116,15 +117,14 @@
     else { nameField.focus(); nameField.select(); }
   }
 
-  newButton.onclick = () => openEdit('new', newButton);
-  renameButton.onclick = () => openEdit('rename', menu.querySelector('summary'));
-  deleteButton.onclick = () => openEdit('delete', menu.querySelector('summary'));
+  newButton.onclick = () => openEdit('new');
+  renameButton.onclick = () => openEdit('rename');
+  deleteButton.onclick = () => openEdit('delete');
   for (const id of ['#schemeCancel', '#schemeEditClose']) $(id).onclick = () => editDialog.close();
   editDialog.addEventListener('cancel', event => { if (pending) event.preventDefault(); });
   editDialog.addEventListener('close', () => {
-    const trigger = action?.trigger;
     action = null;
-    trigger?.focus({preventScroll:true});
+    menuTrigger.focus({preventScroll:true});
   });
   form.addEventListener('change', event => {
     if (action?.mode !== 'new' || event.target.name !== 'schemeSource') return;
@@ -249,6 +249,8 @@
   }
 
   compareButton.onclick = async () => {
+    menu.open = false;
+    menuTrigger.focus({preventScroll:true});
     try {
       const key = App.projects.activeSceneKey;
       const project = await run(() => App.projects.flushActiveProject());
@@ -276,7 +278,7 @@
     comparison = null;
     drag?.svg.classList.remove('panning');
     drag = null;
-    compareButton.focus({preventScroll:true});
+    menuTrigger.focus({preventScroll:true});
   });
   compareOut.onclick = () => setZoom(comparison.zoom / 1.25);
   compareIn.onclick = () => setZoom(comparison.zoom * 1.25);
@@ -331,7 +333,7 @@
     event.preventDefault();
     event.stopPropagation();
     menu.open = false;
-    menu.querySelector('summary').focus();
+    menuTrigger.focus();
   });
   App.schemesUI = {render};
   render();

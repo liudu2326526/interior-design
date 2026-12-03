@@ -21,8 +21,9 @@
   const groups = {zone:'zones',edge:'edges',fixture:'fixtures'};
   const defaultCeilingColor = () => model.defaultColor || '#ffffff';
   let presetWidth=400, arrayType='downlight', sceneKey='', lastPreset=null, pendingPreset=null;
-  let enabled=false, overlay=false, roomId='', selected=null, tool=null, points=[], hoverPoint=null, dragPreview=null, edgeIndex=0, vertexIndex=0, count=4;
-  const active = () => enabled && !App.io.is3D?.();
+  let overlay=false, roomId='', selected=null, tool=null, points=[], hoverPoint=null, dragPreview=null, edgeIndex=0, vertexIndex=0, count=4;
+  const inWorkspace = () => App.store.ui.mode === 'ceiling';
+  const active = () => inWorkspace() && !App.io.is3D?.();
   const rooms = () => App.store.ROOMS.filter(r => !r.bay);
   const firstRoom = () => rooms().find(r=>!r.outdoor) || rooms()[0];
   const roomDef = () => rooms().find(r=>r.id===roomId);
@@ -69,9 +70,9 @@
     edgeIndex=vertexIndex=0;holeIndex=-1;
   }
   function enter(id,kind,itemId){
+    const was = inWorkspace();
     App.mepEditor?.close();
-    const was=active(); enabled=true;
-    App.store.ui.mode='ceiling';
+    App.io.setWorkspaceMode('ceiling');
     const furniture=selectedFurniture();
     const selectedRoom=App.store.ui.sel?.kind==='room'?App.store.ui.sel.id:furniture?.ceiling.roomId;
     setRoom(id||selectedRoom||roomId||firstRoom()?.id);
@@ -85,7 +86,12 @@
     if(App.io.is3D?.()){ await App.io.setView('2d'); if(App.io.is3D() || openingScene !== App.projects.activeSceneKey)return; }
     enter(id,kind,itemId);
   }
-  function close(){enabled=false;if(App.store.ui.mode==='ceiling')App.store.ui.mode='plan';clearTool();syncView();}
+  function close(){
+    if (!inWorkspace()) return;
+    App.io.setWorkspaceMode('plan');
+    clearTool();
+    syncView();
+  }
   function syncView(){
     document.body.classList.toggle('ceiling-edit',active());
     App.draw2d.renderAll();
@@ -277,10 +283,11 @@
     if(current)sceneKey=current;
     const edit=active(); if(edit)reconcile();
     document.body.classList.toggle('ceiling-edit',edit);
-    const libName=tr('家具库','Library');
-    $('#tgLib').textContent='◧ '+libName;
+    const room = edit ? roomDef() : null, roomLabel = $('#toolbarCeilingRoomName');
+    const activeRoomName = room ? roomName(room) : '';
+    roomLabel.hidden = !room;
+    if (roomLabel.textContent !== activeRoomName) roomLabel.textContent = roomLabel.title = activeRoomName;
     if(App.io.TIPS)$('#tip').textContent=edit?tr('从家具库拖入灯具与顶装设备 · 点击吊顶造型编辑轮廓','Drag ceiling fixtures from the furniture library · select a ceiling shape to edit its outline'):App.io.TIPS()[App.io.is3D()?'3d':'2d'];
-    $('#ceilingMode').classList.toggle('on',edit);$('#ceilingMode').setAttribute('aria-pressed',String(edit));
     const overlayBtn=$('#ceilingOverlay'); overlayBtn.hidden=edit;overlayBtn.classList.toggle('on',overlay);overlayBtn.setAttribute('aria-pressed',String(overlay));
     const shown=edit||overlay||isPreview();
     const ceiling=shown && displayed();
@@ -681,10 +688,9 @@
     else if(pendingPreset&&e.target.id==='ceilingPresetTarget')pendingPreset.target=e.target.value;
     else if(pendingPreset&&e.target.id==='ceilingPresetDrop'&&e.target.checkValidity())pendingPreset.drop=e.target.valueAsNumber;
   });
-  $('#ceilingMode').onclick=()=>{
-    if(active()){close();return;}
-    open();App.assistant.chatPane?.('props');
-    if(App.core.narrow())App.panel.drawer('lib',true);
+  $('#toolbarCeilingRoom').onclick = () => {
+    App.panel.drawer('lib', true);
+    $('#ceilingRoom')?.focus();
   };
   function setOverlay(on){overlay=Boolean(on);render();}
   $('#ceilingOverlay').onclick=()=>setOverlay(!overlay);

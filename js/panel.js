@@ -195,8 +195,10 @@
     const libOpen = vis('lib'), panelOpen = vis('panel');
     lib.classList.toggle('on', libOpen); panel.classList.toggle('on', panelOpen);
     lib.setAttribute('aria-expanded', String(libOpen)); panel.setAttribute('aria-expanded', String(panelOpen));
-    lib.title = libOpen ? App.core.tr('收起家具库 ( [ )', 'Hide library ( [ )') : App.core.tr('展开家具库 ( [ )', 'Show library ( [ )');
-    panel.title = panelOpen ? App.core.tr('收起属性面板 ( ] )', 'Hide properties ( ] )') : App.core.tr('展开属性面板 ( ] )', 'Show properties ( ] )');
+    const libLabel = libOpen ? App.core.tr('收起左侧工具', 'Hide tools') : App.core.tr('展开左侧工具', 'Show tools');
+    const panelLabel = panelOpen ? App.core.tr('收起属性面板', 'Hide properties') : App.core.tr('展开属性面板', 'Show properties');
+    lib.setAttribute('aria-label', libLabel); lib.title = libLabel + ' ( [ )';
+    panel.setAttribute('aria-label', panelLabel); panel.title = panelLabel + ' ( ] )';
     App.core.$('#stage').classList.toggle('drawer-panel', n && panelOpen);   // 属性抽屉盖住画面时让出底部工具条
   }
   function closeDrawers(){ if (App.core.narrow()) drawer(null); }

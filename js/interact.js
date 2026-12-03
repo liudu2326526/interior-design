@@ -509,8 +509,9 @@
   /* ======================= 键盘 ======================= */
   document.addEventListener('keydown', e => {
     if (e.defaultPrevented || e.target.closest?.('input,select,textarea,[contenteditable],dialog[open]')) return;
-    if (App.view3d?.walking()) return;
     const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+    if (k === 't' && !mod && !e.altKey){ if (!e.repeat) App.io.toggleView(); return; }
+    if (App.view3d?.walking()) return;
     if (k === 'escape' && App.furniturePlacementUI?.activePick()){
       e.preventDefault(); App.furniturePlacementUI.cancelPick(); App.panel.renderPanel(); return;
     }
@@ -522,9 +523,9 @@
     if (mod) return;
     if (k === '[' || k === ']'){ App.panel.drawer(k === '[' ? 'lib' : 'panel'); return; }
     if (k === 'f' && e.shiftKey){ App.io.toggleFullscreen(); return; }
-    if (k === 't') App.io.setView(App.io.is3D() ? '2d' : '3d');
-    else if (App.io.is3D() && ['v','m','d','x','f','+','=','-'].includes(k)) return;
-    else if (k === 'v') setTool('select');
+    if (App.io.is3D() && ['v','m','d','x','f','+','=','-'].includes(k)) return;
+    if (['m','d','x'].includes(k) && (App.ceilingEditor?.active() || App.mepEditor?.active())) return;
+    if (k === 'v') setTool('select');
     else if (k === 'm') setTool('measure');
     else if (k === 'd') setTool('dimension');
     else if (k === 'x') setTool('demolish');

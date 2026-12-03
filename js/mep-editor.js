@@ -34,13 +34,13 @@
   const runKinds = {power:'conduit', lighting:'conduit', weak:'conduit', supplyCold:'pipeCold', supplyHot:'pipeHot', drain:'pipeDrain'};
   const runSystems = Object.keys(runKinds);
   const manualLabel = ['手绘管线', 'Draw a run'];
-  let enabled = false, pane = 'props', sceneKey = null, tool = null, dragPreview = null;
+  let pane = 'props', sceneKey = null, tool = null, dragPreview = null;
   let proposal = null, points = [], selectedVertex = null, manualSystem = 'power', manualStart = null;
 
   const state = () => App.store.state;
   const plan = () => App.store.PLAN;
   const mep = () => state().mep;
-  const active = () => enabled;
+  const active = () => App.store.ui.mode === 'mep';
   const selection = () => App.store.ui.sel;
   const in2d = () => !App.io.is3D();
   const allDevices = () => model.projectedDevices(mep(), plan(), state());
@@ -113,8 +113,7 @@
   }
 
   function initializeMode(){
-    enabled = true;
-    App.store.ui.mode = 'mep';
+    App.io.setWorkspaceMode('mep');
     App.interact.setTool('select');
     App.assistant.chatPane('props');
     if (App.core.narrow()) App.panel.drawer('lib', true);
@@ -122,7 +121,7 @@
   }
 
   async function open(){
-    if (enabled) return true;
+    if (active()) return true;
     const opened = App.projects.activeSceneKey;
     if (!in2d()){
       await App.io.setView('2d');
@@ -134,9 +133,8 @@
   }
 
   function close(){
-    if (!enabled) return;
-    enabled = false;
-    App.store.ui.mode = 'plan';
+    if (!active()) return;
+    App.io.setWorkspaceMode('plan');
     clearTool();
     proposal = null;
     if (selection()?.kind.startsWith('mep-')) App.store.ui.sel = null;
@@ -147,6 +145,7 @@
 
   function syncPane(which){
     pane = which;
+    const enabled = active();
     $('#mepInspector').hidden = !(enabled && pane === 'props');
     $('#mepChecks').hidden = !(enabled && pane === 'mep-checks');
     if (enabled && pane === 'mep-checks') renderChecks();
@@ -160,15 +159,12 @@
   function render(){
     resetOnSceneChange();
     if (proposal && proposal.before !== App.store.snap()) proposal = null;
-    const button = $('#mepMode');
-    button.classList.toggle('on', enabled);
-    button.setAttribute('aria-pressed', String(enabled));
+    const enabled = active();
     document.body.classList.toggle('mep-edit', enabled);
     $('#mepLibrary').hidden = !enabled;
     $('#mepChecksTab').hidden = !enabled;
     syncPane(pane);
     if (enabled){
-      $('#tgLib').textContent = '◧ ' + tr('水电工具','MEP tools');
       $('#tip').textContent = in2d()
         ? tr('选择设备后点击放置 · 拖动点位调整 · 滚轮缩放 · T 查看 3D',
           'Choose a device and place it · drag to reposition · scroll to zoom · T for 3D')
@@ -228,12 +224,14 @@
 
   function renderCommands(){
     const readonly = isDraft() || App.view3d?.walking();
+    const manualDisabled = !in2d() || readonly;
+    const manualActive = tool === 'manual';
     $('#mepCommands').innerHTML = '<h4>' + tr('设计操作','Design actions') + '</h4>' +
       (hasPlan() ? '' : note(tr('先导入户型或打开示例，才能放置设备。', 'Import a plan or open the sample to place devices.'))) +
       actions(button(tr('回路建议','Suggest circuits'), 'suggest', 'id="mepSuggestCircuits" ' + (readonly ? 'disabled' : '')) +
         button(tr('生成管线','Generate runs'), 'route', 'id="mepGenerateRoutes" ' + (readonly ? 'disabled' : '')) +
-        button(tr(...manualLabel), 'manual', 'id="mepDrawRun" ' + (!in2d() || readonly ? 'disabled' : ''), tool === 'manual' ? 'on' : '')) +
-      (tool === 'manual'
+        button(tr(...manualLabel), 'manual', 'id="mepDrawRun" ' + (manualDisabled ? 'disabled' : ''), manualActive ? 'on' : '')) +
+      (manualActive
         ? fields(field(tr('系统','System'), selectField('id="mepManualSystem"', runSystems.map(s=>[s,systemLabel(s)]), manualSystem), true)) +
           actions(button(tr('完成管线','Finish run'),'finish-run', points.length < 2 ? 'disabled' : '') + button(tr('取消','Cancel'),'cancel-tool')) : '') +
       proposalActions() +
@@ -241,6 +239,10 @@
         button(tr('点位草图 DXF','Device sketch DXF'), 'export-points', 'id="mepExportDxf" ' + (!canExport() || readonly ? 'disabled' : '')) +
         button(tr('出图与材料表','Drawings and materials'), 'open-output') +
         button(tr('现场条件','Site conditions'), 'open-site'));
+    const toolbarRun = $('#toolbarMepRun');
+    toolbarRun.disabled = manualDisabled;
+    toolbarRun.classList.toggle('on', manualActive);
+    toolbarRun.setAttribute('aria-pressed', String(manualActive));
   }
 
   function listItem(name, subtitle, kind, itemId){
@@ -251,7 +253,7 @@
   }
 
   function renderCircuitList(){
-    if (!enabled) return;
+    if (!active()) return;
     const list = proposal?.kind === 'circuits' ? proposal.value.circuits : mep()?.circuits ?? [];
     $('#mepCircuitList').innerHTML = '<h4>' + tr('回路','Circuits') + '</h4>' +
       (list.length ? '<div class="mep-list">' + list.map(c =>
@@ -340,7 +342,7 @@
 
   function renderOverlay(){
     const group = $('#gMep');
-    const edit = enabled && in2d();
+    const edit = active() && in2d();
     const view = App.store.view;
     const preview = App.store.ui.mepPreview;
     const changedBase = preview && ['walls','rooms','wins','doors','slides'].some(key =>
@@ -665,7 +667,7 @@
 
   let panelPage = null;
   function renderInspector(){
-    if (!enabled || pane !== 'props' || !mep()) return;
+    if (!active() || pane !== 'props' || !mep()) return;
     const current = selection();
     const raw = current?.kind === 'mep-device' ? deviceById(current.id) : null;
     const device = raw && allDevices().find(device => device.id === raw.id);
@@ -694,7 +696,7 @@
 
 
   function renderChecks(){
-    if (!enabled || !mep()) return;
+    if (!active() || !mep()) return;
     const current = findings();
     const classes = [['error',tr('错误','Errors')],['warn',tr('提醒','Warnings')],['info',tr('待确认和信息','Pending and information')]];
     const waivers = mep().settings.waivers || [];
@@ -1034,7 +1036,7 @@
   }
 
   function startPointer(event,position){
-    if (!enabled || !in2d() || event.button!==0) return null;
+    if (!active() || !in2d() || event.button!==0) return null;
     const target=event.target, d=target.closest('[data-mep-device]'), r=target.closest('[data-mep-run]');
     const vertex=target.closest('[data-mep-vertex]');
     const issue=target.closest('[data-mep-finding]');
@@ -1069,7 +1071,7 @@
   function endPointer(drag,cancel){
     const dragEnd=dragPreview;
     dragPreview=null;
-    if (cancel || !enabled || isDraft()) { renderOverlay(); return; }
+    if (cancel || !active() || isDraft()) { renderOverlay(); return; }
     const {deviceId,runId,vertex,tool:action,position,issue}=drag;
     if (action === 'manual' && !drag.moved){ appendManualPoint(position,deviceId); return; }
     if (catalog.devices[action] && !drag.moved){ placeAt(action,position.x,position.y); return; }
@@ -1094,7 +1096,7 @@
     if (event.key === 'Escape' && tool){
       event.preventDefault(); clearTool(); render(); return true;
     }
-    if (event.key === 'Enter' && tool === 'manual'){
+    if (event.key === 'Enter' && tool === 'manual' && !event.target.closest?.('button')){
       event.preventDefault(); return (finishRun(),true);
     }
     if (['Delete','Backspace'].includes(event.key)){
@@ -1470,7 +1472,15 @@
     }
   }
 
-  $('#mepMode').onclick=()=>enabled?close():open();
+  $('#toolbarMepDevices').onclick = () => {
+    App.panel.drawer('lib', true);
+    $('#mepDeviceSearch').focus();
+  };
+  $('#toolbarMepRun').onclick = () => $('#mepDrawRun').click();
+  $('#toolbarMepChecks').onclick = () => {
+    showChecks();
+    if (!App.core.narrow()) App.panel.drawer('panel', true);
+  };
   $('#mepDeviceSearch').oninput=renderCatalog;
   $('#mepLibrary').addEventListener('click',onAction);
   $('#mepInspector').addEventListener('click',onAction);
@@ -1498,7 +1508,7 @@
     filters[system]=visible;
     const field=$('#mepFilters').querySelector('[data-mep-filter="'+system+'"]');
     if (field) field.checked=visible;
-    if (enabled) renderOverlay();
+    if (active()) renderOverlay();
   }
 
   App.mepEditor={active,open,close,render,renderOverlay,renderInspector,syncPane,showChecks,

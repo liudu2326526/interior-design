@@ -1274,11 +1274,37 @@ async function main(){
       }
       const draft = doc.querySelector('#ceilingSketch').innerHTML;
       assert(draft && !doc.querySelector('#ceilingTask').hidden, '未添加顶面草稿顶点');
+      click('#ceilingMode');
       click('[data-view="2d"]');
       assert(ceilingEditor.context()?.tool === 'polygon' &&
         doc.querySelector('#ceilingSketch').innerHTML === draft, '再次点击 2D 平面清除了天花草稿');
     } finally { ceilingEditor.close(); }
-    return '再次点击已选中的 2D 平面保留顶面自由轮廓草稿';
+    return '再次点击已选中的天花或 2D 平面保留顶面自由轮廓草稿';
+  });
+
+  await check('toolbar.workspaceAnchorsStayInPlace', async () => {
+    const {App:app, document:doc} = win();
+    const modeSelectors = ['#layoutMode', '#ceilingMode', '#mepMode'];
+    const anchors = [...modeSelectors, '#projectToggle', '#schemeSelect', '#viewSeg', '#undo', '#redo', '#toolbarMore', '#stage'];
+    const readAnchors = () => anchors.map(selector => {
+      const {x,y,width} = doc.querySelector(selector).getBoundingClientRect();
+      assert(width > 0, selector + ' 不可见');
+      return [Math.round(x), Math.round(y)];
+    });
+    const selected = () => modeSelectors.filter(selector => doc.querySelector(selector).getAttribute('aria-pressed') === 'true');
+    assert(selected().join() === '#layoutMode', '初始布局模式未选中');
+    const before = JSON.stringify(readAnchors());
+    try {
+      for (const selector of ['#ceilingMode', '#mepMode', '#layoutMode']){
+        doc.querySelector(selector).click();
+        assert(await waitFor(() => selected().join() === selector, 1000, 20), selector + ' 未成为唯一选中的工作区');
+        assert(JSON.stringify(readAnchors()) === before, selector + ' 切换后，公共入口或画布换位');
+      }
+    } finally {
+      app.ceilingEditor.close();
+      app.mepEditor.close();
+    }
+    return '布局、天花、水电仅选中一个，公共入口和画布位置相同';
   });
 
   await check('files.designAndProjectJSON', async () => {
@@ -1547,6 +1573,8 @@ async function main(){
     const showsCeiling = snapshot => snapshot.ceilingRooms.some(room=>room.id==='west' && room.visible);
     const system = (snapshot, name) => snapshot.groups.find(group=>group.system===name);
     try {
+      const layerMenu = doc.querySelector('#toolbarLayers3d');
+      layerMenu.querySelector('summary').click();
       assert(slider.getClientRects().length > 0 && !slider.disabled && slider.min === '0' && slider.max === '100' &&
         slider.valueAsNumber === 0, '普通鸟瞰缺少可用的默认 0% 透明度滑块');
       [ceiling,devices,pipes].forEach(button=>toggle(button,false));
@@ -1613,8 +1641,16 @@ async function main(){
 
       await io.setView('2d');
       await ceilingEditor.open('west');
+      const beforePreview = {...w.App.store.view};
       doc.querySelector('#viewSeg [data-view="3d"]').click();
-      assert(await waitFor(() => S.is3D() && view3d.roomId() === 'west', 6500), '天花编辑未打开单房间 3D');
+      const viewSettled = is3d => S.is3D() === is3d && !doc.body.classList.contains('busy');
+      assert(await waitFor(() => viewSettled(true), 6500) && !view3d.roomViewing(), '顶部 3D 场景未进入全屋鸟瞰');
+      doc.body.dispatchEvent(new w.KeyboardEvent('keydown',{key:'t',bubbles:true}));
+      assert(await waitFor(() => viewSettled(false), 6500), 'T 未回到 2D');
+      assert(ceilingEditor.active() && ceilingEditor.context()?.roomId === 'west' &&
+        JSON.stringify(w.App.store.view) === JSON.stringify(beforePreview), '3D 返回后未恢复天花房间或平面位置');
+      doc.querySelector('#ceilingLibrary [data-cmd="preview"]').click();
+      assert(await waitFor(() => viewSettled(true) && view3d.roomId() === 'west', 6500), '专用预览未打开单房间 3D');
       toggle(ceiling,true);
       assert(await waitFor(() => view3d.roomId() === 'west' && showsCeiling(read()) && read().transparency === 0, 3500),
         '单房间点击天花开关改变了镜头或透明度');

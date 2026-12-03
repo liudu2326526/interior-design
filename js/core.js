@@ -49,6 +49,10 @@
     document.title = tr('户型装修设计', 'Floor Plan Designer');
     document.querySelectorAll('[data-en]').forEach(el => { el.dataset.zh ??= el.textContent; el.textContent = tr(el.dataset.zh, el.dataset.en); });
     document.querySelectorAll('[data-en-title]').forEach(el => { el.dataset.zhTitle ??= el.title; el.title = tr(el.dataset.zhTitle, el.dataset.enTitle); });
+    document.querySelectorAll('#workspaceSeg, #viewSeg').forEach(el => {
+      el.dataset.zhAriaLabel ??= el.getAttribute('aria-label');
+      el.setAttribute('aria-label', tr(el.dataset.zhAriaLabel, el.dataset.enAriaLabel));
+    });
     document.querySelectorAll('#langSel [data-lang]').forEach(b => { const on = b.dataset.lang === LANG; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
   }
 
@@ -65,20 +69,35 @@
   const svg = $('#plan');
   const toolbarMore = $('#toolbarMore');
   const toolbarOptions = $('#toolbarOptions');
+  const toolbarPopovers = [...document.querySelectorAll('[data-toolbar-popover]')];
   function setToolbarOptions(open){
     toolbarMore.setAttribute('aria-expanded', String(open));
-    if (!open) toolbarOptions.querySelector('details[open]')?.removeAttribute('open');
+    if (!open) toolbarOptions.querySelectorAll('details[open]').forEach(menu => { menu.open = false; });
+  }
+
+  function closeToolbarPopovers(){
+    toolbarPopovers.forEach(menu => { menu.open = false; });
   }
 
   const toolbarOptionsOpen = () => toolbarMore.getAttribute('aria-expanded') === 'true';
   toolbarMore.onclick = () => setToolbarOptions(!toolbarOptionsOpen());
   document.addEventListener('pointerdown', e => {
     if (toolbarOptionsOpen() && !e.target.closest('#toolbarMore,#toolbarOptions')) setToolbarOptions(false);
+    toolbarPopovers.forEach(menu => {
+      if (menu.open && !menu.contains(e.target)) menu.open = false;
+    });
   });
   document.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || !toolbarOptionsOpen()) return;
+    if (e.key !== 'Escape') return;
+    const menu = toolbarPopovers.find(menu => menu.open && menu.getClientRects().length);
+    if (!menu && !toolbarOptionsOpen()) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (menu){
+      menu.open = false;
+      menu.querySelector('summary').focus();
+      return;
+    }
     setToolbarOptions(false);
     toolbarMore.focus();
   }, true);
@@ -93,7 +112,7 @@
 
   Object.assign(App.core, {
     LANG_KEY, tr, PUBLIC_ACCESS, studioPath, renderAssetUrl, nm, applyStaticLang, projectScope,
-    deepCopy, numOr, PX_MM, COARSE, TAP, narrow, $, svg, esc, toast, setToolbarOptions,
+    deepCopy, numOr, PX_MM, COARSE, TAP, narrow, $, svg, esc, toast, setToolbarOptions, closeToolbarPopovers,
   });
   Object.defineProperties(App.core, {
     LANG: {get: () => LANG, set: value => { LANG = value; }},

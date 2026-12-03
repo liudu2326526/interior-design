@@ -121,8 +121,28 @@
   dwgButton.onclick = exportDWG;
 
   /* ======================= 2D / 3D 切换 ======================= */
-  let viewMode = '2d', switching = false;
+  let viewMode = '2d', switching = false, ceilingReturn = null;
   const is3D = () => viewMode === '3d';
+  const viewButtons = [...document.querySelectorAll('#viewSeg [data-view]')];
+  const workspaceButtons = {plan:App.core.$('#layoutMode'), ceiling:App.core.$('#ceilingMode'), mep:App.core.$('#mepMode')};
+  function setWorkspaceMode(workspace){
+    App.store.ui.mode = workspace;
+    document.body.dataset.workspace = workspace;
+    for (const [mode, button] of Object.entries(workspaceButtons)){
+      button.classList.toggle('on', workspace === mode);
+      button.setAttribute('aria-pressed', String(workspace === mode));
+    }
+  }
+  function syncViewButtons(){
+    for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.view === viewMode));
+    for (const button of [...viewButtons, ...Object.values(workspaceButtons)]){
+      button.setAttribute('aria-disabled', String(switching));
+    }
+  }
+  function closeToolbarMenus(){
+    App.core.closeToolbarPopovers();
+    App.core.setToolbarOptions(false);
+  }
   const TIPS = () => App.core.COARSE
     ? {'2d':App.core.tr('点或拖动家具库添加 · 单指拖动平移 · 双指缩放 · 选中家具后底部工具条可旋转 / 复制 / 删除', 'Tap or drag from the library · 1 finger pans · pinch zooms · bottom bar rotates / duplicates / deletes'),
        '3d':App.core.tr('单指旋转 · 双指缩放 / 平移 · 点家具或地面编辑 · 点按门扇', '1 finger orbits · 2 fingers zoom / pan · tap furniture or floor to edit · tap a door leaf')}
@@ -131,10 +151,18 @@
   async function setView(m){
     if (m === viewMode || switching) return;
     if (!App.view3d) return App.core.toast(App.core.tr('3D 引擎仍在加载或加载失败（需要联网加载 three.js）', '3D engine is still loading or failed to load (three.js needs a network connection)'));
+    closeToolbarMenus();
     switching = true; document.body.classList.add('busy');
     viewMode = m;
+    syncViewButtons();
     try {
-      if (m === '3d'){ if (App.store.ui.tool !== 'select') App.interact.setTool('select'); App.store.ui.mA = null; document.body.classList.add('m3d'); await App.view3d.enter(); }
+      if (m === '3d'){
+        if (App.store.ui.mode === 'ceiling') ceilingReturn = {sceneKey:App.projects.activeSceneKey, selection:App.store.ui.sel};
+        if (App.store.ui.tool !== 'select') App.interact.setTool('select');
+        App.store.ui.mA = null;
+        document.body.classList.add('m3d');
+        await App.view3d.enter();
+      }
       else { App.ceilingShowcase?.close(false); document.body.classList.remove('m3d'); await App.view3d.exit(); App.interact.applyView(); }
     } catch (e) {
       // WebGL 不可用（旧设备、无 GPU 环境）时退回 2D，避免停在半个状态
@@ -142,11 +170,41 @@
       App.interact.applyView();
       App.core.toast(App.core.tr('3D 场景无法启动（当前浏览器不支持 WebGL）', '3D could not start (WebGL is not available here)'));
     }
+    if (viewMode === '2d' && ceilingReturn){
+      const {sceneKey, selection} = ceilingReturn;
+      ceilingReturn = null;
+      if (sceneKey === App.projects.activeSceneKey && App.store.ui.mode === 'ceiling'){
+        App.store.ui.sel = App.store.selOk(selection) ? selection : null;
+        App.store.ui.dimensionRoomPoint = null;
+      }
+    }
     App.core.$('#tip').textContent = TIPS()[viewMode];
     switching = false; document.body.classList.remove('busy');
+    syncViewButtons();
     App.ceilingEditor?.syncView();
     App.mepEditor?.render();
     App.assistant.renderViewSync();
+  }
+  const toggleView = () => setView(is3D() ? '2d' : '3d');
+
+  async function setWorkspace(workspace){
+    if (switching) return;
+    const sceneKey = App.projects.activeSceneKey;
+    if (is3D()){
+      await setView('2d');
+      if (is3D() || sceneKey !== App.projects.activeSceneKey) return;
+    }
+    if (workspace === App.store.ui.mode) return;
+    closeToolbarMenus();
+    if (workspace === 'ceiling'){
+      await App.ceilingEditor.open();
+      App.assistant.chatPane('props');
+      if (App.core.narrow()) App.panel.drawer('lib', true);
+    } else if (workspace === 'mep') await App.mepEditor.open();
+    else {
+      App.ceilingEditor.close();
+      App.mepEditor.close();
+    }
   }
   // 2D 房间面板 / 房间列表的「进入房间」：必要时先切 3D，再飞到室内机位
   async function studioEnterRoom(id, options){
@@ -159,12 +217,13 @@
     if (sceneKey !== App.projects.activeSceneKey) return;
     App.view3d?.enterRoom?.(id, options);
   }
-  document.querySelectorAll('.menu-pop .btn').forEach(b => b.addEventListener('click', () => b.closest('details').open = false));
-  document.querySelectorAll('#viewSeg .btn').forEach(b => b.onclick = () => {
-    const room = App.ceilingEditor?.active() && App.ceilingEditor.context()?.roomId;
-    if (b.dataset.view === '3d' && room) return studioEnterRoom(room, {ceiling:true});
-    return setView(b.dataset.view);
-  });
+  const fileActions = App.core.$('#fileActions');
+  const fileMenu = fileActions.closest('details');
+  fileActions.querySelectorAll('.btn').forEach(b => b.addEventListener('click', () => fileMenu.open = false));
+  for (const button of viewButtons) button.onclick = () => setView(button.dataset.view);
+  for (const [workspace, button] of Object.entries(workspaceButtons)) button.onclick = () => setWorkspace(workspace);
+  syncViewButtons();
+  setWorkspaceMode('plan');
 
   document.querySelectorAll('#tools .btn').forEach(b => b.onclick = () => App.interact.setTool(b.dataset.tool));
   document.querySelectorAll('#layers [data-layer]').forEach(b => b.onclick = () => {
@@ -181,7 +240,14 @@
   App.core.$('#s60').onclick = () => { App.interact.setRatio(60); App.core.toast(App.core.tr('已按 1:60 显示（与原始户型图同比例）', 'Showing at 1:60 (same scale as the original plan)')); };
   App.core.$('#s100').onclick = () => App.interact.setRatio(100);
   App.core.$('#undo').onclick = App.store.undo; App.core.$('#redo').onclick = App.store.redo;
-  App.core.$('#clearAll').onclick = App.panel.clearLayout;
+  App.core.$('#clearAll').onclick = event => {
+    const menu = event.currentTarget.closest('details');
+    if (menu){
+      menu.open = false;
+      menu.querySelector('summary').focus({preventScroll:true});
+    }
+    App.panel.clearLayout();
+  };
 
   /* 全屏：标准 API + Safari（iPad）的 webkit 前缀版本 */
   const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
@@ -206,7 +272,7 @@
   App.core.$('#tgLib').onclick = () => App.panel.drawer('lib');
   App.core.$('#tgPanel').onclick = () => App.panel.drawer('panel');
   // 触屏上点菜单以外的地方收起「文件」菜单
-  document.addEventListener('pointerdown', e => { const m = App.core.$('details.menu'); if (m.open && !m.contains(e.target)) m.open = false; });
+  document.addEventListener('pointerdown', e => { if (fileMenu.open && !fileMenu.contains(e.target)) fileMenu.open = false; });
   matchMedia('(max-width:1100px)').addEventListener('change', () => App.panel.drawer(null));
   App.panel.drawer(null);                                  // 恢复上次的面板收起状态
   App.core.$('#exportPng').onclick = exportPNG;
@@ -1061,7 +1127,7 @@
   };
 
   Object.assign(App.io, {
-    download, dataURLBlob, is3D, TIPS, setView, studioEnterRoom, toggleFullscreen, syncFullscreen,
+    download, dataURLBlob, is3D, TIPS, setView, toggleView, setWorkspaceMode, studioEnterRoom, toggleFullscreen, syncFullscreen,
     hasMepChanges, mepChangesForOps,
     drawingFurniture, drawingCeilingMeta, snapshotFromRecognition, applyPlan, loadPlanFile, hasStoredPlan, hydrateDefaultPlan, refit, studio,
   });

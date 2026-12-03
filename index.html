@@ -309,8 +309,6 @@ main.animating #roomBar{opacity:.85}
 .menu-pop{position:absolute;right:0;top:calc(100% + 6px);display:flex;flex-direction:column;min-width:150px;background:#fff;
   border:1px solid var(--line);border-radius:10px;padding:4px;box-shadow:0 10px 30px rgba(40,30,20,.14);z-index:20;animation:fadeIn .2s ease}
 .menu-pop .btn{text-align:left}
-.app > header{position:relative;padding-inline-end:104px}
-html:lang(en) .app > header{padding-inline-end:126px}
 .toolbar-standalone{border:1px solid var(--line);background:#fff}
 #schemeBar{display:flex;align-items:center;gap:3px;min-width:0}
 #schemeBar[hidden]{display:none}
@@ -367,9 +365,7 @@ html:lang(en) .app > header{padding-inline-end:126px}
 .scheme-compare-column svg.panning{cursor:grabbing}
 .scheme-compare-column p{padding:7px 11px;color:#6d6255;font-size:12px}
 #schemeCompareDifferences{padding:7px 11px;border-top:1px solid var(--line);color:#874623;font-size:12px}
-#toolbarCommands,#toolbarOptions{display:contents}
-#toolbarMore{display:none}
-#projectShelf{position:absolute;inset:8px 14px auto auto;z-index:24}
+#projectShelf{position:relative;flex:none;z-index:24}
 #projectToggle{position:relative;display:flex;align-items:center;gap:7px;padding:6px 10px;
   border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font-weight:600}
 #projectToggle:hover,#projectToggle[aria-expanded="true"]{background:#f7f0e8;border-color:#d7c6b5}
@@ -383,7 +379,7 @@ html:lang(en) .app > header{padding-inline-end:126px}
 #projectCount{position:absolute;top:-5px;right:-5px;display:grid;place-items:center;min-width:17px;height:17px;padding:0 4px;
   box-shadow:0 0 0 1px var(--panel);
   border-radius:9px;background:#f1dfd1;color:#794528;font:600 11px/1 -apple-system,BlinkMacSystemFont,sans-serif;font-variant-numeric:tabular-nums}
-#projectPanel{position:absolute;top:calc(100% + 8px);right:0;width:min(376px,calc(100vw - 24px));
+#projectPanel{position:absolute;top:calc(100% + 8px);inset-inline-start:0;width:min(376px,calc(100vw - 24px));
   display:flex;flex-direction:column;max-height:min(510px,var(--project-panel-space,max(160px,calc(100dvh - 130px))));
   background:var(--panel);border:1px solid var(--line);border-radius:14px;
   box-shadow:0 12px 32px rgba(40,30,20,.15),0 2px 6px rgba(40,30,20,.06);animation:fadeIn .18s ease}
@@ -486,8 +482,6 @@ html:lang(en) .app > header{padding-inline-end:126px}
   .project-drag-handle{display:none}
 }
 @media (max-width:760px){
-  .app > header,html:lang(en) .app > header{padding-inline-end:12px}
-  #projectShelf{position:relative;inset:auto;margin-inline-start:auto}
   #projectPanel{position:fixed;top:auto;bottom:calc(10px + env(safe-area-inset-bottom));
     right:calc(12px + env(safe-area-inset-right));left:calc(12px + env(safe-area-inset-left));
     width:auto;max-height:min(440px,60dvh);border-radius:16px}
@@ -509,6 +503,8 @@ main.drawer-panel #fab{opacity:0;visibility:hidden}
 #joy i{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;background:rgba(255,253,249,.92);
   box-shadow:0 2px 8px rgba(0,0,0,.25);pointer-events:none}
 #walkExit{position:absolute;right:16px;bottom:28px;z-index:3;display:none}
+#walkShot{position:absolute;right:16px;bottom:24px;z-index:3}
+@media (pointer:coarse){#walkShot{bottom:78px}}
 /* ---------- 触屏：加大点击区域 ---------- */
 @media (pointer:coarse){
   body{font-size:14px}
@@ -875,34 +871,6 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
 }
 @media (max-width:700px){#layers{flex-wrap:wrap;max-width:100%}.ceil-field input,.ceil-field select{font-size:16px}}
 @media (max-width:760px){
-  .app > header,html:lang(en) .app > header{
-    display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 6px;padding:6px 8px;
-  }
-  .app > header .brand{grid-area:1/1;margin:0;min-width:0;overflow:hidden}
-  #brandName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #brandEdit{min-width:0;width:100%}
-  #projectShelf{grid-area:1/2;margin:0}
-  #toolbarMore{display:inline-flex;grid-area:1/3;align-items:center}
-  #toolbarMore[aria-expanded="true"]{background:var(--accent-soft)}
-  #paneBtns{grid-area:2/1;justify-self:start}
-  #viewSeg{grid-area:2/2/2/4;justify-self:end}
-  #viewSeg .btn,#viewSeg .pill{width:68px}
-  body.m3d #viewSeg .pill{transform:translateX(70px)}
-  #schemeBar{grid-area:3/1/3/4}
-  #schemeBar select{flex:1;max-width:none}
-  #toolbarCommands{grid-area:4/1/4/4;display:flex;align-items:center;flex-wrap:wrap;gap:4px}
-  #toolbarCommands .btn,#paneBtns .btn,#viewSeg .btn{padding-inline:6px}
-  #paneBtns .btn,#viewSeg .btn{font-size:12px}
-  #toolbarOptions{
-    display:none;position:absolute;top:calc(100% + 4px);inset-inline:8px;z-index:23;
-    flex-wrap:wrap;align-items:flex-start;gap:6px;max-height:min(390px,55dvh);padding:8px;overflow:auto;
-    border:1px solid var(--line);border-radius:10px;background:var(--panel);box-shadow:0 10px 28px rgba(40,30,20,.16);
-  }
-  #toolbarMore[aria-expanded="true"] + #toolbarOptions{display:flex}
-  #toolbarOptions .spacer{display:none}
-  #toolbarOptions .grp{flex-wrap:wrap;max-width:100%}
-  #toolbarOptions .menu-pop{position:static;min-width:0;margin-top:4px;box-shadow:none}
-  #toolbarOptions .menu-pop .btn{white-space:normal}
   aside.lib{width:min(270px,66vw)}
   .app > aside:not(.open){visibility:hidden}
   .lib-controls{position:static;padding:6px;gap:4px}
@@ -926,10 +894,8 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
   .scheme-compare-column svg{height:min(40dvh,310px);min-height:195px;touch-action:pan-y}
   .scheme-compare-column svg.zoomed{touch-action:none}
 }
-#ceilingMode.on{background:var(--accent);color:#fff}
-#mepMode.on{background:var(--accent);color:#fff}
 body.mep-edit #lib,body.mep-edit #lib3d,body.mep-edit #tools,body.mep-edit #fab,
-body.mep-edit #clearAll,body.mep-edit #panel{display:none}
+body.mep-edit #panel{display:none}
 body.mep-edit #gFurn{opacity:.42}
 body.mep-edit #gLabels{opacity:.72}
 body.mep-edit #gDims [data-dim-mark]{pointer-events:none}
@@ -977,7 +943,7 @@ body.mep-draw #plan{cursor:crosshair}
 #ceilingPresetChoices{border:1px solid var(--line);border-radius:8px;background:#fff;padding:9px}
 #ceilingPresetChoices .btn{border:1px solid var(--line);white-space:normal}
 body.ceiling-edit #ceilingLibrary{display:block}
-body.ceiling-edit #tools,body.ceiling-edit #fab,body.ceiling-edit #gSel,body.ceiling-edit #clearAll{display:none}
+body.ceiling-edit #tools,body.ceiling-edit #fab,body.ceiling-edit #gSel{display:none}
 body.ceiling-edit #gSel.has-ceiling-item{display:inline}
 body.ceiling-edit #fab.has-ceiling-item{display:flex}
 body.ceiling-edit #gFurn{opacity:.25;pointer-events:none}
@@ -1021,6 +987,97 @@ body.ceiling-draw #plan{cursor:crosshair}
 @media(max-width:520px){#ceilingShowcase{bottom:8px;gap:5px;padding:6px}#ceilingShowcase strong{width:100%;text-align:center}}
 html:has(meta[name="studio-public-access"][content="guest"]) #ceilingLibrary [data-cmd="scan"]{display:none}
 html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile,#projectImport,#rbRender,#ptabs [data-pane="chat"],#ptabs [data-pane="render"]){display:none}
+
+/* ---------- 固定导航与画布工具 ---------- */
+.app > header{position:relative;z-index:8;display:block;min-width:0;padding:0}
+.app > header .only2d,.app > header .only3d{animation:none}
+.toolbar-primary,.toolbar-secondary{position:relative;display:grid;align-items:center;gap:8px;padding-inline:12px}
+.toolbar-primary{
+  z-index:2;grid-template-columns:minmax(0,1fr) auto auto auto auto;grid-template-areas:"identity workspace view panes global";
+  min-height:51px;border-bottom:1px solid var(--line)
+}
+.toolbar-secondary{z-index:1;grid-template-columns:minmax(0,1fr) auto;height:43px}
+.toolbar-identity,.toolbar-global,.toolbar-display,#toolbarCommands,#toolbarOptions{display:flex;align-items:center;gap:6px;min-width:0}
+.toolbar-identity{grid-area:identity}
+.toolbar-identity .brand{flex:0 1 auto;min-width:0;margin:0}
+.toolbar-identity :is(#brandName,#subtitle){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#brandEdit{width:100%;min-width:0}
+#schemeBar{flex:none}
+#schemeBar select{width:clamp(72px,10vw,130px)}
+#workspaceSeg{grid-area:workspace;justify-self:start}
+#workspaceSeg .btn{min-width:45px}
+#workspaceSeg .btn.on{background:var(--accent);color:#fff}
+#viewSeg{grid-area:view;justify-self:end;--view-button-width:42px}
+#viewSeg :is(.btn,.pill){width:var(--view-button-width)}
+body.m3d #viewSeg .pill{transform:translateX(calc(var(--view-button-width) + 2px))}
+#paneBtns{grid-area:panes;justify-self:end}
+#paneBtns .btn{display:flex;align-items:center;gap:4px}
+.toolbar-global{grid-area:global;justify-self:end;position:relative}
+.toolbar-global form{margin:0}
+#toolbarMore[aria-expanded="true"]{background:var(--accent-soft)}
+.toolbar-preferences{
+  display:none;position:absolute;inset-inline-end:0;top:calc(100% + 6px);z-index:21;
+  align-items:center;flex-wrap:wrap;gap:6px;padding:6px;border:1px solid var(--line);
+  border-radius:10px;background:var(--panel);box-shadow:0 10px 28px rgba(40,30,20,.16)
+}
+#toolbarMore[aria-expanded="true"] + #toolbarOptions .toolbar-preferences{display:flex}
+#toolbarCommands{padding-block:2px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-inline:contain}
+#toolbarCommands .grp{flex:none}
+#toolbarCeilingCommands,#toolbarMepCommands{display:none}
+#toolbarCeilingRoomName{max-width:min(160px,18vw);padding-inline:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"] #toolbarMepCommands{display:flex}
+.toolbar-display{justify-content:end}
+.menu-pop.toolbar-layer-pop{width:min(310px,calc(100vw - 20px));gap:4px;padding:6px;max-height:min(65dvh,470px);overflow:auto}
+.toolbar-layer-pop .grp{flex-wrap:wrap}
+.toolbar-layer-pop #mep3dCircuit{max-width:100%}
+@media (max-width:920px){
+  .toolbar-primary{
+    grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:35px 35px;
+    grid-template-areas:"identity identity global" "workspace view panes";gap:4px 8px;padding-block:4px
+  }
+}
+@media (max-width:760px){
+  .toolbar-primary,.toolbar-secondary{padding-inline:8px}
+  #toolbarOptions{
+    display:none;position:absolute;inset-inline-end:0;top:calc(100% + 6px);z-index:23;
+    width:min(310px,calc(100vw - 16px));max-height:min(390px,65dvh);overflow:auto;padding:6px;
+    align-items:flex-start;flex-wrap:wrap;border:1px solid var(--line);border-radius:10px;background:var(--panel);
+    box-shadow:0 10px 28px rgba(40,30,20,.16)
+  }
+  #toolbarMore[aria-expanded="true"] + #toolbarOptions{display:flex}
+  #toolbarOptions > .menu{order:0;min-width:100%}
+  #toolbarOptions > :is(a,form){order:1}
+  #toolbarOptions .toolbar-preferences{order:2;position:static;min-width:100%;padding:0;border:0;box-shadow:none;background:transparent}
+  #fileActions{position:static;min-width:0;margin-top:4px;box-shadow:none}
+  #fileActions .btn{white-space:normal}
+  #toolbarCommands .btn,#zoomControls .btn,#toolbarHistory .btn,#paneBtns .btn{padding-inline:6px}
+}
+@media (max-width:480px){
+  .toolbar-primary,.toolbar-secondary{column-gap:5px}
+  .toolbar-identity,.toolbar-global,.toolbar-display,#toolbarCommands{gap:4px}
+  #schemeBar select{width:76px}
+  #schemeMore summary{padding-inline:6px}
+  #projectToggle{padding-inline:7px}
+  #projectToggle::after,#projectToggle > span[data-en],#paneBtns .pane-label{display:none}
+  #paneBtns .btn{justify-content:center;min-width:30px}
+  #viewSeg{--view-button-width:32px}
+  #viewSeg .btn{padding-inline:0}
+  .toolbar-display > .menu{position:static}
+  .toolbar-display > .menu > .menu-pop{inset-inline-end:8px}
+}
+@media (max-width:360px){
+  #workspaceSeg .btn{min-width:0;padding-inline:5px;font-size:12px}
+}
+@media (pointer:coarse){
+  .toolbar-primary{min-height:53px}
+  .toolbar-secondary{height:49px}
+  .toolbar-primary :is(.menu summary,#schemeMore summary,.scheme-select,.toolbar-standalone),.toolbar-secondary .menu summary{min-height:38px}
+  #toolbarCommands .btn,#zoomControls .btn,#toolbarHistory .btn{padding-inline:6px}
+}
+@media (pointer:coarse) and (max-width:920px){
+  .toolbar-primary{grid-template-rows:44px 44px}
+  #paneBtns .btn{min-width:38px}
+}
 </style>
 <script type="importmap">
 {"imports":{
@@ -1032,161 +1089,199 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
 <body>
 <div class="app">
   <header>
-    <div class="grp" id="paneBtns">
-      <button class="btn chip" id="tgLib" aria-controls="libraryPane" data-en="◧ Library">◧ 家具库</button>
-      <button class="btn chip" id="tgPanel" aria-controls="propertyPane" data-en="Properties ◨">属性 ◨</button>
-    </div>
-    <div class="brand"><b id="brandName" tabindex="0" role="button" title="点击重命名方案" data-en-title="Click to rename the plan">三室两厅两卫 · 装修设计</b><input id="brandEdit" hidden maxlength="60" spellcheck="false" aria-label="方案名称"><span id="subtitle">原始户型 1:60 · 尺寸单位 mm</span></div>
-    <div id="schemeBar" hidden>
-      <select id="schemeSelect" class="scheme-select" aria-label="当前方案"></select>
-      <button id="schemeNew" class="btn" type="button" aria-haspopup="dialog" data-en="New scheme">新建方案</button>
-      <button id="schemeCompare" class="btn" type="button" aria-haspopup="dialog" data-en="Compare">对比方案</button>
-      <details id="schemeMore">
-        <summary class="btn" title="管理当前方案" data-en-title="Manage current scheme">⋯</summary>
-        <div class="menu-pop">
-          <button id="schemeRename" type="button" class="btn" aria-haspopup="dialog" data-en="Rename scheme">重命名方案</button>
-          <button id="schemeDelete" type="button" class="btn danger" aria-haspopup="dialog" data-en="Delete scheme">删除方案</button>
+    <div class="toolbar-primary">
+      <div class="toolbar-identity">
+        <div id="projectShelf">
+          <button class="btn" id="projectToggle" type="button" aria-expanded="false" aria-controls="projectPanel">
+            <i class="project-folder" aria-hidden="true"></i><span data-en="Projects">项目</span><span id="projectCount" aria-hidden="true" hidden></span>
+          </button>
+          <section id="projectPanel" aria-labelledby="projectTitle" hidden>
+            <div class="project-heading">
+              <h2 id="projectTitle" data-en="Projects">项目</h2>
+              <button class="btn" id="projectClose" type="button" title="关闭项目列表" data-en-title="Close projects"><span aria-hidden="true">×</span></button>
+            </div>
+            <div class="project-toolbar">
+              <div class="project-search"><input type="search" id="projectSearch" aria-label="搜索项目" placeholder="搜索项目" autocomplete="off" spellcheck="false"></div>
+              <button class="btn" id="projectSort" type="button" aria-pressed="false">排序</button>
+            </div>
+            <form id="projectRenameForm" hidden>
+              <label for="projectRenameInput" data-en="Project name">项目名称</label>
+              <div class="project-rename-fields">
+                <input id="projectRenameInput" maxlength="60" type="text" required autocomplete="off" spellcheck="false">
+                <button class="btn primary" type="submit">保存</button>
+                <button class="btn" id="projectRenameCancel" type="button" data-en="Cancel">取消</button>
+              </div>
+            </form>
+            <p id="projectWarning" role="status" hidden></p>
+            <div id="projectList"></div>
+            <p id="projectEmpty"><strong data-en="No projects yet">还没有项目</strong></p>
+            <div class="project-footer">
+              <button class="btn" id="projectNew" type="button" data-en="New project">新建项目</button>
+              <button class="btn primary" id="projectImport" type="button" data-en="Import drawing">导入图纸</button>
+            </div>
+          </section>
         </div>
-      </details>
-    </div>
-    <div class="grp seg" id="viewSeg" title="切换 2D / 3D (T)" data-en-title="Switch 2D / 3D (T)">
-      <span class="pill"></span>
-      <button class="btn" data-view="2d" data-en="2D Plan">2D 平面</button>
-      <button class="btn" data-view="3d" data-en="3D Scene">3D 场景</button>
-    </div>
-    <div id="toolbarCommands">
-      <div class="grp only2d" id="tools">
-        <button class="btn on" data-tool="select" title="选择 / 移动 (V)" data-en-title="Select / Move (V)" data-en="Select">选择</button>
-        <button class="btn" data-tool="measure" title="测量 (M)" data-en-title="Measure (M)" data-en="Measure">测量</button>
-        <button class="btn" data-tool="dimension" title="吸附墙面添加分段尺寸 (D)" data-en-title="Snap to faces to add a dimension (D)" data-en="Dimension">标注</button>
-        <button class="btn" data-tool="wall" data-en="Wall design">墙面设计</button>
-        <button class="btn" data-tool="demolish" title="拆改非承重墙 (X)" data-en-title="Demolish non-bearing walls (X)" data-en="Demolish">拆改墙体</button>
-      </div>
-      <div class="grp only3d" id="modes3d">
-        <button class="btn on" data-mode="orbit" data-en="Orbit">鸟瞰</button>
-        <button class="btn" data-mode="walk" data-en="Walk">漫游</button>
-      </div>
-      <div class="grp">
-        <button class="btn" id="undo" title="撤销 (Ctrl+Z)" data-en-title="Undo (Ctrl+Z)" data-en="Undo">撤销</button>
-        <button class="btn" id="redo" title="重做 (Ctrl+Shift+Z)" data-en-title="Redo (Ctrl+Shift+Z)" data-en="Redo">重做</button>
-      </div>
-      <div class="grp only3d" id="walkTools">
-        <button class="btn" id="walkChoose" type="button" aria-haspopup="dialog" aria-controls="walkPicker" data-en="Standing point">站立点</button>
-        <button class="btn" id="walkShot" type="button" aria-keyshortcuts="P" style="white-space:normal" hidden
-          title="将当前漫游画面设为效果图的参考图" data-en-title="Use the current walkthrough view as the render reference"
-          data-en="Capture reference (P)">拍参考图 (P)</button>
-      </div>
-      <div class="grp only3d xray-tools" aria-label="3D 图层">
-        <button class="btn chip" id="showCeiling" type="button" aria-pressed="false" data-en="Ceiling"
-          title="显示或隐藏天花及灯具模型" data-en-title="Show or hide the ceilings and light fixture models">天花</button>
-        <button class="btn chip" id="showMepDevices" type="button" aria-pressed="false" data-en="MEP points"
-          title="显示或隐藏水电点位" data-en-title="Show or hide MEP points">水电</button>
-        <button class="btn chip" id="showMepRuns" type="button" aria-pressed="false" data-en="Pipes" disabled
-          title="显示或隐藏已绘制或生成的管线" data-en-title="Show or hide drawn or generated pipes">管线</button>
-      </div>
-      <div class="grp only3d" id="ceilingXrayControl">
-        <div class="range">
-          <label for="ceilingXrayTransparency" data-en="Transparency">透明度</label>
-          <input type="range" id="ceilingXrayTransparency" min="0" max="100" step="1" value="0" aria-valuetext="0%"
-            title="0% 为普通视图。调高可透视，单房间视图会自动返回鸟瞰。"
-            data-en-title="0% shows normal materials. Increase to see through surfaces and return from a single-room view.">
-          <span id="ceilingXrayValue" aria-hidden="true">0%</span>
+        <div class="brand"><b id="brandName" tabindex="0" role="button" title="点击重命名方案" data-en-title="Click to rename the plan">三室两厅两卫 · 装修设计</b><input id="brandEdit" hidden maxlength="60" spellcheck="false" aria-label="方案名称"><span id="subtitle">原始户型 1:60 · 尺寸单位 mm</span></div>
+        <div id="schemeBar" hidden>
+          <select id="schemeSelect" class="scheme-select" aria-label="当前方案"></select>
+          <details id="schemeMore">
+            <summary class="btn" title="管理当前方案" data-en-title="Manage current scheme">⋯</summary>
+            <div class="menu-pop">
+              <button id="schemeNew" class="btn" type="button" aria-haspopup="dialog" data-en="New scheme">新建方案</button>
+              <button id="schemeCompare" class="btn" type="button" aria-haspopup="dialog" data-en="Compare">对比方案</button>
+              <button id="schemeRename" type="button" class="btn" aria-haspopup="dialog" data-en="Rename scheme">重命名方案</button>
+              <button class="btn danger" id="clearAll" title="清空所有家具家电（可撤销）" data-en-title="Remove all furniture and appliances (undoable)" data-en="Clear layout">清空布置</button>
+              <button id="schemeDelete" type="button" class="btn danger" aria-haspopup="dialog" data-en="Delete scheme">删除方案</button>
+            </div>
+          </details>
         </div>
       </div>
-      <button class="btn toolbar-standalone only2d" id="fit" title="适应窗口 (F)" data-en-title="Fit to window (F)" data-en="Fit">适应</button>
-      <button id="ceilingMode" type="button" class="btn chip toolbar-standalone only2d" aria-pressed="false" data-en="Ceiling design">天花板设计</button>
-      <button id="mepMode" type="button" class="btn chip toolbar-standalone only2d" aria-pressed="false" data-en="MEP design">水电设计</button>
-    </div>
-    <button class="btn toolbar-standalone" id="toolbarMore" type="button" aria-expanded="false" aria-controls="toolbarOptions" data-en="More">更多</button>
-    <div id="toolbarOptions">
-      <div class="grp only2d">
-        <button class="btn" id="zoomOut" title="缩小" data-en-title="Zoom out">−</button>
-        <button class="btn" id="zoomIn" title="放大" data-en-title="Zoom in">＋</button>
-        <button class="btn" id="s60" title="按 1:60 显示（与原图同比例）" data-en-title="Show at 1:60 (same scale as the original plan)">1:60</button>
-        <button class="btn" id="s100" title="按 1:100 显示" data-en-title="Show at 1:100">1:100</button>
+      <div class="grp" id="workspaceSeg" role="group" aria-label="设计模式" data-en-aria-label="Design workspace">
+        <button id="layoutMode" type="button" class="btn chip on" aria-pressed="true" data-en="Layout">布局</button>
+        <button id="ceilingMode" type="button" class="btn chip" aria-pressed="false" data-en="Ceiling">天花</button>
+        <button id="mepMode" type="button" class="btn chip" aria-pressed="false" data-en="MEP">水电</button>
       </div>
-      <div class="grp only3d">
-        <button class="btn" id="vIso" data-en="Iso">斜视</button>
-        <button class="btn" id="vTop" data-en="Top">俯视</button>
+      <div class="grp seg" id="viewSeg" role="group" aria-label="视图" data-en-aria-label="View" title="切换 2D / 3D (T)" data-en-title="Switch 2D / 3D (T)">
+        <span class="pill" aria-hidden="true"></span>
+        <button class="btn" type="button" data-view="2d" aria-pressed="true">2D</button>
+        <button class="btn" type="button" data-view="3d" aria-pressed="false">3D</button>
       </div>
-      <button class="btn danger toolbar-standalone" id="clearAll" title="清空所有家具家电（可撤销）" data-en-title="Remove all furniture and appliances (undoable)" data-en="Clear">清空布置</button>
-      <div class="grp only2d" id="layers">
-        <button class="btn chip on" data-layer="dims" data-en="Dims">尺寸</button>
-        <button class="btn chip on" data-layer="labels" data-en="Rooms">房间</button>
-        <button class="btn chip on" data-layer="furn" data-en="Furniture">家具</button>
-        <button class="btn chip" data-layer="grid" data-en="Grid">网格</button>
-        <button class="btn chip" data-layer="bearing" data-en="Bearing walls">承重墙</button>
-        <button class="btn chip on" data-layer="wallSnap" title="拖动家具时贴墙吸附" data-en-title="Snap furniture to walls while dragging" data-en="Wall snap">贴墙吸附</button>
-        <button id="ceilingOverlay" type="button" class="btn chip" aria-pressed="false" title="在普通平面图叠加天花方案" data-en-title="Overlay the ceiling plan on the floor plan" data-en="Ceiling overlay">顶面叠加</button>
+      <div class="grp" id="paneBtns">
+        <button class="btn chip" id="tgLib" type="button" aria-controls="libraryPane">
+          <span aria-hidden="true">◧</span><span class="pane-label" data-en="Tools">工具</span>
+        </button>
+        <button class="btn chip" id="tgPanel" type="button" aria-controls="propertyPane">
+          <span class="pane-label" data-en="Properties">属性</span><span aria-hidden="true">◨</span>
+        </button>
       </div>
-      <div class="grp only3d">
-        <button class="btn chip on" data-cut="2.8" data-en="Full walls">全高墙</button>
-        <button class="btn chip" data-cut="1.2" data-en="Cut walls">剖切墙</button>
-      </div>
-      <div class="grp only3d" id="toggles3d">
-        <button class="btn chip on" data-t="furn" data-en="Furniture">家具</button>
-        <button class="btn chip on" data-t="labels" data-en="Labels">房间名</button>
-        <button class="btn chip" data-t="night" data-en="Night">夜景</button>
-      </div>
-      <div class="grp only3d" id="mep3dSystems" aria-label="3D 水电系统" hidden>
-        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="power" data-en="Power">强电</button>
-        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="lighting" data-en="Lighting">照明</button>
-        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="weak" data-en="Low voltage">弱电</button>
-        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="water" data-en="Water supply">给水</button>
-        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="drain" data-en="Drainage">排水</button>
-        <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="gas" data-en="Gas points">燃气</button>
-        <select id="mep3dCircuit" aria-label="高亮水电回路" data-en-aria-label="Highlight circuit" hidden></select>
-      </div>
-      <div class="grp only3d"><label class="range"><span data-en="Sun">日照</span> <input type="range" id="sun" min="7" max="18" step=".25" value="10" style="width:84px"><span id="sunT">10:00</span></label></div>
-      <div class="spacer"></div>
-      <div class="grp" id="langSel" role="group" aria-label="Language / 语言">
-        <button class="btn chip" data-lang="zh" title="简体中文">简</button>
-        <button class="btn chip" data-lang="zht" title="繁體中文">繁</button>
-        <button class="btn chip" data-lang="en" title="English">EN</button>
-      </div>
-      <button class="btn" id="fullscreen" title="全屏 (Shift+F)" style="border:1px solid var(--line);background:#fff">⛶ 全屏</button>
-      <details class="menu"><summary class="btn" data-en="File ▾">文件 ▾</summary>
-        <div class="menu-pop">
-          <button class="btn" id="importPlanFile" data-en="Import drawing…">导入图纸…</button>
-          <button class="btn" id="importProj" data-en="Import project or design JSON" title="选择已导出的项目或设计 JSON" data-en-title="Choose an exported project or design JSON">导入项目或设计 JSON</button>
-          <button class="btn" id="exportProj" data-en="Export full project JSON" title="包含识别底稿及全部方案的设计、漫游机位和效果图记录" data-en-title="Includes the baseline and all schemes with their designs, walk points, and renders">导出完整项目 JSON</button>
-          <button class="btn" id="exportPng" data-en="Export current view as PNG" title="生成当前平面或 3D 视图的图片" data-en-title="Save an image of the current floor plan or 3D view">导出当前视图 PNG</button>
-          <button class="btn" id="exportDwg" type="button" data-en="Export floor plan as DWG" title="包含墙、门窗、家具和尺寸。天花设计可导出为设计 JSON 或当前视图 PNG" data-en-title="Includes walls, openings, furniture, and dimensions. Export ceiling designs as design JSON or a current-view PNG" hidden>导出户型平面 DWG</button>
-          <button class="btn" id="exportJson" data-en="Export design JSON" title="包含户型、家具、尺寸和天花设计" data-en-title="Includes the floor plan, furniture, dimensions, and ceiling design">导出设计 JSON</button>
-          <button class="btn" id="load125c" data-en="Open 125-C sample in a new project" title="在新项目打开示例户型" data-en-title="Open the sample floor plan as a new project">在新项目打开 125-C 示例</button>
-          <button class="btn" id="tourStart" data-en="Quick tour">使用引导</button>
-          <button class="btn danger" id="reset" data-en="Reset to default">重置为默认方案</button>
-        </div></details>
-    </div>
-    <div id="projectShelf">
-      <button class="btn" id="projectToggle" type="button" aria-expanded="false" aria-controls="projectPanel">
-        <i class="project-folder" aria-hidden="true"></i><span data-en="Projects">项目</span><span id="projectCount" aria-hidden="true" hidden></span>
-      </button>
-      <section id="projectPanel" aria-labelledby="projectTitle" hidden>
-        <div class="project-heading">
-          <h2 id="projectTitle" data-en="Projects">项目</h2>
-          <button class="btn" id="projectClose" type="button" title="关闭项目列表" data-en-title="Close projects"><span aria-hidden="true">×</span></button>
+      <div class="toolbar-global">
+        <div class="grp" id="toolbarHistory">
+          <button class="btn" id="undo" title="撤销 (Ctrl+Z)" data-en-title="Undo (Ctrl+Z)" data-en="Undo">撤销</button>
+          <button class="btn" id="redo" title="重做 (Ctrl+Shift+Z)" data-en-title="Redo (Ctrl+Shift+Z)" data-en="Redo">重做</button>
         </div>
-        <div class="project-toolbar">
-          <div class="project-search"><input type="search" id="projectSearch" aria-label="搜索项目" placeholder="搜索项目" autocomplete="off" spellcheck="false"></div>
-          <button class="btn" id="projectSort" type="button" aria-pressed="false">排序</button>
-        </div>
-        <form id="projectRenameForm" hidden>
-          <label for="projectRenameInput" data-en="Project name">项目名称</label>
-          <div class="project-rename-fields">
-            <input id="projectRenameInput" maxlength="60" type="text" required autocomplete="off" spellcheck="false">
-            <button class="btn primary" type="submit">保存</button>
-            <button class="btn" id="projectRenameCancel" type="button" data-en="Cancel">取消</button>
+        <button class="btn toolbar-standalone" id="toolbarMore" type="button" aria-expanded="false" aria-controls="toolbarOptions" data-en="More">更多</button>
+        <div id="toolbarOptions">
+          <details class="menu">
+            <summary class="btn" data-en="File ▾">文件 ▾</summary>
+            <div class="menu-pop" id="fileActions">
+              <button class="btn" id="importPlanFile" data-en="Import drawing…">导入图纸…</button>
+              <button class="btn" id="importProj" data-en="Import project or design JSON" title="选择已导出的项目或设计 JSON" data-en-title="Choose an exported project or design JSON">导入项目或设计 JSON</button>
+              <button class="btn" id="exportProj" data-en="Export full project JSON" title="包含识别底稿及全部方案的设计、漫游机位和效果图记录" data-en-title="Includes the baseline and all schemes with their designs, walk points, and renders">导出完整项目 JSON</button>
+              <button class="btn" id="exportPng" data-en="Export current view as PNG" title="生成当前平面或 3D 视图的图片" data-en-title="Save an image of the current floor plan or 3D view">导出当前视图 PNG</button>
+              <button class="btn" id="exportDwg" type="button" data-en="Export floor plan as DWG" title="包含墙、门窗、家具和尺寸。天花设计可导出为设计 JSON 或当前视图 PNG" data-en-title="Includes walls, openings, furniture, and dimensions. Export ceiling designs as design JSON or a current-view PNG" hidden>导出户型平面 DWG</button>
+              <button class="btn" id="exportJson" data-en="Export design JSON" title="包含户型、家具、尺寸和天花设计" data-en-title="Includes the floor plan, furniture, dimensions, and ceiling design">导出设计 JSON</button>
+              <button class="btn" id="load125c" data-en="Open 125-C sample in a new project" title="在新项目打开示例户型" data-en-title="Open the sample floor plan as a new project">在新项目打开 125-C 示例</button>
+              <button class="btn" id="tourStart" data-en="Quick tour">使用引导</button>
+              <button class="btn danger" id="reset" data-en="Reset to default">重置为默认方案</button>
+            </div>
+          </details>
+          <div class="toolbar-preferences">
+            <div class="grp" id="langSel" role="group" aria-label="Language / 语言">
+              <button class="btn chip" data-lang="zh" title="简体中文">简</button>
+              <button class="btn chip" data-lang="zht" title="繁體中文">繁</button>
+              <button class="btn chip" data-lang="en" title="English">EN</button>
+            </div>
+            <button class="btn" id="fullscreen" title="全屏 (Shift+F)" style="border:1px solid var(--line);background:#fff">⛶ 全屏</button>
           </div>
-        </form>
-        <p id="projectWarning" role="status" hidden></p>
-        <div id="projectList"></div>
-        <p id="projectEmpty"><strong data-en="No projects yet">还没有项目</strong></p>
-        <div class="project-footer">
-          <button class="btn" id="projectNew" type="button" data-en="New project">新建项目</button>
-          <button class="btn primary" id="projectImport" type="button" data-en="Import drawing">导入图纸</button>
         </div>
-      </section>
+      </div>
+    </div>
+    <div class="toolbar-secondary">
+      <div id="toolbarCommands">
+        <div class="grp only2d" id="tools">
+          <button class="btn on" data-tool="select" title="选择 / 移动 (V)" data-en-title="Select / Move (V)" data-en="Select">选择</button>
+          <button class="btn" data-tool="measure" title="测量 (M)" data-en-title="Measure (M)" data-en="Measure">测量</button>
+          <button class="btn" data-tool="dimension" title="吸附墙面添加分段尺寸 (D)" data-en-title="Snap to faces to add a dimension (D)" data-en="Dimension">标注</button>
+          <button class="btn" data-tool="wall" data-en="Wall design">墙面设计</button>
+          <button class="btn" data-tool="demolish" title="拆改非承重墙 (X)" data-en-title="Demolish non-bearing walls (X)" data-en="Demolish">拆改墙体</button>
+        </div>
+        <div class="grp only2d" id="toolbarCeilingCommands">
+          <button class="btn" id="toolbarCeilingRoom" type="button" data-en="Design room">设计房间</button>
+          <span id="toolbarCeilingRoomName" hidden></span>
+        </div>
+        <div class="grp only2d" id="toolbarMepCommands">
+          <button class="btn" id="toolbarMepDevices" type="button" data-en="Devices">点位</button>
+          <button class="btn" id="toolbarMepRun" type="button" data-en="Draw pipes">手绘管线</button>
+          <button class="btn" id="toolbarMepChecks" type="button" data-en="Checks">校核</button>
+        </div>
+        <div class="grp only3d" id="modes3d">
+          <button class="btn on" data-mode="orbit" data-en="Orbit">鸟瞰</button>
+          <button class="btn" data-mode="walk" data-en="Walk">漫游</button>
+        </div>
+        <div class="grp only3d" id="walkTools">
+          <button class="btn" id="walkChoose" type="button" aria-haspopup="dialog" aria-controls="walkPicker" data-en="Standing point">站立点</button>
+        </div>
+      </div>
+      <div class="toolbar-display">
+        <div class="grp only2d" id="zoomControls">
+          <button class="btn" id="zoomOut" title="缩小" data-en-title="Zoom out">−</button>
+          <button class="btn" id="zoomIn" title="放大" data-en-title="Zoom in">＋</button>
+          <button class="btn" id="fit" title="适应窗口 (F)" data-en-title="Fit to window (F)" data-en="Fit">适应</button>
+        </div>
+        <details class="menu only2d" id="toolbarLayers2d" data-toolbar-popover>
+          <summary class="btn" data-en="Layers ▾">图层 ▾</summary>
+          <div class="menu-pop toolbar-layer-pop">
+            <div class="grp only2d" id="layers">
+              <button class="btn chip on" data-layer="dims" data-en="Dims">尺寸</button>
+              <button class="btn chip on" data-layer="labels" data-en="Rooms">房间</button>
+              <button class="btn chip on" data-layer="furn" data-en="Furniture">家具</button>
+              <button class="btn chip" data-layer="grid" data-en="Grid">网格</button>
+              <button class="btn chip" data-layer="bearing" data-en="Bearing walls">承重墙</button>
+              <button class="btn chip on" data-layer="wallSnap" title="拖动家具时贴墙吸附" data-en-title="Snap furniture to walls while dragging" data-en="Wall snap">贴墙吸附</button>
+              <button id="ceilingOverlay" type="button" class="btn chip" aria-pressed="false" title="在普通平面图叠加天花方案" data-en-title="Overlay the ceiling plan on the floor plan" data-en="Ceiling overlay">顶面叠加</button>
+            </div>
+            <div class="grp">
+              <button class="btn" id="s60" title="按 1:60 显示（与原图同比例）" data-en-title="Show at 1:60 (same scale as the original plan)">1:60</button>
+              <button class="btn" id="s100" title="按 1:100 显示" data-en-title="Show at 1:100">1:100</button>
+            </div>
+          </div>
+        </details>
+        <details class="menu only3d" id="toolbarLayers3d" data-toolbar-popover>
+          <summary class="btn" data-en="Layers ▾">图层 ▾</summary>
+          <div class="menu-pop toolbar-layer-pop">
+            <div class="grp only3d xray-tools" aria-label="3D 图层">
+              <button class="btn chip" id="showCeiling" type="button" aria-pressed="false" data-en="Ceiling"
+                title="显示或隐藏天花及灯具模型" data-en-title="Show or hide the ceilings and light fixture models">天花</button>
+              <button class="btn chip" id="showMepDevices" type="button" aria-pressed="false" data-en="MEP points"
+                title="显示或隐藏水电点位" data-en-title="Show or hide MEP points">水电</button>
+              <button class="btn chip" id="showMepRuns" type="button" aria-pressed="false" data-en="Pipes" disabled
+                title="显示或隐藏已绘制或生成的管线" data-en-title="Show or hide drawn or generated pipes">管线</button>
+            </div>
+            <div class="grp only3d" id="ceilingXrayControl">
+              <div class="range">
+                <label for="ceilingXrayTransparency" data-en="Transparency">透明度</label>
+                <input type="range" id="ceilingXrayTransparency" min="0" max="100" step="1" value="0" aria-valuetext="0%"
+                  title="0% 为普通视图。调高可透视，单房间视图会自动返回鸟瞰。"
+                  data-en-title="0% shows normal materials. Increase to see through surfaces and return from a single-room view.">
+                <span id="ceilingXrayValue" aria-hidden="true">0%</span>
+              </div>
+            </div>
+            <div class="grp only3d">
+              <button class="btn" id="vIso" data-en="Iso">斜视</button>
+              <button class="btn" id="vTop" data-en="Top">俯视</button>
+            </div>
+            <div class="grp only3d">
+              <button class="btn chip on" data-cut="2.8" data-en="Full walls">全高墙</button>
+              <button class="btn chip" data-cut="1.2" data-en="Cut walls">剖切墙</button>
+            </div>
+            <div class="grp only3d" id="toggles3d">
+              <button class="btn chip on" data-t="furn" data-en="Furniture">家具</button>
+              <button class="btn chip on" data-t="labels" data-en="Labels">房间名</button>
+              <button class="btn chip" data-t="night" data-en="Night">夜景</button>
+            </div>
+            <div class="grp only3d" id="mep3dSystems" aria-label="3D 水电系统" hidden>
+              <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="power" data-en="Power">强电</button>
+              <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="lighting" data-en="Lighting">照明</button>
+              <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="weak" data-en="Low voltage">弱电</button>
+              <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="water" data-en="Water supply">给水</button>
+              <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="drain" data-en="Drainage">排水</button>
+              <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="gas" data-en="Gas points">燃气</button>
+              <select id="mep3dCircuit" aria-label="高亮水电回路" data-en-aria-label="Highlight circuit" hidden></select>
+            </div>
+            <div class="grp only3d"><label class="range"><span data-en="Sun">日照</span> <input type="range" id="sun" min="7" max="18" step=".25" value="10" style="width:84px"><span id="sunT">10:00</span></label></div>
+          </div>
+        </details>
+      </div>
     </div>
     <input type="file" id="fileIn" accept=".json,application/json" hidden>
     <input type="file" id="impFile" multiple hidden>
@@ -1266,6 +1361,9 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
       </div></div>
       <div id="cross"></div>
       <div id="joy"><i></i></div>
+      <button class="btn toolbar-standalone" id="walkShot" type="button" aria-keyshortcuts="P" hidden
+        title="将当前漫游画面设为效果图的参考图" data-en-title="Use the current walkthrough view as the render reference"
+        data-en="Capture reference (P)">拍参考图 (P)</button>
       <button class="btn primary" id="walkExit" data-en="Exit walk">退出漫游</button>
       <div id="hint3d"></div>
       <div id="roomBar" hidden>
@@ -1584,7 +1682,7 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
   <p id="schemeCompareDifferences" aria-live="polite"></p>
 </dialog>
 
-<script src="./js/core.js?v=4"></script>
+<script src="./js/core.js?v=7"></script>
 <script src="./js/plan.js?v=8"></script>
 <script src="./js/furniture-catalog.js?v=3"></script>
 <script src="./js/open-furniture-catalog-data.js?v=10"></script>
@@ -1611,20 +1709,20 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
 <script src="./js/furniture-elevation.js?v=1"></script>
 <script src="./js/furniture-placement-ui.js?v=4"></script>
 <script src="./js/wall-design.js?v=2"></script>
-<script src="./js/panel.js?v=18"></script>
-<script src="./js/interact.js?v=24"></script>
-<script src="./js/ceiling-editor.js?v=8"></script>
-<script src="./js/io.js?v=17"></script>
+<script src="./js/panel.js?v=20"></script>
+<script src="./js/interact.js?v=26"></script>
+<script src="./js/ceiling-editor.js?v=11"></script>
+<script src="./js/io.js?v=19"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
 <script src="./js/import.js?v=14"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
 <script src="./js/assistant.js?v=15"></script>
 <script src="./js/schemes-compare.js?v=3"></script>
-<script src="./js/schemes-ui.js"></script>
+<script src="./js/schemes-ui.js?v=2"></script>
 <script src="./js/projects.js?v=17"></script>
-<script src="./js/tour.js?v=2"></script>
+<script src="./js/tour.js?v=4"></script>
 <script src="./js/view3d-models.js?v=7"></script>
-<script src="./js/view3d.js?v=26"></script>
-<script src="./js/mep-editor.js?v=3"></script>
+<script src="./js/view3d.js?v=27"></script>
+<script src="./js/mep-editor.js?v=5"></script>
 </body>
 </html>
