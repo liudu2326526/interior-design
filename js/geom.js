@@ -108,9 +108,14 @@
   const drawingItemTypes = new Set(types);
   const componentCount = items => items.filter(f => f.type === 'component').length;
   function isStructuralFurniture(item){
-    if (item?.type === 'component') return true;
     const model = App.openFurnitureModels?.get(item?.modelId);
-    return model?.kind === 'architecture' || model?.category === '建筑构件';
+    if (model?.kind === 'architecture' || model?.category === '建筑构件') return true;
+    if (item?.type !== 'component') return false;
+    if (item.parts?.some(part => part.shape === 'stairs' || part.shape === 'winder')) return true;
+    // Older drawing imports also use component for seating and decorative pieces.
+    const name = item.name?.trim() || '';
+    return /(?:楼梯(?:构件|梯段|平台|及中间平台)?|梯段|电梯(?:井|轿厢)?|井体|竖井|梯井|管井|管道井|风井|烟道|结构柱|承重柱|结构梁|承重梁|过梁|女儿墙|栏杆|门垛)$/.test(name) ||
+      /\b(?:stairs?|staircase|stairway|stair landing|elevator|lift shaft|(?:elevator|service|duct) shaft|structural (?:column|beam)|parapet|guardrail)$/i.test(name);
   }
 
   let _n = 1;

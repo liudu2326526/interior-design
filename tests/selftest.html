@@ -1542,13 +1542,22 @@ async function main(){
       store.ui.layers.furn = true;
       assert(S.applyPlan(plan, {freshState:true,clearFurniture:true,furniture:[
         {type:'sofa',cx:1300,cy:3200,w:1550,d:750,rot:0},
-        {type:'component',name:'楼梯构件',cx:4300,cy:1150,w:600,d:500,rot:0,
+        {type:'component',name:'通往二层',cx:4300,cy:1150,w:600,d:500,rot:0,
+          parts:[{shape:'stairs',x:0,z:0,w:1,d:1,y:0,h:600,steps:4}]},
+        {type:'component',name:'SJ 标注井体',cx:4900,cy:1150,w:300,d:300,rot:0,
           parts:[{shape:'box',x:0,z:0,w:1,d:1,y:0,h:600}]},
+        {type:'component',name:'西侧编织圆形座具',cx:1800,cy:3100,w:400,d:400,rot:0,
+          parts:[{shape:'cylinder',x:0,z:0,w:1,d:1,y:0,h:400}]},
+        {type:'component',name:'楼梯西侧端景',cx:3800,cy:1150,w:300,d:300,rot:0,
+          parts:[{shape:'box',x:0,z:0,w:1,d:1,y:0,h:400}]},
         {type:'downlight',cx:1500,cy:1900,w:90,d:90,rot:0,ceiling:{roomId:'west'}},
       ]}).ok, '视图测试底图未载入');
-      const [ordinary, stairs, lamp] = ['sofa','component','downlight']
-        .map(type => S.getState().furniture.find(item => item.type === type)?.id);
-      assert(ordinary && stairs && lamp, '视图测试家具未成功导入');
+      const items = S.getState().furniture;
+      const ordinary = [items.find(item => item.type === 'sofa')?.id,
+        ...['西侧编织圆形座具','楼梯西侧端景'].map(name => items.find(item => item.name === name)?.id)];
+      const structure = ['通往二层','SJ 标注井体'].map(name => items.find(item => item.name === name)?.id);
+      const lamp = items.find(item => item.type === 'downlight')?.id;
+      assert([...ordinary,...structure,lamp].every(Boolean), '视图测试家具未成功导入');
       const result = S.applyOps([{op:'editScene',changes:[{
         action:'add',path:['state','mep','runs','-'],value:{
           id:'visibility-pipe',kind:'pipeCold',system:'supplyCold',diameter:20,source:'user',pending:true,
@@ -1558,14 +1567,17 @@ async function main(){
       assert(result.applied === 1, '视图测试管段未添加');
       const unchanged = JSON.stringify(S.projectJSON());
       const shown = ids => ids.every(id => doc.querySelector(selector(id)));
-      assert(shown([ordinary,stairs,lamp]), '布局没有显示已有家具、构件及顶装灯');
+      const hidden = ids => ids.every(id => !doc.querySelector(selector(id)));
+      const specialist3D = views => structure.every(id => views.visibleFurniture.includes(id)) &&
+        ordinary.every(id => !views.visibleFurniture.includes(id));
+      assert(shown([...ordinary,...structure,lamp]), '布局没有显示已有家具、构件及顶装灯');
 
       click('#layers [data-layer="furn"]');
       await ceilingEditor.open('west');
-      assert(shown([stairs,lamp]) && !shown([ordinary]), '天花 2D 隐藏了构件/顶装灯，或仍显示普通家具');
+      assert(shown([...structure,lamp]) && hidden(ordinary), '天花 2D 隐藏了构件/顶装灯，或仍显示普通家具');
       await io.setView('3d');
       let views = view3d.xrayDiagnostics();
-      assert(views.visibleFurniture.includes(stairs) && !views.visibleFurniture.includes(ordinary) &&
+      assert(specialist3D(views) &&
         views.visibleMountedFixtures.includes(lamp), '天花 3D 可见性与 2D 不一致');
       click('#toggles3d [data-t="night"]');
       assert(view3d.lightingDiagnostics().assigned.some(site => site.fixtureId === lamp && site.intensity > 0),
@@ -1574,7 +1586,7 @@ async function main(){
       await io.setView('2d');
 
       await mepEditor.open();
-      assert(shown([stairs]) && !shown([ordinary]) && !shown([lamp]), '水电 2D 家具或顶装模型未正确过滤');
+      assert(shown(structure) && hidden([...ordinary,lamp]), '水电 2D 家具或顶装模型未正确过滤');
       assert(doc.querySelector('#gMep [data-mep-device]'), '水电 2D 误隐藏了灯具关联点位');
       click('#mepGenerateRoutes');
       const routeStatus = doc.querySelector('#mepCommands [role="status"]');
@@ -1583,14 +1595,14 @@ async function main(){
       click('#mepCommands [data-mep-action="discard-proposal"]');
       await io.setView('3d');
       views = view3d.xrayDiagnostics();
-      assert(views.visibleFurniture.includes(stairs) && !views.visibleFurniture.includes(ordinary) &&
+      assert(specialist3D(views) &&
         views.visibleMountedFixtures.length === 0, '水电 3D 家具或顶装模型未正确过滤');
       assert(views.groups.some(g => g.system === 'supplyCold' && g.runsVisible), '水电 3D 未显示已有给水管段');
       await io.setView('2d');
       mepEditor.close();
-      assert(!store.ui.layers.furn && !shown([ordinary]), '离开专项模式后改变了布局的家具显示偏好');
+      assert(!store.ui.layers.furn && hidden(ordinary), '离开专项模式后改变了布局的家具显示偏好');
       click('#layers [data-layer="furn"]');
-      assert(shown([ordinary,stairs,lamp]) && JSON.stringify(S.projectJSON()) === unchanged, '模式切换改变了布局或项目数据');
+      assert(shown([...ordinary,...structure,lamp]) && JSON.stringify(S.projectJSON()) === unchanged, '模式切换改变了布局或项目数据');
     } finally {
       if (view3d.lightingDiagnostics().night) click('#toggles3d [data-t="night"]');
       if (S.is3D()) await io.setView('2d');
