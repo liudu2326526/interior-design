@@ -41,14 +41,16 @@
   const ordinaryFurnitureVisible = () => layoutWorkspace() && opt.furn;
   const mountedFurnitureVisible = () => ceilingWorkspace() || ordinaryFurnitureVisible();
   let ceilingWorkspaceLayer = null;
-  const mepWorkspaceLayers = {mepDevices:true, mepRuns:true};
-  const mepLayerVisible = layer => (mepWorkspace() ? mepWorkspaceLayers : opt)[layer];
+  let mepWorkspaceTransparency = null;
+  let mepWorkspaceDevices = true;
+  const mepLayerVisible = layer => !mepWorkspace() ? opt[layer] : layer === 'mepRuns'
+    ? App.mepEditor?.runsVisible() ?? true : mepWorkspaceDevices;
 
   let inited = false, active = false, raf = 0, anim = null, fly = null, wholeView = null;
   let renderer, labelRenderer, scene, camera, orbit, walkCtl, hemi, sun, ground, glassMat, wallMat, capMat, frameMat;
   let archFloor, archUp, furnG, labelG, lampG, ceilingG, mepG, colliders = [], selKey = null, selHelper = null;
   let attachedBays = [];
-  let sigArch = '', sigFurn = '', sigLabels = '', sigMep = '', grow = 1, furnGrow = 1;
+  let sigArch = '', sigFurn = '', sigLabels = '', sigMep = '', syncedWorkspace, grow = 1, furnGrow = 1;
   const xrayMats = new Map(), xrayMeshes = new Map();
   const mepGroups = new Map(), mepSystemsOff = new Set();
   let mepCircuit = null, captureView = false, archBuilds = 0;
@@ -513,8 +515,12 @@
     return mesh;
   }
 
+  function workspaceTransparency(){
+    return mepWorkspace() ? mepWorkspaceTransparency ?? (mepLayerVisible('mepRuns') && currentMep()?.runs?.length ? 58 : 0) : opt.transparency;
+  }
+
   function activeTransparency(){
-    return !captureView && opt.mode === 'orbit' && !roomView.id ? opt.transparency : 0;
+    return !captureView && opt.mode === 'orbit' && !roomView.id ? workspaceTransparency() : 0;
   }
 
   function applyTransparency(transparency = activeTransparency()){
@@ -1495,7 +1501,10 @@
 
   /* ======================= 水电三维 ======================= */
   const mepFilterKey = system => system === 'supplyCold' || system === 'supplyHot' ? 'water' : system;
-  const currentMep = () => App.store.ui.mepPreview?.state?.mep ?? App.store.ui.mepPreview?.mep ?? App.store.state.mep;
+  const editorRoutePreview = () => App.mepEditor?.routePreview();
+  const currentMep = () => App.store.ui.mepPreview?.state?.mep ?? App.store.ui.mepPreview?.mep ??
+    editorRoutePreview()?.previewMep ?? App.store.state.mep;
+  const canSeeMep = () => opt.mode === 'orbit' || mepWorkspace();
   const mepCylinder = new THREE.CylinderGeometry(1, 1, 1, 8);
   const mepMarker = new THREE.BoxGeometry(1, 1, 1);
   const mepUp = new THREE.Vector3(0, 1, 0);
@@ -1513,16 +1522,18 @@
     }
     if (!mepMaterials.has(system)) mepMaterials.set(system, {
       normal:new THREE.MeshBasicMaterial({color, toneMapped:false}),
+      preview:new THREE.MeshBasicMaterial({color, toneMapped:false, transparent:true, opacity:.85}),
       dimmed:new THREE.MeshBasicMaterial({color, toneMapped:false, transparent:true, opacity:.25, depthWrite:false}),
     });
     return mepGroups.get(system);
   }
 
-  function addMepPipes(runs){
+  function addMepPipes(runs, candidateIds){
     for (const run of runs){
       const group = mepGroup(run.system);
       if (!group) continue;
-      const radius = M(Math.max(1, run.diameter || 16)) / 2;
+      const candidate = candidateIds.has(run.id);
+      const radius = M(Math.max(candidate ? 28 : 1, run.diameter || 16)) / 2;
       const circuits = [run.circuitId, ...(run.conductors || []).map(item=>item.circuitId)].filter(Boolean);
       for (let i = 1; i < run.nodes.length; i++){
         const a = run.nodes[i - 1], b = run.nodes[i];
@@ -1535,7 +1546,7 @@
         pipe.position.copy(start).addScaledVector(direction, .5);
         pipe.quaternion.setFromUnitVectors(mepUp, direction.divideScalar(length));
         pipe.scale.set(radius,length,radius);
-        pipe.userData = {mepRun:run.id, radius, circuits};
+        pipe.userData = {mepRun:run.id, radius, circuits, candidate};
         group.belowFloor ||= Math.min(a.z,b.z) < 0;
         group.runs.add(pipe);
       }
@@ -1547,7 +1558,8 @@
     mepGroups.clear();
     const state = App.store.state, mep = currentMep();
     if (!mep) return;
-    const devices = globalThis.MepModel?.projectedDevices(mep, App.store.PLAN, state) ?? mep.devices;
+    const preview = editorRoutePreview();
+    const devices = globalThis.MepModel?.projectedDevices(mep, preview?.previewPlan ?? App.store.PLAN, state) ?? mep.devices;
     for (const device of devices || []){
       if (device.placementInvalid) continue;
       const group = mepGroup(device.system);
@@ -1561,14 +1573,14 @@
       marker.userData = {mepDevice:device.id, circuits:device.circuitId ? [device.circuitId] : []};
       group.devices.add(marker);
     }
-    addMepPipes(mep.runs || []);
+    addMepPipes(mep.runs || [], new Set(preview?.value.generatedRunIds));
   }
 
   function updateMepVisibility(){
     const showDevices = mepLayerVisible('mepDevices'), showRuns = mepLayerVisible('mepRuns');
     const hasVisibleContent = [...mepGroups.values()].some(({devices,runs}) =>
       showDevices && devices.children.length || showRuns && runs.children.length);
-    mepG.visible = !captureView && opt.mode === 'orbit' && hasVisibleContent;
+    mepG.visible = !captureView && canSeeMep() && hasVisibleContent;
     for (const [system, layer] of mepGroups){
       layer.root.visible = !mepSystemsOff.has(mepFilterKey(system));
       layer.devices.visible = showDevices;
@@ -1582,7 +1594,7 @@
       root.traverse(object => {
         if (!object.isMesh) return;
         const matched = mepCircuit && object.userData.circuits.includes(mepCircuit);
-        object.material = !mepCircuit || matched ? materials.normal : materials.dimmed;
+        object.material = !mepCircuit || matched ? object.userData.candidate ? materials.preview : materials.normal : materials.dimmed;
         const radius = object.userData.radius;
         if (radius !== undefined) object.scale.x = object.scale.z = radius * (matched ? 1.7 : 1);
       });
@@ -1596,8 +1608,8 @@
     const fullWalls = opt.cut===FULL_WALL_MODE;
     for (const [id, pressed, enabled] of [
       ['#showCeiling',fullWalls && ceilingLayerVisible(),fullWalls],
-      ['#showMepDevices',orbitMode && mepLayerVisible('mepDevices'),orbitMode],
-      ['#showMepRuns',orbitMode && hasRuns && mepLayerVisible('mepRuns'),orbitMode && hasRuns],
+      ['#showMepDevices',canSeeMep() && mepLayerVisible('mepDevices'),canSeeMep()],
+      ['#showMepRuns',canSeeMep() && hasRuns && mepLayerVisible('mepRuns'),canSeeMep() && hasRuns],
     ]){
       const button = $(id);
       if (!button) continue;
@@ -1605,9 +1617,10 @@
       button.setAttribute('aria-pressed', String(pressed));
       button.disabled = !enabled;
     }
-    const transparency = $('#ceilingXrayTransparency'), value = `${opt.transparency}%`;
+    const percent = workspaceTransparency();
+    const transparency = $('#ceilingXrayTransparency'), value = `${percent}%`;
     transparency.disabled = !orbitMode;
-    transparency.value = opt.transparency;
+    transparency.value = percent;
     transparency.setAttribute('aria-valuetext', value);
     $('#ceilingXrayValue').textContent = value;
     const filters = $('#mep3dSystems');
@@ -1628,8 +1641,10 @@
 
   function setTransparency(percent){
     if (!inited || opt.mode !== 'orbit' || !Number.isFinite(percent)) return false;
-    opt.transparency = Math.min(100,Math.max(0,Math.round(percent)));
-    if (roomView.id && opt.transparency > 0) exitRoom();
+    const value = Math.min(100,Math.max(0,Math.round(percent)));
+    if (mepWorkspace()) mepWorkspaceTransparency = value;
+    else opt.transparency = value;
+    if (roomView.id && value > 0) exitRoom();
     else {
       applyTransparency();
       syncLayerControls();
@@ -1639,11 +1654,13 @@
 
   function setLayerVisible(layer,visible){
     if (!inited || !['ceiling','mepDevices','mepRuns'].includes(layer)) return false;
-    if (layer !== 'ceiling' && opt.mode !== 'orbit') return false;
+    if (layer !== 'ceiling' && !canSeeMep()) return false;
     if (layer === 'ceiling' && ceilingWorkspace()) ceilingWorkspaceLayer = Boolean(visible);
-    else if (layer !== 'ceiling' && mepWorkspace()) mepWorkspaceLayers[layer] = Boolean(visible);
+    else if (layer === 'mepRuns' && mepWorkspace()) App.mepEditor?.sync3DSystem('runs',Boolean(visible));
+    else if (layer === 'mepDevices' && mepWorkspace()) mepWorkspaceDevices = Boolean(visible);
     else opt[layer] = Boolean(visible);
     if (layer === 'ceiling') updateCeilingVisibility();
+    else if (layer === 'mepRuns' && mepWorkspace()) applyTransparency();
     else updateMepVisibility();
     syncLayerControls();
     return true;
@@ -1671,13 +1688,16 @@
   // 只重建变化的部分（换方案也算变化：planRev）
   function sync(force){
     if (!inited || (!active && !force)) return;
+    const workspace = App.store.ui.mode;
+    const workspaceChanged = workspace !== syncedWorkspace;
+    syncedWorkspace = workspace;
     ceilingSnapshot=App.ceilingFurniture?.view() ?? App.store.ui.ceilingPreview ?? App.store.state.ceiling;
     // 家具的 3D 坐标由 PLAN.bounds 中心换算（wx/wz），换方案时必须一起重建
     const a = JSON.stringify([App.store.planRev, App.store.PLAN.name, App.store.state.rooms, App.store.state.demolished,
       ceilingSnapshot, Boolean(App.store.ui.ceilingPreview), opt.cut]);
     const f = JSON.stringify([App.store.planRev,App.store.state.furniture.filter(item=>!isCeilingFurniture(item))]);
     const l = JSON.stringify([App.store.planRev,App.store.state.rooms,opt.cut,App.store.ROOMS.map(r=>ceilingY(r.id))]);
-    const m = JSON.stringify([App.store.planRev,currentMep()]);
+    const m = JSON.stringify([App.store.planRev,currentMep(),editorRoutePreview()?.value.generatedRunIds]);
     const sourcesChanged=force || a!==sigArch || f!==sigFurn;
     const archChanged=force || a !== sigArch;
     if (archChanged){ sigArch = a; buildArch(); }
@@ -1685,12 +1705,18 @@
     syncFurnitureVisibility();
     if (sourcesChanged){ syncLightPool(); applyLight(); }
     if (force || l !== sigLabels){ sigLabels = l; buildLabels(); }
-    if (archChanged || m !== sigMep){
+    const mepChanged = archChanged || m !== sigMep;
+    if (mepChanged){
       sigMep = m;
       buildMep();
       syncMepCircuits();
       updateMepEmphasis();
       applyTransparency();
+    } else if (workspaceChanged){
+      applyTransparency();
+    }
+    if (workspaceChanged) syncHint3d();
+    if (mepChanged || workspaceChanged){
       syncLayerControls();
     }
     // 室内视角：面积 / 地面材质 / 名称变化后标题条实时更新，房间轮廓变了就重算裁切面
@@ -2428,6 +2454,7 @@
     showLabels(opt.labels && m === 'orbit' && !roomView.id);
     renderRoomBar();
     archUp.traverse(o => { if (o.userData.walkOnly) o.visible = m === 'walk'; });
+    if (mepWorkspace()) App.mepEditor?.render();
     return true;
   }
   function curveBandDistance(curve,x,y){

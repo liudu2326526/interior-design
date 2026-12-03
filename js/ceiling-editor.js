@@ -69,7 +69,7 @@
     App.store.ui.dimensionRoomPoint=null;
     edgeIndex=vertexIndex=0;holeIndex=-1;
   }
-  function enter(id,kind,itemId){
+  function enterWorkspace(id,kind,itemId){
     const was = inWorkspace();
     App.mepEditor?.close();
     App.io.setWorkspaceMode('ceiling');
@@ -84,7 +84,7 @@
   async function open(id,kind,itemId){
     const openingScene = App.projects.activeSceneKey;
     if(App.io.is3D?.()){ await App.io.setView('2d'); if(App.io.is3D() || openingScene !== App.projects.activeSceneKey)return; }
-    enter(id,kind,itemId);
+    enterWorkspace(id,kind,itemId);
   }
   function close(){
     if (!inWorkspace()) return;
@@ -696,5 +696,5 @@
   $('#ceilingOverlay').onclick=()=>setOverlay(!overlay);
   $('#ceilingFinish').onclick=finishPolygon;
   $('#ceilingCancel').onclick=()=>{clearTool();render();App.panel.renderPanel();};
-  App.ceilingEditor={active,context,open,focus:open,close,syncView,render,renderPanel,renderSketch,startPointer,movePointer,endPointer,hover,key,overlayVisible:()=>overlay,setOverlay,toolThumbnail,fixtureSymbol,symbolScale,selectFurniture};
+  App.ceilingEditor={active,context,enterWorkspace,open,focus:open,close,syncView,render,renderPanel,renderSketch,startPointer,movePointer,endPointer,hover,key,overlayVisible:()=>overlay,setOverlay,toolThumbnail,fixtureSymbol,symbolScale,selectFurniture};
 })();

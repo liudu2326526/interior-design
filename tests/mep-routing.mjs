@@ -15,6 +15,32 @@ const simple={rooms:[room('living',[0,0,4000,3000])],walls:[],doors:[],wins:[],s
 const defaultMep={settings:{floorScreed:120},devices:[],runs:[]};
 
 {
+  const plan={...simple,rooms:[room('bath',[200,200,4800,3200],'卫生间')],wallMountIds:{w0:'wall-north'},
+    walls:[[0,0,5000,200,'b'],[0,3200,5000,3400,'b'],[0,0,200,3400,'b'],[4800,0,5000,3400,'b']]};
+  const state={furniture:[
+    {type:'vanity',id:'bath-vanity',name:'台盆',cx:3200,cy:550,w:650,d:400},
+    {type:'toilet',id:'bath-wc',name:'马桶',cx:3950,cy:500,w:440,d:700},
+  ],mepMeta:{source:'drawing',evidence:[{objectId:'valve'},{objectId:'heater'},{objectId:'riser'}]}};
+  const atWall=(id,kind,x,elevation)=>globalThis.MepPlacement.place(plan,state,{id,kind,x,y:220,elevation,
+    placement:{kind:'wall',hostId:'wall-north',side:1},ports:[],pending:true,source:'ai'});
+  const drain={id:'riser',kind:'stack',system:'drain',mount:'floor',x:4500,y:600,elevation:0,
+    placement:{kind:'floor',roomId:'bath',x:4500,y:600},ports:[],pending:true,source:'ai'};
+  const recognized=model.normalize({...defaultMep,version:1,devices:[atWall('valve','mainValve',500,1100),
+    atWall('heater','heaterElec',1500,1800),drain]},plan,state);
+  const before=JSON.stringify([recognized,plan]);
+  const estimate=n.estimateDrawingSupply(recognized,plan,state);
+  assert.deepEqual(estimate.devices.slice(3).map(device=>device.kind),['tapCold','tapHot','toiletInlet']);
+  assert.ok(estimate.devices.filter(device=>estimate.estimatedIds.has(device.id)).every(device=>
+    device.pending&&device.ports.every(port=>port.confirmed===false)),'estimated plumbing is not confirmed');
+  const candidate=n.generateRoutes({...recognized,devices:estimate.devices},estimate.plan,state);
+  assert.deepEqual([...new Set(candidate.runs.map(run=>run.system))],['supplyCold','supplyHot']);
+  assert.ok(candidate.runs.every(run=>run.pending));
+  assert.ok(candidate.findings.some(item=>item.message.includes('接入口标高')));
+  assert.equal(JSON.stringify([recognized,plan]),before,'previewing the drawing does not persist terminal or wall changes');
+  assert.equal(n.estimateDrawingSupply(recognized,plan,{...state,mepMeta:{source:'drawing',evidence:[{objectId:'riser'}]}}),null);
+}
+
+{
   const args={plan:simple,state:{},mep:defaultMep,mode:'floor',system:'power'};
   const a=p(520,550,1300),b=p(2830,1240,300);
   const first=n.routeBetween(a,b,args);
@@ -137,6 +163,12 @@ const defaultMep={settings:{floorScreed:120},devices:[],runs:[]};
   const terminals=output.runs.flatMap(run=>[run.from?.deviceId,run.to?.deviceId]).filter(Boolean);
   assert.deepEqual([...new Set(terminals)].sort(),[control.id,linked.id].sort(),'no inferred link to an unassigned lamp');
   assert.ok(output.runs.some(run=>run.conductors.some(wire=>wire.role==='control')));
+  const emptyPanel={...fixture('recognized-panel','panel',1700),system:'power',source:'ai',ports:[],pending:true};
+  const blocked=model.normalize({...input,devices:[...input.devices,emptyPanel]},simple,{});
+  const blockedResult=n.generateRoutes(blocked,simple);
+  assert.ok(blockedResult.findings.some(row=>row.message==='户内配电箱已定位，缺少可用接线端口' &&
+    row.objectIds.includes(emptyPanel.id)), 'a recognized panel without terminals is reported at its location');
+  assert.deepEqual(blockedResult.generatedRunIds,output.generatedRunIds,'missing panel terminals only block feeder wiring');
   const withoutControls={...input,devices:input.devices.map(device=>device.id===control.id ? {...device,controls:[]} : device)};
   assert.equal(n.generateRoutes(withoutControls,simple).runs.length,0);
 }

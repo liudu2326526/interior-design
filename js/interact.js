@@ -255,6 +255,11 @@
     return pt.matrixTransform(App.core.svg.getScreenCTM().inverse());
   }
 
+  function planPointAt(event){
+    const target = document.elementFromPoint(event.clientX,event.clientY);
+    return !App.io.is3D() && App.core.svg.contains(target) ? toMM(event) : null;
+  }
+
   /* ======================= 吸附 ======================= */
   const grid = () => 10;
   function snapMove(f, cx, cy){
@@ -894,6 +899,6 @@
 
   Object.assign(App.interact, {
     select, updateFurniture, rotateSel, deleteSel, duplicateSel, pushOut, furnitureWarnings, toggleWall, setTool, syncModeHint, applyView,
-    fitView, zoomCenter, setRatio, snapMove, snapPoint, buildLib, openCeilingLibrary, placeLibraryAsset, mountCeilingModel,
+    fitView, zoomCenter, setRatio, snapMove, snapPoint, buildLib, openCeilingLibrary, placeLibraryAsset, mountCeilingModel, planPointAt,
   });
 })();

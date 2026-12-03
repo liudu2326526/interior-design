@@ -121,7 +121,7 @@
   dwgButton.onclick = exportDWG;
 
   /* ======================= 2D / 3D 切换 ======================= */
-  let viewMode = '2d', switching = false, ceilingReturn = null;
+  let viewMode = '2d', requestedView = '2d', viewTransition = null, ceilingReturn = null;
   const is3D = () => viewMode === '3d';
   const viewButtons = [...document.querySelectorAll('#viewSeg [data-view]')];
   const workspaceButtons = {plan:App.core.$('#layoutMode'), ceiling:App.core.$('#ceilingMode'), mep:App.core.$('#mepMode')};
@@ -135,9 +135,6 @@
   }
   function syncViewButtons(){
     for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.view === viewMode));
-    for (const button of [...viewButtons, ...Object.values(workspaceButtons)]){
-      button.setAttribute('aria-disabled', String(switching));
-    }
   }
   function closeToolbarMenus(){
     App.core.closeToolbarPopovers();
@@ -148,11 +145,8 @@
        '3d':App.core.tr('单指旋转 · 双指缩放 / 平移 · 点家具或地面编辑 · 点按门扇', '1 finger orbits · 2 fingers zoom / pan · tap furniture or floor to edit · tap a door leaf')}
     : {'2d':App.core.tr('拖动左侧家具到平面图 · 滚轮缩放 · 拖动空白处平移 · T 切换 3D', 'Drag furniture onto the plan · scroll to zoom · drag empty space to pan · T for 3D'),
        '3d':App.core.tr('3D 场景与平面方案实时同步 · 右侧面板修改会立即生效 · T 返回 2D', '3D stays in sync with the plan · panel edits apply instantly · T for 2D')};
-  async function setView(m){
-    if (m === viewMode || switching) return;
-    if (!App.view3d) return App.core.toast(App.core.tr('3D 引擎仍在加载或加载失败（需要联网加载 three.js）', '3D engine is still loading or failed to load (three.js needs a network connection)'));
+  async function transitionView(m){
     closeToolbarMenus();
-    switching = true; document.body.classList.add('busy');
     viewMode = m;
     syncViewButtons();
     try {
@@ -167,6 +161,7 @@
     } catch (e) {
       // WebGL 不可用（旧设备、无 GPU 环境）时退回 2D，避免停在半个状态
       document.body.classList.remove('m3d'); viewMode = '2d';
+      if (requestedView === m) requestedView = viewMode;
       App.interact.applyView();
       App.core.toast(App.core.tr('3D 场景无法启动（当前浏览器不支持 WebGL）', '3D could not start (WebGL is not available here)'));
     }
@@ -179,28 +174,39 @@
       }
     }
     App.core.$('#tip').textContent = TIPS()[viewMode];
-    switching = false; document.body.classList.remove('busy');
     syncViewButtons();
     App.ceilingEditor?.syncView();
     App.mepEditor?.render();
     App.assistant.renderViewSync();
   }
-  const toggleView = () => setView(is3D() ? '2d' : '3d');
-
-  async function setWorkspace(workspace){
-    if (switching) return;
-    const sceneKey = App.projects.activeSceneKey;
-    if (is3D()){
-      await setView('2d');
-      if (is3D() || sceneKey !== App.projects.activeSceneKey) return;
+  async function settleView(){
+    document.body.classList.add('busy');
+    try {
+      while (viewMode !== requestedView) await transitionView(requestedView);
+    } finally {
+      document.body.classList.remove('busy');
+      viewTransition = null;
     }
+  }
+  function setView(m){
+    if (requestedView === m) return viewTransition;
+    if (!App.view3d) return App.core.toast(App.core.tr('3D 引擎仍在加载或加载失败（需要联网加载 three.js）', '3D engine is still loading or failed to load (three.js needs a network connection)'));
+    requestedView = m;
+    viewTransition ||= settleView();
+    return viewTransition;
+  }
+  const toggleView = () => setView(requestedView === '3d' ? '2d' : '3d');
+
+  function setWorkspace(workspace){
     if (workspace === App.store.ui.mode) return;
     closeToolbarMenus();
+    ceilingReturn = null;
+    if (App.store.ui.mode === 'ceiling') App.ceilingShowcase?.close(false);
     if (workspace === 'ceiling'){
-      await App.ceilingEditor.open();
+      App.ceilingEditor.enterWorkspace();
       App.assistant.chatPane('props');
-      if (App.core.narrow()) App.panel.drawer('lib', true);
-    } else if (workspace === 'mep') await App.mepEditor.open();
+      if (!is3D() && App.core.narrow()) App.panel.drawer('lib', true);
+    } else if (workspace === 'mep') App.mepEditor.enterWorkspace();
     else {
       App.ceilingEditor.close();
       App.mepEditor.close();
@@ -214,7 +220,7 @@
       await setView('3d');
       if (!is3D()) return;                       // WebGL 不可用，setView 已提示
     }
-    if (sceneKey !== App.projects.activeSceneKey) return;
+    if (sceneKey !== App.projects.activeSceneKey || (options?.ceiling && App.store.ui.mode !== 'ceiling')) return;
     App.view3d?.enterRoom?.(id, options);
   }
   const fileActions = App.core.$('#fileActions');

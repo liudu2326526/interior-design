@@ -17,6 +17,7 @@
   const impEls = {};
 
   const impSize = n => n >= 1048576 ? (n/1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n/1024) + ' KB' : n + ' B';
+  const impProjectReview = () => Boolean(impState.result && impState.reviewMode === 'project' && typeof impState.onApply !== 'function');
 
   function impStatus(text, pct = null){
     impEls.st.textContent = text;
@@ -864,7 +865,7 @@
     box.append(label, list);
   }
 
-  function renderMepSource(container, mep, meta, editor = false){
+  function renderMepSource(container, mep, meta, editor = false, showCounts = true){
     const {tr} = App.core;
     const expanded = new Set([...container.querySelectorAll('details[open]')].map(details => details.dataset.details));
     container.replaceChildren();
@@ -894,14 +895,14 @@
       'Device and circuit estimates are editable. Verify them against MEP drawings or on site.'));
     else if (meta?.source === 'absent') append(container, 'p', tr('原图未发现可辨认的水电设计。', 'No identifiable MEP design was found in the source.'));
     else if (meta?.source === 'unavailable') append(container, 'p', tr('水电图面依据或位置仍待确认。', 'MEP evidence or placement still needs confirmation.'));
-    if (mep && !editor){
+    if (mep && !editor && (showCounts || generated)){
       const count = key => Array.isArray(mep[key]) ? mep[key].length : 0;
       const devices = count('devices'), runs = count('runs'), circuits = count('circuits');
       const linked = devices ? mep.devices.filter(device => device?.furnitureId).length : 0;
       const stats = generated ? [tr(`${devices - linked} 个新增点位`, `${devices - linked} new devices`),
         linked ? tr(`${linked} 个关联灯位`, `${linked} linked ceiling lights`) : '',
         tr(`${circuits} 个建议回路`, `${circuits} suggested circuits`)] : [tr(`${devices} 个点位`, `${devices} devices`)];
-      stats.push(tr(`${runs} 段管线`, `${runs} runs`));
+      if (showCounts) stats.push(tr(`${runs} 段管线`, `${runs} runs`));
       append(container, 'p', stats.filter(Boolean).join(' · '));
     }
     append(container, 'p', meta?.alignment);
@@ -910,13 +911,143 @@
     const evidence = Array.isArray(meta?.evidence) ? meta.evidence.map(item => [item?.file, item?.location, item?.description]
       .filter(value => typeof value === 'string' && value.trim()).join(' · ')) : [];
     addDetails('evidence', count => tr(`原图水电线索 · ${count} 处`, `Source drawing evidence · ${count} items`), evidence);
+    if (!showCounts && container.childElementCount === 1) container.hidden = true;
+  }
+
+  const impReviewList = value => Array.isArray(value) ? value : [];
+  const impReviewValue = value => typeof value === 'string' || Number.isFinite(value) ? String(value) : '';
+  function impReviewText(tag, value, className){
+    const element = document.createElement(tag);
+    element.textContent = value;
+    if (className) element.className = className;
+    return element;
+  }
+
+  function impReviewFindings(report){
+    return {
+      checks:impReviewList(report?.checks).filter(check => ['mismatch','uncertain'].includes(check?.status)),
+      pending:impReviewList(report?.sources).filter(source => source?.checked === false),
+    };
+  }
+
+  function impReviewMetrics(view){
+    const {tr} = App.core, box = impEls.reviewMetrics;
+    box.replaceChildren();
+    box.hidden = !view || !impProjectReview();
+    if (box.hidden) return;
+    const {mep, mepMeta, sourceValidation} = view.shown;
+    const devices = impReviewList(mep?.devices).length, runs = impReviewList(mep?.runs).length;
+    const hasMep = devices || runs || impReviewList(mep?.circuits).length ||
+      (mep && ['drawing','generated'].includes(mepMeta?.source));
+    if (hasMep){
+      box.append(impReviewText('h3', tr('水电识图结果', 'MEP drawing results')));
+      const measures = document.createElement('div');
+      measures.className = 'imp-review-metric-values';
+      for (const [count, unit] of [[devices,tr('个点位','points')],[runs,tr('段管线','runs')]]){
+        const cell = document.createElement('span');
+        cell.append(impReviewText('b', count), ' ' + unit);
+        measures.append(cell);
+      }
+      box.append(measures);
+      const guidance = mepMeta?.source === 'generated'
+        ? tr('当前为估算草案，需核对。设计走线可在水电中生成预览。',
+          'Verify this estimated draft. Use MEP design to preview proposed routes.')
+        : tr('这里显示识别出的点位和管线。设计走线可在水电中生成预览。',
+          'These are the points and runs recognized from the drawing. Use MEP design to preview proposed routes.');
+      box.append(impReviewText('p', guidance));
+    }
+    if (sourceValidation){
+      const {checks, pending} = impReviewFindings(sourceValidation);
+      const differences = checks.filter(check => check.status === 'mismatch').length;
+      const toVerify = checks.length - differences + pending.length;
+      if (differences || toVerify || sourceValidation.status === 'pass'){
+        box.append(impReviewText('p', tr(`原图校验 · ${differences} 项差异 · ${toVerify} 项待核`,
+          `Source validation · ${differences} differences · ${toVerify} to verify`), 'imp-review-counts'));
+      }
+    }
+    if (!box.childElementCount) box.hidden = true;
+  }
+
+  function impWorkbenchFindings(box, report, findings, openKeys){
+    const {tr} = App.core;
+    const {checks, pending} = findings;
+    if (!checks.length && !pending.length) return;
+    const sources = new Map(impReviewList(report.sources).filter(Boolean).map(source => [source.name, source.evidence]));
+    const key = (type, index) => `${report.candidateVersion}:${type}:${index}`;
+    const evidenceOf = (id, file, evidence) => {
+      if (!file && !evidence) return null;
+      const details = document.createElement('details'), body = document.createElement('div');
+      details.dataset.reviewDetail = id;
+      details.open = openKeys.has(id);
+      if (file) body.append(impReviewText('p', file));
+      if (evidence) body.append(impReviewText('p', evidence));
+      details.append(impReviewText('summary', tr('查看原图依据', 'See source evidence')), body);
+      return details;
+    };
+    const item = (title, status) => {
+      const li = document.createElement('li'), head = document.createElement('div');
+      li.className = 'imp-check-item';
+      li.dataset.status = status;
+      head.className = 'imp-check-heading';
+      head.append(impReviewText('b', title), impReviewText('span', status === 'mismatch' ? tr('有差异','Difference') : tr('待核','To verify')));
+      li.append(head);
+      return li;
+    };
+    const ordered = [...checks.filter(check => check.status === 'mismatch'), ...checks.filter(check => check.status === 'uncertain')];
+    const entries = ordered.map((check, index) => {
+      const li = item(impReviewValue(check.field), check.status);
+      const values = document.createElement('dl');
+      values.className = 'imp-check-values';
+      for (const [label, value] of [[tr('原图','Source'),check.expected],[tr('模型','Model'),check.actual]]){
+        const cell = document.createElement('div');
+        const text = impReviewValue(value);
+        const unit = Number.isFinite(value) && check.dimension ? ' mm' : '';
+        cell.append(impReviewText('dt', label), impReviewText('dd', text ? text + unit : '—'));
+        values.append(cell);
+      }
+      li.append(values);
+      const location = impReviewValue(check.source?.location);
+      if (location){
+        const row = document.createElement('p');
+        row.className = 'imp-check-location';
+        row.append(impReviewText('span', tr('位置','Location')), location);
+        li.append(row);
+      }
+      const file = impReviewValue(check.source?.file);
+      const evidence = evidenceOf(key('check', index), file, impReviewValue(sources.get(file)));
+      if (evidence) li.append(evidence);
+      return li;
+    });
+    pending.forEach((source, index) => {
+      const li = item(impReviewValue(source.name) || tr('待核原图','Source pending'), 'uncertain');
+      const evidence = evidenceOf(key('pending', index), '', impReviewValue(source.evidence));
+      if (evidence) li.append(evidence);
+      entries.push(li);
+    });
+    const list = rows => {
+      const ul = document.createElement('ul');
+      ul.className = 'imp-check-items';
+      ul.append(...rows);
+      return ul;
+    };
+    box.append(list(entries.slice(0, 3)));
+    if (entries.length > 3){
+      const remaining = entries.slice(3), more = document.createElement('details');
+      more.className = 'imp-check-more';
+      more.dataset.reviewDetail = key('remaining', 0);
+      more.open = openKeys.has(more.dataset.reviewDetail);
+      more.append(impReviewText('summary', tr(`其余 ${remaining.length} 项差异与待核`, `${remaining.length} more findings`)), list(remaining));
+      box.append(more);
+    }
   }
 
   function impRenderRecognitionDetails(view){
     const {tr} = App.core;
     const box = impEls.sourceValidation, mepBox = impEls.mepDetails;
     if (!box || !mepBox) return;
+    const workbench = impProjectReview();
     const open = box.querySelector('details')?.open ?? true;
+    const openKeys = new Set([...box.querySelectorAll('details[open]')].map(details => details.dataset.reviewDetail));
     box.replaceChildren();
     box.hidden = mepBox.hidden = !view;
     if (!view){ mepBox.replaceChildren(); return; }
@@ -924,8 +1055,9 @@
     const {shown, variant} = view;
     const report = shown.sourceValidation;
     const baseline = impState.reviewBase || impState.result;
-    const scope = variant === 'fixed' || impState.reviewApplied ? tr('修正版', 'Corrected drawing') : tr('识别底稿', 'Recognized baseline');
-    const heading = document.createElement('b');
+    const scope = variant === 'fixed' || impState.reviewApplied ? tr('修正版', 'Corrected drawing')
+      : workbench ? tr('项目底稿', 'Project baseline') : tr('识别底稿', 'Recognized baseline');
+    const heading = document.createElement(workbench ? 'h3' : 'b');
     heading.id = 'impSourceValidationTitle';
     heading.textContent = tr('原图一致性', 'Source consistency') + ' · ' + scope;
     const status = document.createElement('strong');
@@ -939,6 +1071,23 @@
       ? tr('暂无此版本的校验报告', 'No validation report for this version')
       : tr('旧版识别记录，未提供原图校验报告', 'Legacy recognition without a source validation report');
     box.append(heading, status);
+    const findings = impReviewFindings(report);
+    if (workbench){
+      if (!findings.checks.length && !findings.pending.length) {
+        if (report?.summary) box.append(impReviewText('p', report.summary));
+      } else {
+        impWorkbenchFindings(box, report, findings, openKeys);
+        if (report.summary){
+          const details = document.createElement('details');
+          details.dataset.reviewDetail = report.candidateVersion + ':summary';
+          details.open = openKeys.has(details.dataset.reviewDetail);
+          details.append(impReviewText('summary', tr('校验说明','Validation notes')), impReviewText('p', report.summary));
+          box.append(details);
+        }
+      }
+      renderMepSource(mepBox, shown.mep, shown.mepMeta, false, false);
+      return;
+    }
     const append = (container, tag, value) => {
       if (typeof value !== 'string' || !value.trim()) return;
       const node = document.createElement(tag);
@@ -951,16 +1100,14 @@
     details.open = open;
     const issues = document.createElement('ul');
     const text = value => typeof value === 'string' || Number.isFinite(value) ? String(value) : '';
-    for (const check of Array.isArray(report?.checks) ? report.checks : []){
-      if (!['mismatch','uncertain'].includes(check?.status)) continue;
+    for (const check of findings.checks){
       const location = [check.source?.file, check.source?.location].map(text).filter(Boolean).join(' · ');
       const valueLabel = value => text(value) + (Number.isFinite(value) && check.dimension ? ' mm' : '');
       const values = [text(check.expected) && tr(`原图 ${valueLabel(check.expected)}`, `Source ${valueLabel(check.expected)}`),
         text(check.actual) && tr(`模型 ${valueLabel(check.actual)}`, `Model ${valueLabel(check.actual)}`)];
       append(issues, 'li', [text(check.field), location, ...values].filter(Boolean).join(' · '));
     }
-    for (const source of Array.isArray(report?.sources) ? report.sources : []){
-      if (source?.checked !== false) continue;
+    for (const source of findings.pending){
       append(issues, 'li', [tr('待核原图', 'Source pending'), text(source.name), text(source.evidence)].filter(Boolean).join(' · '));
     }
     if (issues.childElementCount){
@@ -981,15 +1128,22 @@
   function impReviewRender(){
     const box = impEls.review;
     if (!box) return;
+    const {tr} = App.core;
     const data = impState.review;
     const now = data?.state || impState.reviewState;
     const projectMode = impState.reviewMode === 'project';
+    const workbench = impProjectReview();
+    const actions = impEls.reviewActions;
+    actions.replaceChildren();
+    actions.hidden = true;
     const view = impState.result ? impReviewShown() : null;
     impRenderWindowChecks();
+    impReviewMetrics(view);
     impRenderRecognitionDetails(view);
     impCeilingDetails(impEls.reviewCeilingMeta, {ceilingMeta:data?.ceilingMeta}, null, true);
     box.replaceChildren();
-    if (!impState.result || !impState.reviewJobId || !now || now === 'unavailable'){
+    const unavailable = !impState.reviewJobId || !now || now === 'unavailable';
+    if (!view || (unavailable && !workbench)){
       box.hidden = true;
       impViewClose();
       return;
@@ -997,11 +1151,12 @@
     box.hidden = false;
     // differ 的任务在首次拉取回来前先按「复核中」显示，避免闪一张 0 处差异的空卡
     const waiting = now === 'pending' || now === 'running' || (now === 'differ' && !data);
-    if (waiting){
+    const pendingText = () => impHasCeiling(impState.result) ? tr('正在复核户型与天花…', 'Reviewing the floor plan and ceiling…') :
+      tr('正在对照原图复核…', 'Comparing with the source drawing…');
+    if (waiting && !workbench){
       const row = document.createElement('div');
       row.className = 'imp-review-pending';
-      row.textContent = impHasCeiling(impState.result) ? App.core.tr('正在复核户型与天花…', 'Reviewing the floor plan and ceiling…') :
-        App.core.tr('正在对照原图复核…', 'Comparing with the source drawing…');
+      row.textContent = pendingText();
       box.append(row);
       return;
     }
@@ -1016,10 +1171,15 @@
     }
     const {variant, fixed, shown, hasCeiling, showCeiling, viewBox} = view;
     const issues = Array.isArray(data?.issues) ? data.issues : [];
-    const differs = now === 'differ';
+    const differs = now === 'differ' && !waiting && !unavailable;
     const head = document.createElement('div');
     head.className = 'imp-review-head';
-    if (now === 'match'){
+    if (waiting){
+      head.classList.add('imp-review-pending');
+      head.textContent = pendingText();
+    } else if (unavailable){
+      head.textContent = tr('复核报告暂不可用，当前显示项目底稿', 'Review unavailable. Showing the project baseline.');
+    } else if (now === 'match'){
       head.textContent = impState.result.sourceValidation || impState.result.mepMeta
         ? App.core.tr('自动复核已完成', 'Auto review complete')
         : App.core.tr('户型复核相符', 'Floor plan matches the drawing');
@@ -1045,18 +1205,22 @@
     }
     const map = document.createElement('div');
     map.className = 'imp-review-map';
-    map.tabIndex = 0;
-    map.setAttribute('role', 'button');
-    map.setAttribute('aria-label', showCeiling ? App.core.tr('打开大图查看天花对比', 'Open the large ceiling comparison') :
-      App.core.tr('打开大图查看户型对比', 'Open the large plan comparison'));
+    const mapLabel = showCeiling ? tr('打开大图查看天花对比', 'Open the large ceiling comparison') :
+      tr('打开大图查看户型对比', 'Open the large plan comparison');
+    if (!workbench){
+      map.tabIndex = 0;
+      map.setAttribute('role', 'button');
+      map.setAttribute('aria-label', mapLabel);
+      map.onkeydown = e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); impViewOpen(); } };
+    }
     map.innerHTML = impReviewMap(shown.plan, impFloorFurniture(shown), variant === 'fixed' ? data?.delta?.changedRooms : [], viewBox,
       showCeiling ? shown.ceiling ?? null : undefined);
     map.onclick = () => impViewOpen();
-    map.onkeydown = e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); impViewOpen(); } };
     const expand = document.createElement('button');
     expand.type = 'button';
     expand.className = 'imp-review-expand';
     expand.textContent = App.core.tr('看大图', 'Large view');
+    if (workbench) expand.setAttribute('aria-label', mapLabel);
     expand.onclick = e => { e.stopPropagation(); impViewOpen(); };
     map.append(expand);
     const deltaText = impReviewDelta(data?.delta);
@@ -1118,26 +1282,50 @@
       apply.disabled = !fixed;
       foot.append(keep, apply);
     }
-    box.append(head, controls, map);
+    const stage = workbench ? document.createElement('div') : box;
+    const notes = workbench ? document.createElement('div') : box;
+    stage.append(head, controls, map);
     if (showCeiling){
       const details = document.createElement('div');
       details.className = 'imp-ceiling-details';
       impCeilingDetails(details, shown);
-      box.append(details);
+      if (workbench){
+        const disclosure = document.createElement('details');
+        disclosure.append(impReviewText('summary', tr('当前天花图信息','Current ceiling details')), details);
+        notes.append(disclosure);
+      } else notes.append(details);
     }
-    if (deltaText) box.append(deltaEl);
-    if (summary) box.append(summaryEl);
-    if (issues.length) box.append(issueList);
-    if (differs) box.append(foot);
-    if (differs && projectMode) box.append(hint);
+    if (deltaText) notes.append(deltaEl);
+    if (summary) notes.append(summaryEl);
+    if (issueList.childElementCount){
+      if (workbench){
+        const disclosure = document.createElement('details');
+        disclosure.append(impReviewText('summary', tr(`自动复核提出 ${issueList.childElementCount} 项待核`,
+          `Automatic review · ${issueList.childElementCount} findings`)), issueList);
+        notes.append(disclosure);
+      } else notes.append(issueList);
+    }
+    if (differs){
+      if (workbench) actions.append(...foot.children);
+      else box.append(foot);
+      if (projectMode) notes.append(hint);
+    }
     // 工作目录已清理（公网任务或服务重启）时服务端无法重跑，隐藏按钮而不是留一个死按钮。
-    if (data && impState.reviewRerun !== false){
+    if (data && !waiting && !unavailable && impState.reviewRerun !== false){
       const retry = document.createElement('button');
       retry.type = 'button';
       retry.className = 'imp-review-retry';
       retry.textContent = App.core.tr('重新复核', 'Re-run review');
       retry.onclick = () => void impReviewRetry();
-      box.append(retry);
+      if (workbench) actions.prepend(retry);
+      else box.append(retry);
+    }
+    if (workbench){
+      stage.className = 'imp-review-stage';
+      notes.className = 'imp-review-activity';
+      box.append(stage);
+      if (notes.childElementCount) box.append(notes);
+      actions.hidden = !actions.childElementCount;
     }
   }
 
@@ -1242,7 +1430,13 @@
 
   function impRelang(){
     if (!impEls.wrap) return;
-    const compareMode = impState.reviewMode === 'project' && impState.result && typeof impState.onApply !== 'function';
+    const compareMode = impProjectReview();
+    if (compareMode !== impEls.wrap.classList.contains('review-workbench')){
+      impEls.wrap.classList.toggle('review-workbench', compareMode);
+      impEls.resultScroll.insertBefore(impEls.review, compareMode ? impEls.sourceValidation : impEls.reviewReference);
+      impEls.reviewReference.open = !compareMode;
+      impEls.resultScroll.scrollTop = 0;
+    }
     impEls.title.textContent = compareMode ? App.core.tr('图纸复核', 'Drawing review') : impState.result
       ? App.core.tr('识别结果', 'Recognition result') : App.core.tr('导入图纸', 'Import drawing');
     impEls.close.title = App.core.tr('关闭', 'Close');
@@ -1281,6 +1475,8 @@
       prog: App.core.$('#impProg'), bar: App.core.$('#impBar'), st: App.core.$('#impSt'), cancel: App.core.$('#impCancel'),
       body: App.core.$('#impBody'), planName: App.core.$('#impPlanName'), planSrc: App.core.$('#impPlanSrc'), stats: App.core.$('#impStats'),
       review: App.core.$('#impReview'), reviewCeilingMeta: App.core.$('#impReviewCeilingMeta'),
+      resultScroll: App.core.$('.imp-result-scroll'), reviewMetrics: App.core.$('#impReviewMetrics'),
+      reviewReference: App.core.$('#impReviewReference'), reviewActions: App.core.$('#impReviewActions'),
       sourceValidation: App.core.$('#impSourceValidation'), mepDetails: App.core.$('#impMepDetails'),
       windowChecks: App.core.$('#impWindowChecks'),
       rooms: App.core.$('#impRooms'), exp: App.core.$('#impExp'), resultHint: App.core.$('#impResultHint'),

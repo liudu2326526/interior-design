@@ -1529,6 +1529,138 @@ async function main(){
     return '混合编辑整批拒绝，预览无写入，点位移动、撤销、重做、存储往返通过';
   });
 
+  await check('mep.connectionPointPlacement', async () => {
+    const w = win(), S = studio(), doc = w.document;
+    const {store,io,mepEditor,interact} = w.App;
+    const before = store.snap(), undo = [...store.undoStack], redo = [...store.redoStack];
+    const planNode = doc.querySelector('#plan');
+    const shortcut = doc.querySelector('#toolbarMepConnections');
+    const connection = kind => doc.querySelector('#mepConnections [data-mep-kind="' + kind + '"]');
+    try {
+      assert(S.applyPlan(dimensionFixture(S.getPlan()),{freshState:true,clearFurniture:true}).ok,'接入点测试底图未载入');
+      await mepEditor.open();
+      shortcut.click();
+      assert(doc.activeElement.id === 'mepConnections','工具栏未定位到接入点');
+      for (const kind of ['panel','weakPanel','waterMeter','mainValve','heaterGas','heaterElec','stack']) {
+        assert(connection(kind) && !doc.querySelector('#mepCatalog [data-mep-kind="' + kind + '"]'),'接入点缺失或重复 ' + kind);
+      }
+      assert(doc.querySelector('#mepCatalog [data-mep-kind="socket"]'),'普通设备入口丢失');
+      connection('panel').click();
+      const placed = mepEditor.startPointer({target:planNode,button:0}, {x:1550,y:260});
+      mepEditor.endPointer(placed,false);
+      const panel = S.getState().mep.devices.find(device=>device.kind==='panel');
+      assert(panel?.pending && panel.placement.kind==='wall' && S.getSelection()?.id===panel.id,
+        '点击放置配电箱未走现场待核、墙吸附及点位选中流程');
+
+      shortcut.click();
+      interact.fitView();
+      const stack = connection('stack');
+      const start = stack.getBoundingClientRect();
+      const end = new w.DOMPoint(4700,2100).matrixTransform(planNode.getScreenCTM());
+      const dispatch = (target,type,coords) => target.dispatchEvent(new w.PointerEvent(type,
+        {bubbles:true,pointerId:1,pointerType:'mouse',...coords}));
+      stack.setPointerCapture = () => {}; // 合成指针没有浏览器管理的 pointer capture。
+      dispatch(stack,'pointerdown',{clientX:start.x+2,clientY:start.y+2});
+      dispatch(w,'pointermove',{clientX:end.x,clientY:end.y});
+      assert(doc.querySelector('.mep-connection-ghost'),'拖放未显示接入点反馈');
+      dispatch(w,'pointerup',{clientX:end.x,clientY:end.y});
+      const riser = S.getState().mep.devices.find(device=>device.kind==='stack');
+      const port = doc.querySelector('#mepInspector [data-port-elevation="in"]');
+      assert(riser?.pending && riser.placement.roomId==='east' && port && port.value==='','拖放未落到目标房间或误确认现场端口');
+      assert(!doc.querySelector('.mep-connection-ghost'),'拖放反馈在放下后未消失');
+      S.undo();
+      assert(S.getState().mep.devices.some(device=>device.id===panel.id) && !S.getState().mep.devices.some(device=>device.id===riser.id),
+        '撤销应只移除最后一次放置');
+      const heater = mepEditor.placeAt('heaterElec',4700,260);
+      const confirm = () => doc.querySelector('#mepInspector [data-device-field="confirmed"]');
+      assert(heater?.pending && confirm() && !confirm().checked,'新放的热水器缺少待确认状态');
+      confirm().click();
+      assert(!S.getState().mep.devices.find(device=>device.id===heater.id).pending && !confirm(),
+        '现场确认应可保存，且旧格式缺少 pending 时不会凭空显示已确认');
+      await io.setView('3d');
+      assert(w.getComputedStyle(doc.querySelector('#mepConnections')).display==='none' &&
+        !mepEditor.placeAt('stack',4700,2100),'3D 查看场景仍可放置接入点');
+    } finally {
+      await io.setView('2d');
+      mepEditor.close();
+      store.restore(before);
+      store.undoStack.splice(0,store.undoStack.length,...undo);
+      store.redoStack.splice(0,store.redoStack.length,...redo);
+      S.renderAll();
+    }
+    return '独立入口、点击配电箱、拖放排水立管、属性待核、撤销和 3D 只读通过';
+  });
+
+  await check('mep.automaticCircuitAndRoutePreview', async () => {
+    const w = win(), S = studio(), doc = w.document;
+    const {store,mepEditor,view3d,io} = w.App;
+    const before = store.snap(), undo = [...store.undoStack], redo = [...store.redoStack];
+    const $ = selector => doc.querySelector(selector);
+    const click = selector => $(selector).click();
+    const route = '#mepGenerateRoutes', apply = '#mepApplyProposal';
+    const draftRun = '#gMep [data-mep-run][pointer-events="none"] polyline[stroke-dasharray]';
+    try {
+      assert(S.applyPlan(dimensionFixture(S.getPlan()),{freshState:true,clearFurniture:true}).ok,'管线预览底图未载入');
+      const device = (id,kind,system,x) => ({id,kind,system,source:'ai',mount:'floor',x,y:1050,elevation:0,
+        placement:{kind:'floor',roomId:'west',x,y:1050}});
+      const devices = [
+        {...device('drawn-board','panel','power',2100),ports:[],pending:true},
+        {...device('drawn-switch','switch','lighting',650),controls:['drawn-light']},
+        device('drawn-light','sconce','lighting',1750),
+      ];
+      const manual = {id:'kept-run',kind:'pipeCold',system:'supplyCold',diameter:20,source:'user',pending:true,
+        nodes:[{x:700,y:1800,z:-50},{x:1850,y:1800,z:-50}]};
+      const result = S.applyOps([{op:'editScene',changes:[
+        ...devices.map(value=>({action:'add',path:['state','mep','devices','-'],value})),
+        {action:'add',path:['state','mep','runs','-'],value:manual},
+      ]}]);
+      assert(result.applied===1,'管线预览测试点位未载入');
+      await mepEditor.open();
+      const original = store.snap(), history = store.undoStack.length;
+      click(route);
+      const status = $('#mepRouteStatus .mep-card');
+      assert($(apply) && $(draftRun) && status.textContent.includes('户内配电箱已定位，缺少可用接线端口') &&
+        status.textContent.includes('同时预览 1 个新增回路'),'一次生成未预览照明或错误报告配电箱定位');
+      assert(store.snap()===original && store.undoStack.length===history,'预览提前修改了方案');
+      click('#mepCircuitList [data-mep-select="mep-circuit"]');
+      click('#mepRouteStatus [data-mep-action="discard-proposal"]');
+      assert(store.snap()===original && !$(draftRun) && store.ui.sel?.kind!=='mep-circuit','取消留下了虚线、临时回路或修改');
+      await io.setView('3d');
+      click('#toolbarGenerateRoutes');
+      assert(S.is3D() && $(apply) && view3d.xrayDiagnostics().groups.some(group=>group.system==='lighting' && group.runsVisible),
+        '3D 生成管线时退出 3D 或隐藏了照明候选管线');
+      click('#layoutMode');
+      click('#mepMode');
+      assert(S.is3D() && $(apply) && view3d.xrayDiagnostics().groups.some(group=>group.system==='lighting' && group.runsVisible),
+        '返回水电模式时丢失了当前方案的走线预览');
+      await io.setView('2d');
+      assert($(draftRun),'切回 2D 时丢失管段预览');
+      click(apply);
+      const mep = S.getState().mep;
+      assert(mep.circuits.length===1 && mep.runs.some(run=>run.system==='lighting' && run.pending) &&
+        mep.runs.some(run=>run.id===manual.id) && store.undoStack.length===history+1,'回路和管线未同步应用，或已有管段丢失');
+      S.undo();
+      assert(store.snap()===original,'一次撤销未同时撤销回路和新增管线');
+      S.redo();
+      const change = S.applyOps([{op:'editScene',changes:[
+        {action:'replace',path:['state','mep','circuits',0,'name'],value:'已复核照明'},
+      ]}]);
+      assert(change.applied===1,'已复核回路测试设定未保存');
+      const existingCircuits = JSON.stringify(S.getState().mep.circuits);
+      click(route);
+      click(apply);
+      assert(JSON.stringify(S.getState().mep.circuits)===existingCircuits,'生成管线覆盖了已有回路设定');
+    } finally {
+      await io.setView('2d');
+      mepEditor.close();
+      store.restore(before);
+      store.undoStack.splice(0,store.undoStack.length,...undo);
+      store.redoStack.splice(0,store.redoStack.length,...redo);
+      S.renderAll();
+    }
+    return '一键照明预览、3D 保留视图和草案、取消无写入、统一撤销，保留既有回路和手绘管段';
+  });
+
   await check('workspace.specialistFurnitureAndLighting', async () => {
     const w = win(), S = studio(), doc = w.document;
     const {store,io,ceilingEditor,mepEditor,view3d} = w.App;
@@ -1583,21 +1715,47 @@ async function main(){
       assert(view3d.lightingDiagnostics().assigned.some(site => site.fixtureId === lamp && site.intensity > 0),
         '隐藏普通家具后，夜景未分配天花灯具光源');
       click('#toggles3d [data-t="night"]');
+      const camera = JSON.stringify(view3d.viewInfo());
+      const in3d = mode => store.ui.mode === mode && S.is3D() && !doc.body.classList.contains('busy') &&
+        doc.querySelector('#viewSeg [data-view="3d"]').getAttribute('aria-pressed') === 'true';
+      click('#ceilingMode');
+      click('#viewSeg [data-view="3d"]');
+      assert(in3d('ceiling'), '再次点击天花退出了 3D');
+      click('#layoutMode');
+      assert(in3d('plan') && ordinary.every(id => view3d.xrayDiagnostics().visibleFurniture.includes(id)),
+        '切换到布局时退出了 3D 或未显示布局家具');
+      click('#mepMode');
+      assert(in3d('mep') && view3d.xrayDiagnostics().groups.some(g => g.system === 'supplyCold' && g.runsVisible) &&
+        doc.querySelector('#showMepRuns').getAttribute('aria-pressed') === 'true', '切换到水电时退出了 3D 或未显示管线及图层状态');
+      click('#ceilingMode');
+      views = view3d.xrayDiagnostics();
+      assert(in3d('ceiling') && views.visibleMountedFixtures.includes(lamp) && views.groups.every(g => !g.runsVisible) &&
+        JSON.stringify(view3d.viewInfo()) === camera, '切回天花时改变了 3D 视角、保留水电管线或未恢复顶装灯');
+      await w.App.ceilingShowcase.open('west');
+      assert(!doc.querySelector('#ceilingShowcase').hidden && store.ui.ceilingPreview, '天花样板未打开');
+      click('#layoutMode');
+      assert(in3d('plan') && doc.querySelector('#ceilingShowcase').hidden && !store.ui.ceilingPreview,
+        '离开天花仍显示样板或改变了视图');
+      click('#ceilingMode');
       await io.setView('2d');
+      assert(ceilingEditor.active(), '切回 2D 时未保留天花模式');
 
       await mepEditor.open();
       assert(shown(structure) && hidden([...ordinary,lamp]), '水电 2D 家具或顶装模型未正确过滤');
       assert(doc.querySelector('#gMep [data-mep-device]'), '水电 2D 误隐藏了灯具关联点位');
       click('#mepGenerateRoutes');
-      const routeStatus = doc.querySelector('#mepCommands [role="status"]');
+      const routeStatus = doc.querySelector('#mepRouteStatus .mep-card');
       assert(routeStatus?.querySelector('[data-mep-action="suggest"]') && !routeStatus.querySelector('#mepApplyProposal') &&
         doc.querySelector('#gMep [data-mep-run="visibility-pipe"]'), '空管线预览未引导查看回路或隐藏了原管段');
-      click('#mepCommands [data-mep-action="discard-proposal"]');
+      click('#mepRouteStatus [data-mep-action="discard-proposal"]');
       await io.setView('3d');
       views = view3d.xrayDiagnostics();
       assert(specialist3D(views) &&
         views.visibleMountedFixtures.length === 0, '水电 3D 家具或顶装模型未正确过滤');
       assert(views.groups.some(g => g.system === 'supplyCold' && g.runsVisible), '水电 3D 未显示已有给水管段');
+      click('#viewSeg [data-view="2d"]');
+      click('#viewSeg [data-view="3d"]');
+      assert(await waitFor(() => in3d('mep'), 12000), '快速点击 2D → 3D 时丢失最后一次视图请求');
       await io.setView('2d');
       mepEditor.close();
       assert(!store.ui.layers.furn && hidden(ordinary), '离开专项模式后改变了布局的家具显示偏好');

@@ -34,8 +34,12 @@
   const runKinds = {power:'conduit', lighting:'conduit', weak:'conduit', supplyCold:'pipeCold', supplyHot:'pipeHot', drain:'pipeDrain'};
   const runSystems = Object.keys(runKinds);
   const manualLabel = ['手绘管线', 'Draw a run'];
+  const connectionKinds = new Set(['panel','weakPanel','waterMeter','mainValve','heaterGas','heaterElec','stack']);
+  const siteCheckKinds = new Set(['panel','waterMeter','mainValve','stack']);
   let pane = 'props', sceneKey = null, tool = null, dragPreview = null;
   let proposal = null, points = [], selectedVertex = null, manualSystem = 'power', manualStart = null;
+  let autoPreviewRevision = null;
+  let connectionDrag = null, suppressConnectionClick = null;
 
   const state = () => App.store.state;
   const plan = () => App.store.PLAN;
@@ -76,6 +80,10 @@
   const swatch = system => '<i class="mep-swatch" aria-hidden="true" style="--system-color:' + color(system) + '"></i>';
   const checked = value => value ? ' checked' : '';
   const hasPlan = () => plan().rooms.some(room => !room.outdoor);
+  const canPlace = () => active() && in2d() && hasPlan() && !isDraft();
+  const proposedCircuits = () => proposal?.kind === 'circuits' ? proposal.value : proposal?.circuitDraft;
+  const routePreview = () => !active() || isDraft() || proposal?.kind !== 'routes' || !proposal.value.generatedRunIds.length
+    ? null : proposal;
   const canExport = () => /^https?:$/.test(location.protocol) &&
     (App.core.PUBLIC_ACCESS === 'owner' || (App.core.PUBLIC_ACCESS !== 'guest' && ['localhost','127.0.0.1','[::1]'].includes(location.hostname)));
 
@@ -95,6 +103,7 @@
   }
 
   function clearTool(){
+    clearConnectionDrag();
     tool = null;
     points = [];
     manualStart = null;
@@ -107,18 +116,22 @@
     sceneKey = current;
     clearTool();
     proposal = null;
+    autoPreviewRevision = null;
     panelPage = null;
     selectedVertex = null;
     App.view3d?.setMepCircuit(null);
   }
 
-  function initializeMode(){
+  function enterWorkspace(){
+    if (active()) return true;
+    App.ceilingEditor?.close();
     App.io.setWorkspaceMode('mep');
     if (App.store.ui.sel?.kind === 'furn') App.store.ui.sel = null;
     App.interact.setTool('select');
     App.assistant.chatPane('props');
-    if (App.core.narrow()) App.panel.drawer('lib', true);
+    if (in2d() && App.core.narrow()) App.panel.drawer('lib', true);
     App.draw2d.renderAll();
+    return true;
   }
 
   async function open(){
@@ -128,16 +141,13 @@
       await App.io.setView('2d');
       if (!in2d() || opened !== App.projects.activeSceneKey) return false;
     }
-    App.ceilingEditor?.close();
-    initializeMode();
-    return true;
+    return enterWorkspace();
   }
 
   function close(){
     if (!active()) return;
     App.io.setWorkspaceMode('plan');
     clearTool();
-    proposal = null;
     if (selection()?.kind.startsWith('mep-')) App.store.ui.sel = null;
     App.view3d?.setMepCircuit(null);
     App.assistant.chatPane(pane === 'mep-checks' ? 'props' : pane);
@@ -159,31 +169,38 @@
 
   function render(){
     resetOnSceneChange();
-    if (proposal && proposal.before !== App.store.snap()) proposal = null;
+    if (proposal && proposal.revision !== App.store.revision) discardProposal();
     const enabled = active();
     document.body.classList.toggle('mep-edit', enabled);
     $('#mepLibrary').hidden = !enabled;
     $('#mepChecksTab').hidden = !enabled;
     syncPane(pane);
     if (enabled){
+      autoPreviewDrawingRoutes();
       $('#tip').textContent = in2d()
         ? tr('选择设备后点击放置 · 拖动点位调整 · 滚轮缩放 · T 查看 3D',
           'Choose a device and place it · drag to reposition · scroll to zoom · T for 3D')
-        : mep().runs.length
-          ? tr('在「图层」打开「管线」并调节透明度查看路径 · T 返回平面编辑',
-            'Show runs in Layers and adjust transparency to inspect routing · T returns to plan editing')
-          : tr('当前方案尚无管线 · 点击「生成管线」进入平面预览',
-            'No runs in this design yet · Generate runs to preview them on the plan');
-      $('#mepDeviceSearch').placeholder = tr('搜索水电设备','Search MEP devices');
+        : routePreview() || mep().runs.length
+          ? App.view3d?.walking()
+            ? tr('漫游可查看露出的点位和管线 · 切换「鸟瞰」透视地面和墙体',
+              'Walkthrough shows exposed devices and runs · Orbit reveals runs behind floors and walls')
+            : tr('在「图层」调节透明度查看管线 · T 返回平面编辑',
+              'Adjust transparency in Layers to inspect routing · T returns to plan editing')
+          : tr('当前方案尚无管线 · 点击「生成管线」预览',
+            'No runs in this design yet · Generate runs to preview them');
+      $('#mepDeviceSearch').placeholder = tr('搜索普通点位','Search device points');
       $('#mepDeviceSearch').setAttribute('aria-label', $('#mepDeviceSearch').placeholder);
+      renderRouteStatus();
       App.importer.renderMepSource($('#mepDraftSource'), mep(), state().mepMeta, true);
       renderFilters();
+      renderConnections();
       renderCatalog();
       renderCommands();
       renderCircuitList();
       renderInspector();
     }
     renderOverlay();
+    if (!in2d()) App.view3d?.sync();
   }
 
   function renderFilters(){
@@ -197,19 +214,77 @@
       (system === 'runs' || system === 'findings' ? '' : swatch(system === 'water' ? 'supplyCold' : system)) + esc(label) + '</label>').join('');
   }
 
+  function catalogItem(kind,item,enabled,isConnection = false){
+    return '<button type="button" class="btn' + (tool === kind ? ' on' : '') +
+      '" aria-pressed="' + String(tool === kind) + '" data-mep-kind="' + kind + '"' +
+      (isConnection ? ' data-mep-connection' : '') + (enabled ? '' : ' disabled') + '>' +
+      '<span class="mep-catalog-name">' + swatch(item.system) + esc(tr(item.name,item.en)) + '</span><small>' +
+      esc(tr(...mounts[item.mount])) + (item.mount === 'ceiling' ? '' : ' · ' + mm(item.elevation) + ' mm') + '</small></button>';
+  }
+
+  function renderConnections(){
+    clearConnectionDrag();
+    const enabled = canPlace();
+    $('#toolbarMepConnections').disabled = !enabled;
+    $('#mepConnectionCatalog').innerHTML = [...connectionKinds].map(kind => catalogItem(kind,catalog.devices[kind],enabled,true)).join('');
+  }
+
   function renderCatalog(){
     const q = $('#mepDeviceSearch').value.trim().toLowerCase();
+    const enabled = canPlace();
     $('#mepCatalog').innerHTML = Object.keys(catalog.systems).map(system => {
       const items = Object.entries(catalog.devices).filter(([kind, item]) =>
-        !item.linkOnly && item.system === system && (!q || [kind,item.name,item.en].some(text => text?.toLowerCase().includes(q))));
+        !item.linkOnly && !connectionKinds.has(kind) && item.system === system &&
+        (!q || [kind,item.name,item.en,tr(item.name,item.en)].some(text => text.toLowerCase().includes(q))));
       if (!items.length) return '';
       return '<div class="mep-section"><h4>' + esc(systemLabel(system)) + '</h4><div class="mep-catalog-grid">' +
-        items.map(([kind, item]) => '<button type="button" class="btn' + (tool === kind ? ' on' : '') +
-          '" aria-pressed="' + String(tool === kind) + '" data-mep-kind="' + kind + '" ' + (hasPlan() && !isDraft() ? '' : 'disabled') + '>' +
-          '<span class="mep-catalog-name">' + swatch(system) + esc(tr(item.name,item.en)) + '</span><small>' +
-          esc(tr(...mounts[item.mount])) + (item.mount === 'ceiling' ? '' : ' · ' + mm(item.elevation) + ' mm') + '</small></button>').join('') +
+        items.map(([kind, item]) => catalogItem(kind,item,enabled)).join('') +
         '</div></div>';
     }).join('') || note(tr('没有与搜索匹配的设备。', 'No matching devices.'));
+  }
+
+  function openConnections(){
+    if (!canPlace()) return;
+    App.panel.drawer('lib',true);
+    $('#mepConnections').focus();
+  }
+
+  function clearConnectionDrag(){
+    connectionDrag?.ghost?.remove();
+    connectionDrag = null;
+  }
+
+  function startConnectionDrag(event){
+    const source = event.target.closest('[data-mep-connection]');
+    if (!source || source.disabled || event.button !== 0 || connectionDrag || !canPlace()) return;
+    suppressConnectionClick = null;
+    connectionDrag = {source, pointerId:event.pointerId, x:event.clientX, y:event.clientY, ghost:null};
+  }
+
+  function moveConnectionDrag(event){
+    const drag = connectionDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (!drag.ghost){
+      if (Math.hypot(event.clientX-drag.x,event.clientY-drag.y) < App.core.TAP) return;
+      suppressConnectionClick = drag.source;
+      drag.ghost = document.createElement('div');
+      drag.ghost.className = 'mep-connection-ghost';
+      drag.ghost.textContent = drag.source.querySelector('.mep-catalog-name').textContent;
+      drag.ghost.setAttribute('aria-hidden','true');
+      document.body.append(drag.ghost);
+      drag.source.setPointerCapture(event.pointerId);
+    }
+    Object.assign(drag.ghost.style,{left:event.clientX+'px',top:event.clientY+'px'});
+    if (App.core.narrow() && event.clientX > $('#libraryPane').getBoundingClientRect().right) App.panel.closeDrawers();
+  }
+
+  function finishConnectionDrag(event){
+    const drag = connectionDrag;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    clearConnectionDrag();
+    if (!drag.ghost || event.type !== 'pointerup' || !canPlace()) return;
+    const point = App.interact.planPointAt(event);
+    if (point) placeAt(drag.source.dataset.mepKind,point.x,point.y);
   }
 
   function proposalActions(){
@@ -219,42 +294,77 @@
     const generatedCount = p.generatedRunIds?.length ?? 0;
     const empty = routes && !generatedCount;
     const reasons = [...new Set((p.findings || []).map(item => item.message || item.title).filter(Boolean))];
-    const missingCircuits = empty && !mep().circuits.length &&
-      allDevices().some(device => ['power','lighting','weak'].includes(device.system) && !['panel','weakPanel'].includes(device.kind));
-    if (missingCircuits) reasons.unshift(tr('电气点位尚未分配回路。请先查看回路建议。',
-      'Electrical points have no circuits yet. Review circuit suggestions first.'));
+    const circuitCount = routes ? proposal.circuitDraft?.circuits.length ?? 0 : 0;
+    const breakdown = new Map();
+    if (generatedCount){
+      const ids = new Set(p.generatedRunIds);
+      for (const run of p.runs){
+        if (ids.has(run.id)) breakdown.set(run.system,(breakdown.get(run.system) || 0) + 1);
+      }
+    }
+    const systems = [...breakdown].map(([system,count]) => {
+      const legend=catalog.systems[system];
+      return swatch(system)+esc((legend ? tr(legend.name,legend.en) : systemLabel(system))+' '+count+tr(' 段',''));
+    });
+    const circuitNote = circuitCount ? note(empty
+      ? tr('已试算 ' + circuitCount + ' 个回路。请按下方提示补齐连接条件，也可以先查看回路建议。',
+        circuitCount + ' circuits were tested. Review the connection conditions or inspect the circuit suggestions.')
+      : tr('同时预览 ' + circuitCount + ' 个新增回路。应用时与候选管线一并保存。',
+        circuitCount + ' new circuits are included and will be saved with the proposed runs.')) : '';
+    if (empty && mep().circuits.some(circuit=>circuit.stale))
+      reasons.push(tr('部分已保存回路待复核。请从回路列表确认设定后再生成。',
+        'Review the saved circuits marked for review, then generate runs again.'));
+    if (empty && !reasons.length) reasons.push(tr('请检查已录入的接入点与末端点位，照明需给开关关联灯具。',
+      'Check connection and endpoint locations. Lighting requires switches linked to their fixtures.'));
     const text = !routes
       ? tr('建议 ' + p.circuits.length + ' 个回路，当前 ' + mep().circuits.length + ' 个。点选可查看每个回路的成员和依据。',
         p.circuits.length + ' proposed circuits, ' + mep().circuits.length + ' current. Select a circuit to review its devices and rationale.')
       : empty
         ? tr('这次未生成新的管段。', 'No new runs were generated.')
-        : tr('生成 ' + generatedCount + ' 段候选管线，应用后共 ' + p.runs.length + ' 段。平面图用虚线显示候选管段。',
-          generatedCount + ' proposed runs, ' + p.runs.length + ' total after applying. Proposed runs are dashed on the plan.');
+        : tr(generatedCount + ' 段候选管线 · 尚未保存', generatedCount + ' proposed runs · Unsaved');
     let nextAction = empty
       ? (reasons.length || !mep().runs.length ? button(tr('查看现场条件','View site conditions'), 'open-site', '', 'primary') : '')
       : button(tr('应用建议','Apply proposal'), 'apply-proposal', 'id="mepApplyProposal"', 'primary');
-    if (missingCircuits) nextAction = button(tr('查看回路建议','View circuit suggestions'), 'suggest', '', 'primary');
-    return '<div class="mep-card" role="status">' + note(text) +
-      (reasons.length ? '<ul class="mep-note">' + reasons.map(reason=>'<li>' + esc(reason) + '</li>').join('') + '</ul>' : '') +
-      actions(nextAction + button(tr('取消','Cancel'), 'discard-proposal')) + '</div>';
+    if (empty && circuitCount) nextAction = button(tr('查看回路建议','View circuit suggestions'), 'suggest', '', 'primary');
+    const addConnections = empty && reasons.length && canPlace()
+      ? button(tr('补录接入点','Add connection points'),'open-connections') : '';
+    const estimateNote = proposal.estimatedCount ? note(tr('冷、热水走线使用图上接入点和洁具位置估算，端口需现场核对。',
+      'Water routes use drawing connection points and modeled fixtures; verify the outlets on site.')) : '';
+    const reasonList = reasons.length ? '<details class="mep-note"'+(empty?' open':'')+'><summary>' +
+      esc(tr('查看待核条件','Review site conditions')) + '</summary><ul>'+
+      reasons.map(reason=>'<li>' + esc(reason) + '</li>').join('') + '</ul></details>' : '';
+    return '<div class="mep-card"><strong role="status">' + esc(text) + '</strong>' +
+      (systems.length ? '<div class="mep-route-legend">' + systems.map(value=>'<span>'+value+'</span>').join('') + '</div>' : '') +
+      estimateNote + circuitNote + actions(nextAction + addConnections + button(tr('取消','Cancel'), 'discard-proposal')) + reasonList + '</div>';
+  }
+
+  function renderRouteStatus(){
+    const disabled = isDraft() || !hasPlan() || !mep().devices.length;
+    const toolbar=$('#toolbarGenerateRoutes');
+    if (toolbar) toolbar.disabled=disabled;
+    const status=$('#mepRouteStatus');
+    if (!status) return;
+    status.hidden=false;
+    const saved=mep().runs.length;
+    const text=saved ? tr('当前方案已保存 ' + saved + ' 段管线。',saved + ' saved runs in this design.') :
+      tr('当前方案尚未保存管线。', 'This design has no saved runs.');
+    const reveal=!filters.runs && (saved || routePreview()) ? button(tr('显示管线','Show runs'),'show-runs') : '';
+    status.innerHTML='<h4>'+esc(tr('管线','Runs'))+'</h4>' + (!proposal ? note(text) : '') +
+      proposalActions() + actions(button(tr('生成管线','Generate runs'),'route','id="mepGenerateRoutes" ' + (disabled ? 'disabled' : ''),
+        saved || proposal ? '' : 'primary') + reveal);
   }
 
   function renderCommands(){
     const readonly = isDraft() || App.view3d?.walking();
     const manualDisabled = !in2d() || readonly;
     const manualActive = tool === 'manual';
-    const routeHelp = !readonly && !mep().runs.length && mep().devices.length && proposal?.kind !== 'routes';
     $('#mepCommands').innerHTML = '<h4>' + tr('设计操作','Design actions') + '</h4>' +
       (hasPlan() ? '' : note(tr('先导入户型或打开示例，才能放置设备。', 'Import a plan or open the sample to place devices.'))) +
-      (routeHelp ? note(tr('当前还没有保存管线。点击「生成管线」预览可连的管段。配电箱、给水入口和排水立管按现场位置补录。',
-        'No runs are saved. Generate runs to preview possible routes. Add the panel, water inlet and drain stack based on their on-site locations.')) : '') +
       actions(button(tr('回路建议','Suggest circuits'), 'suggest', 'id="mepSuggestCircuits" ' + (readonly ? 'disabled' : '')) +
-        button(tr('生成管线','Generate runs'), 'route', 'id="mepGenerateRoutes" ' + (readonly ? 'disabled' : '')) +
         button(tr(...manualLabel), 'manual', 'id="mepDrawRun" ' + (manualDisabled ? 'disabled' : ''), manualActive ? 'on' : '')) +
       (manualActive
         ? fields(field(tr('系统','System'), selectField('id="mepManualSystem"', runSystems.map(s=>[s,systemLabel(s)]), manualSystem), true)) +
           actions(button(tr('完成管线','Finish run'),'finish-run', points.length < 2 ? 'disabled' : '') + button(tr('取消','Cancel'),'cancel-tool')) : '') +
-      proposalActions() +
       actions(button(tr('点位表 CSV','Device schedule CSV'), 'export-csv', 'id="mepExportCsv"') +
         button(tr('点位草图 DXF','Device sketch DXF'), 'export-points', 'id="mepExportDxf" ' + (!canExport() || readonly ? 'disabled' : '')) +
         button(tr('出图与材料表','Drawings and materials'), 'open-output') +
@@ -274,8 +384,9 @@
 
   function renderCircuitList(){
     if (!active()) return;
-    const list = proposal?.kind === 'circuits' ? proposal.value.circuits : mep()?.circuits ?? [];
-    $('#mepCircuitList').innerHTML = '<h4>' + tr('回路','Circuits') + '</h4>' +
+    const draft = proposedCircuits();
+    const list = draft?.circuits ?? mep()?.circuits ?? [];
+    $('#mepCircuitList').innerHTML = '<h4>' + (draft ? tr('候选回路','Proposed circuits') : tr('回路','Circuits')) + '</h4>' +
       (list.length ? '<div class="mep-list">' + list.map(c =>
         listItem(c.no + ' · ' + c.name, c.stale ? tr('待复核','Review') : (c.deviceIds?.length ?? 0) + tr(' 点', ' points'),
           'mep-circuit',c.id)).join('') + '</div>' : note(tr('添加电气点位后可预览回路。', 'Add electrical devices to preview circuit assignments.')));
@@ -375,15 +486,17 @@
     $('#mepHint').hidden = !(edit && hint);
     document.body.classList.toggle('mep-draw', Boolean(edit && tool));
     if ((!edit && !preview) || !mep()){ group.replaceChildren(); return; }
-    const snapshot = preview ?? {plan:plan(),state:state()};
+    const candidate = !preview && routePreview();
+    const snapshot = preview ?? {plan:candidate?.previewPlan ?? plan(),state:state()};
     const data = snapshot.state.mep;
     if (!data){ group.replaceChildren(); return; }
     const scale = Math.max(.012,view.s);
-    const devices = proposal?.kind === 'circuits' && !preview
-      ? model.projectedDevices({...data,devices:proposal.value.devices}, snapshot.plan, snapshot.state)
+    const draftCircuits = !preview && proposedCircuits();
+    const devices = candidate ? model.projectedDevices(candidate.previewMep,snapshot.plan,snapshot.state) : draftCircuits
+      ? model.projectedDevices({...data,devices:draftCircuits.devices}, snapshot.plan, snapshot.state)
       : model.projectedDevices(data,snapshot.plan,snapshot.state);
-    const candidateIds = new Set(proposal?.kind === 'routes' && !preview ? proposal.value.generatedRunIds : []);
-    const runs = candidateIds.size ? proposal.value.runs : data.runs;
+    const candidateIds = new Set(candidate?.value.generatedRunIds ?? []);
+    const runs = candidate?.value.runs ?? data.runs;
     const overlay = [];
     if (changedBase){
       for (const room of snapshot.plan.rooms){
@@ -409,7 +522,7 @@
     }
     overlay.push(...devices.filter(device => filters[runSystem(device.system)]).map(device => {
       if (dragPreview?.deviceId === device.id) device = {...device,...dragPreview};
-      return deviceMarkup(device,scale,Boolean(preview));
+      return deviceMarkup(device,scale,Boolean(preview || candidate && !deviceById(device.id)));
     }));
     if (edit && filters.findings && !preview){
       findings().forEach((item, index) => {
@@ -456,7 +569,7 @@
     const room = pointLocation(device).room;
     const anchor = raw.placement;
     const linked = Boolean(raw.furnitureId);
-    const needsSite = ['panel','stack','mainValve','waterMeter'].includes(device.kind);
+    const needsSite = siteCheckKinds.has(device.kind) || (connectionKinds.has(device.kind) && raw.pending);
     const waterPorts = model.ports(device).filter(port=>['cold','hot','drain'].includes(port.medium));
     const disabled = isDraft() ? ' disabled' : '';
     const circuits = mep().circuits.filter(circuit => device.system === 'weak'
@@ -693,8 +806,7 @@
     const raw = current?.kind === 'mep-device' ? deviceById(current.id) : null;
     const device = raw && allDevices().find(device => device.id === raw.id);
     const run = current?.kind === 'mep-run' && runById(current.id);
-    const proposed = current?.kind === 'mep-circuit' && proposal?.kind === 'circuits'
-      ? proposal.value.circuits.find(circuit => circuit.id === current.id) : null;
+    const proposed = current?.kind === 'mep-circuit' && proposedCircuits()?.circuits.find(circuit => circuit.id === current.id);
     const circuit = proposed || (current?.kind === 'mep-circuit' && circuitById(current.id));
     const room = current?.kind === 'room' && plan().rooms.find(room => room.id === current.id);
     let content;
@@ -770,27 +882,27 @@
     return {item,nextPlan};
   }
 
-  function commitPlacement(candidate, existingId = null){
+  function commitPlacement(candidate, existingId = null, openPane = false){
     const {item,nextPlan} = candidate;
     if (mutate(data => {
       if (Object.keys(nextPlan.wallMountIds).length) plan().wallMountIds = nextPlan.wallMountIds;
       if (!existingId) data.devices.push(item);
       else data.devices[data.devices.findIndex(row => row.id === existingId)] = item;
     })) {
-      select('mep-device',item.id);
+      select('mep-device',item.id,null,openPane);
       return item;
     }
     return null;
   }
 
   function placeAt(kind,x,y){
-    if (!catalog.devices[kind] || catalog.devices[kind].linkOnly || isDraft()) return null;
+    if (!canPlace() || !catalog.devices[kind] || catalog.devices[kind].linkOnly) return null;
     try {
-      const pending = ['panel','stack','mainValve','waterMeter'].includes(kind);
-      const candidate = placeCandidate(kind,world({x,y}),{id:id('md'), ...(pending ? {pending:true} : {})});
+      const isConnection = connectionKinds.has(kind);
+      const candidate = placeCandidate(kind,world({x,y}),{id:id('md'), ...(isConnection ? {pending:true} : {})});
       clearTool();
       panelPage=null;
-      const device = commitPlacement(candidate);
+      const device = commitPlacement(candidate,null,isConnection);
       if (device) toast(tr('已放置 ', 'Placed ') + deviceLabel(device));
       return device;
     } catch (error) { toast(error.message); render(); return null; }
@@ -975,22 +1087,55 @@
       toast(tr('已确认该管段的路径。','Run geometry reviewed.'));
   }
 
-  async function generate(kind){
-    if (!hasPlan() || isDraft()) return;
+  function calculateProposal(kind){
     const network = App.mepNetwork;
-    if (!network) return;
+    const saved = mep();
+    const revision = App.store.revision, before = App.store.snap();
+    const suggested = kind === 'circuits' || !saved.circuits.length ? network.suggestCircuits(saved,plan(),state()) : null;
+    if (kind === 'circuits') return {kind,revision,before,value:suggested};
+    const circuitDraft = suggested?.circuits.length ? suggested : null;
+    const estimate = network.estimateDrawingSupply(saved,plan(),state());
+    const previewPlan = estimate?.plan ?? plan();
+    const devicePatches = new Map(estimate?.devices.filter(device=>estimate.estimatedIds.has(device.id)).map(device=>[device.id,device]));
+    const routeMep = {...saved,...circuitDraft};
+    const savedIds = new Set(routeMep.devices.map(device=>device.id));
+    const withEstimate = ids => [
+      ...routeMep.devices.map(device=>ids.has(device.id) ? {...device,...devicePatches.get(device.id)} : device),
+      ...[...ids].filter(id=>!savedIds.has(id)).map(id=>devicePatches.get(id)),
+    ];
+    const value = network.generateRoutes({...routeMep,devices:withEstimate(new Set(devicePatches.keys()))},previewPlan,state());
+    const usedIds = new Set(value.runs.flatMap(run=>[run.from?.deviceId,run.to?.deviceId]).filter(id=>devicePatches.has(id)));
+    const devices = withEstimate(usedIds);
+    const previewMep = {...routeMep,devices,runs:value.runs,nodes:value.nodes,pending:value.pending};
+    return {kind,revision,before,value,circuitDraft,previewPlan,previewMep,estimatedCount:usedIds.size};
+  }
+
+  function autoPreviewDrawingRoutes(){
+    const revision = App.store.revision;
+    if (proposal || autoPreviewRevision === revision || isDraft() || !hasPlan() || !mep().devices.length ||
+      mep().runs.length || state().mepMeta?.source !== 'drawing') return;
+    autoPreviewRevision = revision;
     try {
-      if (kind === 'routes' && !in2d()){
-        const scene = App.projects.activeSceneKey;
-        await App.io.setView('2d');
-        if (!in2d() || !active() || scene !== App.projects.activeSceneKey || isDraft()) return;
+      const candidate = calculateProposal('routes');
+      if (candidate.value.generatedRunIds.length) proposal = candidate;
+    } catch (error){ console.warn('Unable to preview routes',error); }
+  }
+
+  function generate(kind){
+    if (!hasPlan() || isDraft() || !App.mepNetwork) return;
+    try {
+      proposal = calculateProposal(kind);
+      if (kind === 'routes'){
+        autoPreviewRevision=proposal.revision;
+        if (proposal.value.generatedRunIds.length){
+          filters.runs = true;
+          if (!in2d()) App.view3d?.setLayerVisible('mepRuns',true);
+        }
       }
-      const before = App.store.snap();
-      const value = kind === 'circuits' ? network.suggestCircuits(mep(),plan(),state()) : network.generateRoutes(mep(),plan(),state());
-      if (value.generatedRunIds?.length) filters.runs = true;
-      proposal = {kind,before,value};
       clearTool();
+      App.panel.drawer('lib',true);
       render();
+      $('#mepRouteStatus')?.scrollIntoView({block:'nearest'});
     } catch (error){ toast(error.message); }
   }
 
@@ -998,16 +1143,29 @@
     const p = proposal;
     if (!p || p.before !== App.store.snap() || isDraft()) return;
     if (p.kind === 'routes' && !p.value.generatedRunIds.length) return;
+    const circuits = proposedCircuits();
     mutate(data => {
-      if (p.kind === 'circuits'){
-        data.devices=p.value.devices;
-        data.circuits=p.value.circuits;
-      } else {
+      if (circuits){
+        data.devices=circuits.devices;
+        data.circuits=circuits.circuits;
+      }
+      if (p.kind === 'routes'){
+        data.devices=p.previewMep.devices;
         data.runs=p.value.runs;
         data.nodes=p.value.nodes;
         data.pending=p.value.pending;
+        if (p.estimatedCount) plan().wallMountIds=p.previewPlan.wallMountIds;
       }
     });
+  }
+
+  function discardProposal(){
+    proposal = null;
+    const selected = selection();
+    if (selected?.kind === 'mep-circuit' && !circuitById(selected.id)){
+      App.store.ui.sel = null;
+      App.view3d?.setMepCircuit(null);
+    }
   }
 
   function pickTerminal(hitId){
@@ -1099,7 +1257,7 @@
   function endPointer(drag,cancel){
     const dragEnd=dragPreview;
     dragPreview=null;
-    if (cancel || !active() || isDraft()) { renderOverlay(); return; }
+    if (cancel || !active() || !in2d() || isDraft()) { renderOverlay(); return; }
     const {deviceId,runId,vertex,tool:action,position,issue}=drag;
     if (action === 'manual' && !drag.moved){ appendManualPoint(position,deviceId); return; }
     if (catalog.devices[action] && !drag.moved){ placeAt(action,position.x,position.y); return; }
@@ -1121,7 +1279,7 @@
 
   function key(event){
     if (event.ctrlKey || event.metaKey) return false;
-    if (event.key === 'Escape' && tool){
+    if (event.key === 'Escape' && (tool || connectionDrag)){
       event.preventDefault(); clearTool(); render(); return true;
     }
     if (event.key === 'Enter' && tool === 'manual' && !event.target.closest?.('button')){
@@ -1369,18 +1527,27 @@
     const target = event.target.closest('button');
     if (!target || target.disabled) return;
     const {mepKind,mepAction,mepSelect,mepId} = target.dataset;
-    if (mepKind){ enterInstruction(mepKind); return; }
+    if (mepKind){
+      if (event.detail && target === suppressConnectionClick) return;
+      if (canPlace()) enterInstruction(mepKind);
+      return;
+    }
     if (mepSelect){ panelPage=null; select(mepSelect,mepId,null,App.core.narrow()); return; }
     if (!mepAction) return;
     const {run,circuit}=selectedPropertyData();
     switch(mepAction){
       case 'suggest': generate('circuits'); break;
       case 'route': generate('routes'); break;
+      case 'show-runs':
+        sync3DSystem('runs',true);
+        App.view3d?.setLayerVisible('mepRuns',true);
+        break;
       case 'manual': enterInstruction('manual'); break;
       case 'finish-run': finishRun(); break;
       case 'cancel-tool': clearTool();render();break;
       case 'apply-proposal': applyProposal();break;
-      case 'discard-proposal': proposal=null;render();break;
+      case 'discard-proposal': discardProposal();render();break;
+      case 'open-connections': openConnections();break;
       case 'open-output':
       case 'open-site':
         panelPage=mepAction==='open-output'?'output':'site';
@@ -1504,12 +1671,19 @@
     App.panel.drawer('lib', true);
     $('#mepDeviceSearch').focus();
   };
+  $('#toolbarMepConnections').onclick = openConnections;
   $('#toolbarMepRun').onclick = () => $('#mepDrawRun').click();
+  if ($('#toolbarGenerateRoutes')) $('#toolbarGenerateRoutes').onclick = () => generate('routes');
   $('#toolbarMepChecks').onclick = () => {
     showChecks();
     if (!App.core.narrow()) App.panel.drawer('panel', true);
   };
   $('#mepDeviceSearch').oninput=renderCatalog;
+  $('#mepConnectionCatalog').addEventListener('pointerdown',startConnectionDrag);
+  addEventListener('pointermove',moveConnectionDrag);
+  addEventListener('pointerup',finishConnectionDrag);
+  addEventListener('pointercancel',finishConnectionDrag);
+  addEventListener('blur',clearConnectionDrag);
   $('#mepLibrary').addEventListener('click',onAction);
   $('#mepInspector').addEventListener('click',onAction);
   $('#mepChecks').addEventListener('click',onAction);
@@ -1526,8 +1700,13 @@
     }
     const system=field.dataset.mepFilter;
     if (!Object.hasOwn(filters,system)) return;
+    if (system==='runs'){
+      if (in2d()) sync3DSystem('runs',field.checked);
+      else App.view3d?.setLayerVisible('mepRuns',field.checked);
+      return;
+    }
     filters[system]=field.checked;
-    if (system!=='runs' && system!=='findings') App.view3d?.setMepSystem(system,field.checked);
+    if (system!=='findings') App.view3d?.setMepSystem(system,field.checked);
     renderOverlay();
   });
 
@@ -1536,9 +1715,12 @@
     filters[system]=visible;
     const field=$('#mepFilters').querySelector('[data-mep-filter="'+system+'"]');
     if (field) field.checked=visible;
-    if (active()) renderOverlay();
+    if (active()){
+      if (system==='runs') renderRouteStatus();
+      renderOverlay();
+    }
   }
 
-  App.mepEditor={active,open,close,render,renderOverlay,renderInspector,syncPane,showChecks,
-    startPointer,movePointer,endPointer,key,placeAt,moveDevice,select,sync3DSystem};
+  App.mepEditor={active,enterWorkspace,open,close,render,renderOverlay,renderInspector,syncPane,showChecks,routePreview,
+    startPointer,movePointer,endPointer,key,placeAt,moveDevice,select,sync3DSystem,runsVisible:()=>filters.runs};
 })();

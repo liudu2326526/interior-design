@@ -201,7 +201,6 @@ kbd{font:11px ui-monospace,Menlo,monospace;background:#f2ece2;border:1px solid v
 .seg .btn[data-view="2d"],body.m3d .seg .btn[data-view="3d"]{color:#fff}
 body.m3d .seg .btn[data-view="2d"]{color:var(--ink)}
 body.m3d .seg .pill{transform:translateX(84px)}
-body.busy .seg{pointer-events:none}
 body.m3d .only2d,body:not(.m3d) .only3d{display:none!important}
 #mep3dSystems[hidden]{display:none}
 .xray-tools .btn:disabled{opacity:.48;cursor:not-allowed}
@@ -832,6 +831,82 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
   border:1.5px solid var(--accent);border-top-color:transparent;animation:chatspin .8s linear infinite}
 .imp-review-applied{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--teal)}
 .imp-review-applied button{border:0;background:none;color:var(--accent);font:inherit;font-size:11.5px;padding:0;cursor:pointer;text-decoration:underline}
+.imp-result-scroll,.imp-result-footer,.imp-review-reference,.imp-review-reference-body{display:contents}
+.imp-review-reference > summary,.imp-review-metrics[hidden],#impReviewActions[hidden]{display:none}
+/* 项目图纸复核。上传与初次确认继续使用紧凑窗口。 */
+.imp-wrap.review-workbench{align-items:center;padding:16px}
+.review-workbench .imp-box{
+  width:min(1180px,100%);max-width:none;height:min(790px,calc(100dvh - 32px));max-height:none;
+  gap:0;overflow:hidden;padding:0
+}
+.review-workbench .imp-head{flex:none;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+.review-workbench .imp-head b{font-size:17px}
+.review-workbench .imp-head .imp-x{min-width:32px;min-height:32px;font-size:18px}
+.review-workbench #impBody:not([hidden]){display:flex;flex:1 1 auto;flex-direction:column;min-height:0;gap:0}
+.review-workbench .imp-result-scroll{
+  display:grid;flex:1 1 auto;min-height:0;padding:15px 16px 20px;overflow:auto;overscroll-behavior:contain;align-content:start;
+  align-items:start;grid-template-columns:minmax(0,1.34fr) minmax(0,1fr);gap:10px 16px;
+  grid-template-areas:"stage plan" "stage metrics" "stage activity" "stage validation" "stage mep" "stage reference"
+}
+.review-workbench .imp-plan{grid-area:plan;flex-wrap:wrap;gap:2px 8px;padding:3px 0;overflow-wrap:anywhere}
+.review-workbench .imp-review-metrics{grid-area:metrics;margin-bottom:1px}
+.review-workbench #impReview:not([hidden]){display:contents}
+.review-workbench .imp-review-stage{grid-area:stage;position:sticky;top:0;display:grid;min-width:0;gap:9px;padding:10px;
+  border:1px solid var(--line);border-radius:11px;background:#fff}
+.review-workbench .imp-review-stage .imp-review-map svg{height:clamp(210px,52dvh,490px)}
+.review-workbench .imp-review-expand{min-height:32px;border-radius:7px;color:var(--ink);background:var(--panel)}
+.review-workbench .imp-review-activity{grid-area:activity;display:grid;gap:6px;min-width:0}
+.review-workbench .imp-review-summary,.review-workbench .imp-review-issues{max-height:none;overflow:visible}
+.review-workbench #impSourceValidation{grid-area:validation}
+.review-workbench #impMepDetails{grid-area:mep;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.review-workbench .imp-review-reference{grid-area:reference;display:block}
+.review-workbench .imp-review-reference > summary{display:list-item;color:var(--ink);cursor:pointer}
+.review-workbench .imp-review-reference-body{display:grid;gap:9px;padding-top:8px}
+.review-workbench .imp-result-footer{display:block;flex:none;padding:10px 16px;border-top:1px solid var(--line);background:var(--panel)}
+.review-workbench .imp-result-footer .imp-foot{margin:0}
+.review-workbench #impReviewActions{min-width:0}
+.review-workbench #impReviewActions .imp-review-retry{width:auto;padding:5px 8px;border:1px solid var(--line);border-radius:6px;
+  color:var(--ink);text-decoration:none;background:#fff}
+.review-workbench #impReviewActions .btn{white-space:normal;text-align:center}
+.review-workbench .imp-err{margin:0 16px 10px}
+.imp-review-metrics h3,.review-workbench #impSourceValidation h3{margin:0;color:var(--ink);font-size:13px;line-height:1.4}
+.imp-review-metrics p{margin:4px 0 0;color:var(--muted);font-size:12px}
+.imp-review-metric-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:6px}
+.imp-review-metric-values span{min-width:0;padding:6px 8px;background:#f8f1e8;border-radius:7px;color:#6d513e;font-size:12px}
+.imp-review-metric-values b{color:var(--ink);font-size:19px;font-variant-numeric:tabular-nums}
+.imp-review-metrics .imp-review-counts{color:var(--ink);font-weight:600}
+.review-workbench .imp-source-validation{gap:6px;padding:10px 12px;font-size:12px}
+.review-workbench .imp-check-items{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.imp-check-item{display:grid;gap:5px;padding:7px 8px;background:var(--paper);border-radius:7px}
+.imp-check-heading{display:flex;align-items:baseline;justify-content:space-between;gap:6px}
+.imp-check-heading b{min-width:0}
+.imp-check-heading span{flex:none;color:var(--accent);font-size:11px;font-weight:600}
+.imp-check-item[data-status="mismatch"] .imp-check-heading span{color:#8e2f22}
+.imp-check-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;margin:0}
+.imp-check-values :is(dt,dd){margin:0}
+.imp-check-values dd{color:var(--ink);font-variant-numeric:tabular-nums}
+.imp-check-item details{min-width:0}
+.imp-check-item details > div{border-inline-start:2px solid var(--line);padding:3px 0 1px 7px}
+.imp-check-item details > div p + p{margin-top:3px}
+.imp-check-location span{margin-inline-end:5px;color:var(--ink)}
+.imp-check-more > .imp-check-items{margin-top:5px}
+@media (max-width:820px){
+  .review-workbench .imp-result-scroll{
+    grid-template-columns:minmax(0,1fr);gap:9px;
+    grid-template-areas:"plan" "metrics" "stage" "activity" "validation" "mep" "reference"
+  }
+  .review-workbench .imp-review-stage{position:static}
+  .review-workbench .imp-review-stage .imp-review-map svg{height:clamp(190px,31dvh,290px)}
+}
+@media (max-width:520px){
+  .imp-wrap.review-workbench{padding:6px}
+  .review-workbench .imp-box{height:calc(100dvh - 12px);border-radius:10px}
+  .review-workbench :is(.imp-head,.imp-result-scroll,.imp-result-footer){padding-inline:10px}
+  .review-workbench .imp-head{padding-block:8px}
+  .review-workbench .imp-result-footer{padding-block:7px}
+  .review-workbench .imp-review-stage{padding:7px}
+  .review-workbench .imp-result-footer .imp-foot{gap:4px}
+}
 @media (max-width:520px){
   .imp-review-seg{width:100%}
   .imp-review-seg button{flex:1}
@@ -909,6 +984,10 @@ body.mep-draw #plan{cursor:crosshair}
 .mep-section{padding:10px 0;border-bottom:1px solid var(--line)}
 .mep-section:first-child{padding-top:0}
 #mepDraftSource{margin:7px 0 10px}
+.mep-route-status{margin:8px 0 10px}
+.mep-route-status .mep-card{padding:9px;background:var(--paper,#fff)}
+.mep-route-status .mep-actions{margin-top:7px}
+.mep-route-legend{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:6px;font-size:12px;color:var(--muted)}
 .mep-note{margin:5px 0;color:var(--muted);font-size:12px;line-height:1.5}
 .mep-actions,.mep-filters{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
 .mep-actions .btn,.mep-filters .btn{border:1px solid var(--line);white-space:normal}
@@ -926,6 +1005,10 @@ body.mep-draw #plan{cursor:crosshair}
 .mep-catalog-grid .btn.on{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
 .mep-catalog-grid .btn small{color:var(--muted)}
 .mep-catalog-name{display:flex;gap:5px;align-items:center}
+#mepConnections [data-mep-connection]{touch-action:pan-y;cursor:grab;user-select:none}
+#mepConnections [data-mep-connection]:disabled{cursor:default}
+.mep-connection-ghost{position:fixed;z-index:30;pointer-events:none;transform:translate(12px,-100%);padding:5px 8px;
+  border:1px solid var(--accent);border-radius:6px;background:#fffaf4;color:var(--ink);font-size:12px;box-shadow:0 2px 8px #291c1429}
 .mep-list{display:grid;gap:4px}
 .mep-list button{display:flex;justify-content:space-between;gap:4px;text-align:start;white-space:normal;width:100%;
   border:1px solid var(--line);overflow-wrap:anywhere}
@@ -1023,7 +1106,10 @@ body.m3d #viewSeg .pill{transform:translateX(calc(var(--view-button-width) + 2px
 #toolbarMore[aria-expanded="true"] + #toolbarOptions .toolbar-preferences{display:flex}
 #toolbarCommands{padding-block:2px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-inline:contain}
 #toolbarCommands .grp{flex:none}
-#toolbarCeilingCommands,#toolbarMepCommands{display:none}
+#toolbarCeilingCommands,#toolbarMepCommands,#toolbarMepRouting{display:none}
+body[data-workspace="mep"] #toolbarMepRouting{display:flex}
+#toolbarGenerateRoutes{background:var(--accent-soft);color:var(--ink)}
+#toolbarGenerateRoutes:hover{background:var(--accent);color:#fff}
 #toolbarCeilingRoomName{max-width:min(160px,18vw);padding-inline:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
 body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"] #toolbarMepCommands{display:flex}
 .toolbar-display{justify-content:end}
@@ -1188,6 +1274,9 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
     </div>
     <div class="toolbar-secondary">
       <div id="toolbarCommands">
+        <div class="grp" id="toolbarMepRouting">
+          <button class="btn" id="toolbarGenerateRoutes" type="button" aria-controls="mepRouteStatus" data-en="Generate routes">生成管线</button>
+        </div>
         <div class="grp only2d" id="tools">
           <button class="btn on" data-tool="select" title="选择 / 移动 (V)" data-en-title="Select / Move (V)" data-en="Select">选择</button>
           <button class="btn" data-tool="measure" title="测量 (M)" data-en-title="Measure (M)" data-en="Measure">测量</button>
@@ -1201,6 +1290,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
         </div>
         <div class="grp only2d" id="toolbarMepCommands">
           <button class="btn" id="toolbarMepDevices" type="button" data-en="Devices">点位</button>
+          <button class="btn" id="toolbarMepConnections" type="button" aria-controls="mepConnections" data-en="Connection points">接入点</button>
           <button class="btn" id="toolbarMepRun" type="button" data-en="Draw pipes">手绘管线</button>
           <button class="btn" id="toolbarMepChecks" type="button" data-en="Checks">校核</button>
         </div>
@@ -1298,12 +1388,18 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
     <section id="mepLibrary" aria-labelledby="mepLibraryTitle" hidden>
       <section class="mep-section">
         <h3 id="mepLibraryTitle" data-en="MEP design">水电设计</h3>
+        <div id="mepRouteStatus" class="mep-route-status" hidden></div>
         <div id="mepDraftSource" class="mep-source-details" hidden></div>
         <div id="mepFilters" class="mep-filters"></div>
       </section>
+      <section id="mepConnections" class="mep-section only2d" aria-labelledby="mepConnectionsTitle" tabindex="-1">
+        <h4 id="mepConnectionsTitle" data-en="Connection points">接入点</h4>
+        <p class="mep-note" data-en="Choose a point and click its on-site location on the plan, or drag it there.">按现场位置补录。选中后点击平面图落点，也可拖入平面图。</p>
+        <div id="mepConnectionCatalog" class="mep-catalog-grid"></div>
+      </section>
       <section class="mep-section only2d">
         <h4 data-en="Place a device">放置设备</h4>
-        <input id="mepDeviceSearch" type="search" aria-label="搜索水电设备" aria-controls="mepCatalog" placeholder="搜索水电设备" autocomplete="off">
+        <input id="mepDeviceSearch" type="search" aria-label="搜索普通点位" aria-controls="mepCatalog" placeholder="搜索普通点位" autocomplete="off">
         <div id="mepCatalog"></div>
       </section>
       <section id="mepCommands" class="mep-section"></section>
@@ -1582,25 +1678,37 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
     </div>
 
     <div id="impBody" hidden>
-      <div class="imp-plan"><span id="impPlanName"></span><small id="impPlanSrc"></small></div>
-      <section class="imp-source-validation" id="impSourceValidation" aria-labelledby="impSourceValidationTitle" hidden></section>
-      <div class="mep-source-details" id="impMepDetails" hidden></div>
-      <div class="imp-review" id="impReview" hidden></div>
-      <div class="imp-stats" id="impStats"></div>
-      <div class="imp-window-checks" id="impWindowChecks" role="status" hidden></div>
-      <div class="imp-ceiling-details" id="impReviewCeilingMeta" role="status" hidden></div>
-      <div class="imp-room-review">
-        <div class="form"><label class="full"><span id="impRoomReviewLabel"></span><select id="impRoomReview"></select></label></div>
-        <div class="imp-review-seg" id="impRoomLayer" role="group" hidden></div>
-        <svg id="impRoomDrawing" role="img"></svg>
-        <div class="imp-ceiling-details" id="impRoomCeiling" hidden></div>
+      <div class="imp-result-scroll">
+        <div class="imp-plan"><span id="impPlanName"></span><small id="impPlanSrc"></small></div>
+        <section class="imp-review-metrics" id="impReviewMetrics" hidden></section>
+        <section class="imp-source-validation" id="impSourceValidation" aria-labelledby="impSourceValidationTitle" hidden></section>
+        <div class="mep-source-details" id="impMepDetails" hidden></div>
+        <div class="imp-review" id="impReview" hidden></div>
+        <details class="imp-review-reference" id="impReviewReference" open>
+          <summary data-en="Floor plan details and other checks">户型详情与其他待核项</summary>
+          <div class="imp-review-reference-body">
+            <div class="imp-stats" id="impStats"></div>
+            <div class="imp-window-checks" id="impWindowChecks" role="status" hidden></div>
+            <div class="imp-ceiling-details" id="impReviewCeilingMeta" role="status" hidden></div>
+            <div class="imp-room-review">
+              <div class="form"><label class="full"><span id="impRoomReviewLabel"></span><select id="impRoomReview"></select></label></div>
+              <div class="imp-review-seg" id="impRoomLayer" role="group" hidden></div>
+              <svg id="impRoomDrawing" role="img"></svg>
+              <div class="imp-ceiling-details" id="impRoomCeiling" hidden></div>
+            </div>
+            <ul class="imp-rooms" id="impRooms"></ul>
+            <div class="imp-exp" id="impExp"></div>
+          </div>
+        </details>
       </div>
-      <ul class="imp-rooms" id="impRooms"></ul>
-      <div class="imp-exp" id="impExp"></div>
-      <p class="imp-sub" id="impResultHint">打开后会切换到这份新方案，当前项目会保存在「项目」列表中。</p>
-      <div class="imp-foot"><span class="spacer"></span>
-        <button class="btn" id="impCancelApply" type="button">关闭</button>
-        <button class="btn primary" id="impApply" type="button">打开新项目</button>
+      <div class="imp-result-footer">
+        <p class="imp-sub" id="impResultHint">打开后会切换到这份新方案，当前项目会保存在「项目」列表中。</p>
+        <div class="imp-foot">
+          <span class="spacer"></span>
+          <button class="btn" id="impCancelApply" type="button">关闭</button>
+          <div id="impReviewActions" class="imp-review-foot" hidden></div>
+          <button class="btn primary" id="impApply" type="button">打开新项目</button>
+        </div>
       </div>
     </div>
 
@@ -1701,7 +1809,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/mep-catalog.js"></script>
 <script src="./js/mep-placement.js?v=2"></script>
 <script src="./js/mep-model.js?v=2"></script>
-<script src="./js/mep-network.js?v=3"></script>
+<script src="./js/mep-network.js?v=6"></script>
 <script src="./js/mep-rules.js"></script>
 <script src="./js/store.js?v=10"></script>
 <script src="./js/dimension-calibration.js?v=6"></script>
@@ -1710,11 +1818,11 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/furniture-placement-ui.js?v=4"></script>
 <script src="./js/wall-design.js?v=2"></script>
 <script src="./js/panel.js?v=20"></script>
-<script src="./js/interact.js?v=27"></script>
-<script src="./js/ceiling-editor.js?v=11"></script>
-<script src="./js/io.js?v=19"></script>
+<script src="./js/interact.js?v=28"></script>
+<script src="./js/ceiling-editor.js?v=13"></script>
+<script src="./js/io.js?v=21"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
-<script src="./js/import.js?v=14"></script>
+<script src="./js/import.js?v=16"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
 <script src="./js/assistant.js?v=15"></script>
 <script src="./js/schemes-compare.js?v=3"></script>
@@ -1722,7 +1830,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/projects.js?v=17"></script>
 <script src="./js/tour.js?v=4"></script>
 <script src="./js/view3d-models.js?v=7"></script>
-<script src="./js/view3d.js?v=29"></script>
-<script src="./js/mep-editor.js?v=8"></script>
+<script src="./js/view3d.js?v=32"></script>
+<script src="./js/mep-editor.js?v=13"></script>
 </body>
 </html>

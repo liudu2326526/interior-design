@@ -4,6 +4,9 @@
   const EPS = .001, STEP = 100, MIN_BEND_COST = 300;
   const electrical = new Set(['power', 'lighting']);
   const water = new Set(['supplyCold', 'supplyHot', 'drain']);
+  const supplySources = {cold:['waterMeter','mainValve'],hot:['heaterElec','heaterGas']};
+  const fixtureSupply = {vanity:['tapCold','tapHot'],toilet:['toiletInlet'],ksink:['tapCold','tapHot'],
+    shower:['showerValve'],bathtub:['tapCold','tapHot']};
   const designDefaults = {
     lighting: [1.5, 10, false], socketGeneral: [2.5, 16, true],
     kitchen: [4, 25, true], bathroom: [4, 20, true], ac: [4, 25, true],
@@ -633,6 +636,89 @@
     return {runs,nodes:[...keptNodes,...nodes]};
   }
 
+  function estimateDrawingSupply(mep,plan,state={}){
+    const meta=state.mepMeta;
+    if(meta?.source!=='drawing' || !meta.evidence?.length || mep.runs.some(run=>water.has(run.system))) return null;
+    const catalog=globalThis.MepCatalog.devices, placement=globalThis.MepPlacement;
+    const proven=new Set(meta.evidence.map(item=>item.objectId));
+    const projected=devicesIn(mep,plan,state);
+    const sources=new Map();
+    const available=new Set();
+    for(const [medium,kinds] of Object.entries(supplySources)){
+      const host=projected.find(device=>kinds.includes(device.kind) && !device.placementInvalid &&
+        (globalThis.MepModel.ports(device).some(port=>port.medium===medium) || proven.has(device.id) && device.ports?.length===0));
+      if(!host) continue;
+      available.add(medium);
+      if(host.ports?.length===0){
+        const ports=catalog[host.kind].ports.filter(port=>port.medium===medium || medium==='hot' && port.medium==='cold');
+        sources.set(host.id,ports.map(port=>({...port,confirmed:false})));
+      }
+    }
+    if(!available.size) return null;
+
+    const draftPlan={...plan,wallMountIds:{...plan.wallMountIds}};
+    const draftDevices=mep.devices.map(device=>sources.has(device.id) ? {...device,pending:true,ports:sources.get(device.id)} : device);
+    const occupied=projected.slice();
+    const add=[];
+    const walls=plan.walls.map(placement.wallGeometry);
+    for(const fixture of state.furniture || []){
+      if(!Object.hasOwn(fixtureSupply,fixture.type) || ![fixture.cx,fixture.cy].every(Number.isFinite)) continue;
+      const room=placement.roomAt(plan,fixture.cx,fixture.cy);
+      if(!room || room.outdoor || !['kitchen','bathroom'].includes(roomKind(room))) continue;
+      for(const kind of fixtureSupply[fixture.type]){
+        const definition=catalog[kind];
+        const ports=definition.ports.filter(port=>available.has(port.medium));
+        if(!ports.length) continue;
+        const maxDistance=Math.max(fixture.w || 0,fixture.d || 0)/2 + 500;
+        const elevation=mep.settings?.defaults?.[kind] ?? (roomKind(room)==='kitchen' ? 1100 : definition.elevation);
+        const candidates=[];
+        for(const [index,wall] of walls.entries()){
+          if(!wall || wall.length<definition.width) continue;
+          const key='w'+index;
+          if(state.demolished?.includes(key)) continue;
+          const station=wall.project(fixture.cx,fixture.cy), half=definition.width/2;
+          for(const offset of [0,-180,180,-360,360]){
+            const along=Math.min(wall.length-half,Math.max(half,station+offset)), frame=wall.at(along);
+            for(const side of [1,-1]){
+              const face=side*(wall.thickness+definition.depth)/2;
+              const x=frame.x-frame.uy*face,y=frame.y+frame.ux*face;
+              const distance=Math.hypot(x-fixture.cx,y-fixture.cy);
+              if(distance<=maxDistance && placement.roomAt(plan,x,y)?.id===room.id) candidates.push({key,side,x,y,distance});
+            }
+          }
+        }
+        candidates.sort((a,b)=>a.distance-b.distance);
+        const deviceId='fixture-water-'+hash(JSON.stringify([fixture.id,kind,room.id,fixture.cx,fixture.cy]));
+        if(occupied.some(other=>other.id===deviceId || other.roomId===room.id && other.kind===kind &&
+          Math.hypot(other.x-fixture.cx,other.y-fixture.cy)<=maxDistance)) continue;
+        for(const candidate of candidates){
+          const {key,side,x,y}=candidate;
+          const present=draftPlan.wallMountIds[key];
+          let hostId=present || 'wall-estimated-water-'+key;
+          for(let i=1;!present && Object.values(draftPlan.wallMountIds).includes(hostId);i++) hostId='wall-estimated-water-'+key+'-'+i;
+          draftPlan.wallMountIds[key]=hostId;
+          let item;
+          try {
+            item=placement.place(draftPlan,state,{id:deviceId,kind,x,y,elevation,
+              name:(fixture.name || room.name)+' · '+definition.name,source:'ai',pending:true,
+              note:'根据图中洁具估算的供水点位，位置、标高与管径待核。',
+              placement:{kind:'wall',hostId,side},ports:ports.map(port=>({...port,confirmed:false}))});
+          } catch { /* Try another wall face if an opening blocks this outlet. */ }
+          const blocks=item && occupied.some(other=>other.placement?.hostId===hostId && other.placement.side===side &&
+            Math.abs(other.elevation-elevation)<90 && Math.abs(other.placement.along-item.placement.along)<105);
+          if(item?.roomId===room.id && !blocks){
+            occupied.push(item);
+            add.push(item);
+            break;
+          }
+          if(!present) delete draftPlan.wallMountIds[key];
+        }
+      }
+    }
+    if(!add.length && !sources.size) return null;
+    return {plan:draftPlan,devices:[...draftDevices,...add],estimatedIds:new Set([...sources.keys(),...add.map(device=>device.id)])};
+  }
+
   function generateRoutes(mep,plan,state={}){
     const devices=devicesIn(mep,plan,state);
     const byId=new Map(devices.map(d=>[d.id,d]));
@@ -745,21 +831,29 @@
         if(connect(bestFrom,bestTo,args)) connected.push(bestTo);
       }
     }
-    const choosePanel=kind=>devices.find(d=>d.kind===kind&&!d.pending) || devices.find(d=>d.kind===kind);
+    const choosePanel=(kind,accept=()=>true)=>devices.find(d=>d.kind===kind&&!d.pending&&accept(d)) || devices.find(d=>d.kind===kind&&accept(d));
     for(const circuit of mep.circuits || []){
       if(circuit.stale || !circuit.deviceIds.length) continue;
-      const panelKind=circuit.kind==='weak'?'weakPanel':'panel';
-      const panel=circuit.panelId ? devices.find(d=>d.id===circuit.panelId&&d.kind===panelKind) : choosePanel(panelKind);
-      const system=circuit.kind==='weak'?'weak':circuit.kind==='lighting'?'lighting':'power';
-      const medium=circuit.kind==='weak'?'control':'wireL';
+      const weak=circuit.kind==='weak';
+      const panelKind=weak?'weakPanel':'panel';
+      const panelLabel=weak?'弱电箱':'户内配电箱';
+      const system=weak?'weak':circuit.kind==='lighting'?'lighting':'power';
+      const medium=weak?'control':'wireL';
       const memberIds=circuit.deviceIds, members=memberIds.map(id=>byId.get(id)).filter(Boolean);
-      const terminalFor=d=>terminal(d,medium) || (circuit.kind==='weak'?terminal(d):null);
-      const root=terminalFor(panel);
+      const terminalFor=d=>terminal(d,medium) || (weak?terminal(d):null);
+      const usablePanel=d=>!d.placementInvalid&&terminalFor(d);
+      const panel=circuit.panelId ? devices.find(d=>d.id===circuit.panelId&&d.kind===panelKind)
+        : choosePanel(panelKind,usablePanel) || choosePanel(panelKind);
+      const root=panel && usablePanel(panel);
       if(!root){
-        issue(circuit.kind==='weak'?'缺少已定位的弱电箱':'缺少已定位的户内配电箱',
-          {kind:'panel',at:members[0],deviceIds:memberIds,permanent:true});
+        if(!panel){
+          issue('缺少已定位的'+panelLabel,{kind:'panel',at:members[0],deviceIds:memberIds,permanent:true});
+        } else {
+          issue(panel.placementInvalid?panelLabel+'位置待重新定位':panelLabel+'已定位，缺少可用接线端口',
+            {kind:'panel',at:panel,deviceIds:[panel.id],permanent:true});
+        }
         if(system!=='lighting') continue;
-      } else if(panel.pending) issue('配电箱位置和接线端口待现场确认',{kind:'panel',at:root.at,deviceIds:[panel.id],permanent:true});
+      } else if(panel.pending) issue(panelLabel+'位置和接线端口待现场确认',{kind:'panel',at:root.at,deviceIds:[panel.id],permanent:true});
       const common={system,kind:'conduit',mode:circuit.routeMode,diameter:circuit.conduit?.diameter || 20,
         outerDiameter:circuit.conduit?.outerDiameter,material:circuit.conduit?.material || 'PVC',circuit};
       if(system==='weak'){
@@ -809,7 +903,8 @@
 
     const waterPorts=(medium,sourceKinds)=>{
       const choices=sourceKinds.flatMap(kind=>devices.filter(d=>d.kind===kind));
-      const source=choices.find(d=>!d.pending) || choices[0];
+      const usable=choices.filter(device=>!device.placementInvalid && terminal(device,medium));
+      const source=usable.find(d=>!d.pending) || usable[0];
       const root=terminal(source,medium), targets=[];
       for(const d of devices){
         if(sourceKinds.includes(d.kind) || !ports(d).some(p=>p.medium===medium)) continue;
@@ -848,6 +943,9 @@
       }
     }
     const stacks=devices.filter(d=>d.kind==='stack').map(d=>terminal(d,'drain',{input:true})).filter(Boolean);
+    for(const stack of devices.filter(device=>device.kind==='stack' && !terminal(device,'drain',{input:true}))){
+      issue('排水立管已定位，接入口标高待现场测量',{kind:'riser',permanent:true,at:stack,deviceIds:[stack.id]});
+    }
     for(const d of devices.filter(d=>d.system==='drain'&&d.kind!=='stack')){
       const from=terminal(d,'drain');
       if(!from) continue;
@@ -1013,7 +1111,7 @@
       ...(priced.length?{totalPrice:priced.reduce((sum,row)=>sum+row.subtotal,0)}:{})};
   }
 
-  const api=Object.freeze({suggestCircuits,generateRoutes,routeBetween,validateRoute,runLength,takeoff,roomKind});
+  const api=Object.freeze({suggestCircuits,generateRoutes,estimateDrawingSupply,routeBetween,validateRoute,runLength,takeoff,roomKind});
   globalThis.MepNetwork=api;
   if(globalThis.App) globalThis.App.mepNetwork=api;
 })();
