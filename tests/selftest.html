@@ -1925,6 +1925,19 @@ async function main(){
       click(route);
       click(apply);
       assert(JSON.stringify(S.getState().mep.circuits)===existingCircuits,'生成管线覆盖了已有回路设定');
+      const withoutFeeder = store.snap();
+      click('#mepRouteStatus [data-mep-action="open-lighting-panel"]');
+      assert($('#mepInspector [data-mep-action="add-reference-board-ports"]') && store.snap()===withoutFeeder,
+        '既有方案的空配电箱端口缺少可达入口，或在查看时已修改方案');
+      click('#mepInspector [data-mep-action="add-reference-board-ports"]');
+      const board = S.getState().mep.devices.find(d=>d.id==='drawn-board');
+      assert(board?.pending && board.ports.length===3 && board.ports.every(port=>port.confirmed===false),
+        '配电箱参考端口被误作现场确认');
+      click(route);
+      assert(mepEditor.routePreview().value.runs.some(run=>run.pending &&
+        [run.from?.deviceId,run.to?.deviceId].includes(board.id)), '补录参考端口后仍没有照明主线候选');
+      S.undo();
+      assert(store.snap()===withoutFeeder,'撤销未恢复原来的空端口和照明管段');
     } finally {
       await io.setView('2d');
       mepEditor.close();
@@ -1933,7 +1946,7 @@ async function main(){
       store.redoStack.splice(0,store.redoStack.length,...redo);
       S.renderAll();
     }
-    return '一键照明预览、3D 保留视图和草案、取消无写入、统一撤销，保留既有回路和手绘管段';
+    return '一键照明预览、3D 保留视图和草案、配电箱补录后预览主线，保留既有回路和手绘管段';
   });
 
   await check('workspace.specialistFurnitureAndLighting', async () => {
@@ -2068,6 +2081,52 @@ async function main(){
       store.afterHistory();
     }
     return '专项视图过滤普通家具，保留建筑构件、天花光源与水电管段';
+  });
+
+  await check('workspace.ceilingNightLighting', async () => {
+    const w = win(), S = studio(), doc = w.document;
+    const {store,io,ceilingEditor,view3d} = w.App;
+    const before = store.snap(), undo = [...store.undoStack], redo = [...store.redoStack];
+    const night = doc.querySelector('#toggles3d [data-t="night"]');
+    const furniture = Array.from({length:9}, (_,i) => ({
+      type:'downlight',name:'回归筒灯 ' + i,cx:700+(i%3)*850,cy:700+Math.floor(i/3)*1000,
+      w:90,d:90,rot:0,ceiling:{roomId:'west'},
+    })).concat([
+      {type:'pendant',cx:3900,cy:1300,w:400,d:400,rot:0,ceiling:{roomId:'east',hang:480}},
+      {type:'linear',cx:4700,cy:2400,w:900,d:45,rot:0,ceiling:{roomId:'east'}},
+      {type:'downlight',cx:5000,cy:3100,w:90,d:90,rot:0,ceiling:{roomId:'east',intensity:0}},
+    ]);
+    try {
+      assert(S.applyPlan(dimensionFixture(S.getPlan()), {freshState:true,clearFurniture:true,furniture}).ok,
+        '夜景测试底图未载入');
+      const items = S.getState().furniture;
+      const enabled = items.filter(item=>item.ceiling?.intensity!==0).map(item=>item.id);
+      const disabled = items.find(item=>item.ceiling?.intensity===0)?.id;
+      assert(enabled.length===11 && disabled, '夜景测试灯具未成功导入');
+      await ceilingEditor.open('west');
+      await io.setView('3d');
+      assert(view3d.lightingDiagnostics().visibleIndicators.length===0, '白天显示了夜景灯光标记');
+      night.click();
+      const lit = view3d.lightingDiagnostics();
+      assert(enabled.every(id=>lit.assigned.some(site=>site.fixtureId===id && site.intensity>0)),
+        '混合灯具场景有设计灯具未分配夜景照明');
+      assert(enabled.every(id=>lit.visibleIndicators.includes(id)) && !lit.visibleIndicators.includes(disabled),
+        '鸟瞰标记未区分点亮和关闭的灯具');
+      assert(lit.assigned.every(site=>site.fixtureId!==disabled), '亮度为零的灯具仍在照明');
+      night.click();
+      const day = view3d.lightingDiagnostics();
+      assert(!day.assigned.length && !day.visibleIndicators.length,'退出夜景后仍有夜景光源或标记');
+    } finally {
+      if (view3d.lightingDiagnostics().night) night.click();
+      if (S.is3D()) await io.setView('2d');
+      ceilingEditor.close();
+      store.restore(before);
+      store.ui.sel = null;
+      store.undoStack.splice(0,Infinity,...undo);
+      store.redoStack.splice(0,Infinity,...redo);
+      store.afterHistory();
+    }
+    return '混合天花灯具逐盏发光，鸟瞰有状态标记，亮度为零和白天状态正确';
   });
 
   await check('mep.transparencyAndModuleVisibility', async () => {

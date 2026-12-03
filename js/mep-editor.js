@@ -80,6 +80,7 @@
   const fields = content => '<div class="mep-fields">' + content + '</div>';
   const swatch = system => '<i class="mep-swatch" aria-hidden="true" style="--system-color:' + color(system) + '"></i>';
   const checked = value => value ? ' checked' : '';
+  const hasPowerTerminal = device => model.ports(device).some(port=>port.medium==='wireL');
   const hasPlan = () => plan().rooms.some(room => !room.outdoor);
   const canPlace = () => active() && in2d() && hasPlan() && !isDraft();
   const proposedCircuits = () => proposal?.kind === 'circuits' ? proposal.value : proposal?.circuitDraft;
@@ -299,6 +300,7 @@
     const generatedCount = p.generatedRunIds?.length ?? 0;
     const empty = routes && !generatedCount;
     const reasons = [...new Set((p.findings || []).map(item => item.message || item.title).filter(Boolean))];
+    const unassignedLights = (p.findings || []).filter(item=>item.code==='I-LIGHTING-UNASSIGNED').length;
     const circuitCount = routes ? proposal.circuitDraft?.circuits.length ?? 0 : 0;
     const breakdown = new Map();
     if (generatedCount){
@@ -316,7 +318,7 @@
         circuitCount + ' circuits were tested. Review the connection conditions or inspect the circuit suggestions.')
       : tr('同时预览 ' + circuitCount + ' 个新增回路。应用时与候选管线一并保存。',
         circuitCount + ' new circuits are included and will be saved with the proposed runs.')) : '';
-    if (empty && mep().circuits.some(circuit=>circuit.stale))
+    if (routes && mep().circuits.some(circuit=>circuit.stale))
       reasons.push(tr('部分已保存回路待复核。请从回路列表确认设定后再生成。',
         'Review the saved circuits marked for review, then generate runs again.'));
     if (empty && !reasons.length) reasons.push(tr('请检查已录入的接入点与末端点位，照明需给开关关联灯具。',
@@ -335,12 +337,15 @@
       ? button(tr('补录接入点','Add connection points'),'open-connections') : '';
     const estimateNote = proposal.estimatedCount ? note(tr('冷、热水走线使用图上接入点和洁具位置估算，端口需现场核对。',
       'Water routes use drawing connection points and modeled fixtures; verify the outlets on site.')) : '';
+    const assignmentNote = unassignedLights ? note(tr(`有 ${unassignedLights} 个灯具尚未分配照明回路。`,
+      `${unassignedLights} fixtures are still missing a lighting circuit.`)) : '';
     const reasonList = reasons.length ? '<details class="mep-note"'+(empty?' open':'')+'><summary>' +
       esc(tr('查看待核条件','Review site conditions')) + '</summary><ul>'+
       reasons.map(reason=>'<li>' + esc(reason) + '</li>').join('') + '</ul></details>' : '';
     return '<div class="mep-card"><strong role="status">' + esc(text) + '</strong>' +
       (systems.length ? '<div class="mep-route-legend">' + systems.map(value=>'<span>'+value+'</span>').join('') + '</div>' : '') +
-      estimateNote + circuitNote + actions(nextAction + addConnections +
+      estimateNote + circuitNote + assignmentNote + actions(nextAction + addConnections +
+        (unassignedLights && !(empty && circuitCount) ? button(tr('查看回路建议','View circuit suggestions'),'suggest') : '') +
         (generatedCount ? button(tr('查看候选详情','Inspect proposed routes'),'open-proposal') : '') +
         button(tr('取消','Cancel'), 'discard-proposal')) + reasonList + '</div>';
   }
@@ -357,8 +362,27 @@
       tr('当前方案尚未保存管线。', 'This design has no saved runs.');
     const prerequisite = !proposal && hasPlan() && !mep().devices.length
       ? note(tr('先在 2D 放置水电点位，再生成管线。','Place MEP devices in 2D before generating routes.')) : '';
+    const boards=allDevices().filter(device=>device.kind==='panel');
+    const defaultBoard=boards.find(board=>!board.placementInvalid && hasPowerTerminal(board)) || boards[0];
+    const lightingCircuits=(proposedCircuits()?.circuits || mep().circuits).filter(circuit=>circuit.kind==='lighting');
+    let lightingNote='';
+    for (const circuit of lightingCircuits){
+      const board=circuit.panelId ? boards.find(item=>item.id===circuit.panelId) : defaultBoard;
+      if (board && !board.placementInvalid && hasPowerTerminal(board)) continue;
+      if (!board){
+        lightingNote=note(tr('照明回路缺少配电箱，请在 2D「接入点」补录。',
+          'This lighting circuit has no board. Add one from Connection points in 2D.'));
+      } else {
+        lightingNote=note(board.placementInvalid ? tr('配电箱位置待核，照明主线尚未接入。',
+          'The board position needs review before the lighting feed can be routed.') : tr('配电箱缺少接线端口，照明主线尚未接入。',
+          'The board has no wiring terminals. The lighting supply is still disconnected.')) +
+          actions(button(board.placementInvalid ? tr('查看配电箱位置','Review board position') : tr('查看配电箱端口','Review board terminals'),
+            'open-lighting-panel','data-mep-id="'+esc(board.id)+'"'));
+      }
+      break;
+    }
     const reveal=!filters.runs && (saved || routePreview()) ? button(tr('显示管线','Show runs'),'show-runs') : '';
-    status.innerHTML='<h4>'+esc(tr('管线','Runs'))+'</h4>' + (!proposal ? note(text) : '') + prerequisite +
+    status.innerHTML='<h4>'+esc(tr('管线','Runs'))+'</h4>' + (!proposal ? note(text) : '') + prerequisite + lightingNote +
       proposalActions() + actions(button(tr('生成管线','Generate runs'),'route','id="mepGenerateRoutes" ' + (disabled ? 'disabled' : ''),
         saved || proposal ? '' : 'primary') + reveal);
   }
@@ -586,7 +610,8 @@
     const anchor = raw.placement;
     const linked = Boolean(raw.furnitureId);
     const needsSite = siteCheckKinds.has(device.kind) || (connectionKinds.has(device.kind) && raw.pending);
-    const waterPorts = model.ports(device).filter(port=>['cold','hot','drain'].includes(port.medium));
+    const board = device.kind === 'panel';
+    const sitePorts = model.ports(device).filter(port=>board ? port.medium.startsWith('wire') : ['cold','hot','drain'].includes(port.medium));
     const disabled = isDraft() ? ' disabled' : '';
     const circuits = mep().circuits.filter(circuit => device.system === 'weak'
       ? circuit.kind === 'weak' : device.system === 'lighting' ? circuit.kind === 'lighting' :
@@ -630,11 +655,18 @@
         (switchTargets.length ? '<div class="mep-list">' + switchTargets.map(item => '<label class="mep-check-label"><input type="checkbox" data-control="' +
           esc(item.id) + '"' + checked(raw.controls?.includes(item.id)) + disabled + '>' + esc(deviceLabel(item) + ' · ' + (pointLocation(item).room?.name ?? '')) + '</label>').join('') + '</div>'
           : note(tr('先添加挂顶或墙面灯具。','Place a ceiling or wall light first.')))) : '';
-    const ports = needsSite || waterPorts.length ? section(tr('现场端口','Site terminals'),
-      note(tr('录入按完成地面测得的管中心标高。','Enter the surveyed terminal-centre elevation from the finished floor.')) +
-      fields(waterPorts.map(port =>
+    const boardPorts = board && !hasPowerTerminal(device) ?
+      note(tr('可按配电箱安装标高添加参考端口，用于预览主线。实际端子位置待现场核对。',
+        'Add reference terminals at the board elevation to preview the feed. Verify their positions on site.')) +
+      actions(button(tr('添加参考接线端口','Add reference wiring terminals'),'add-reference-board-ports',disabled)) : '';
+    const ports = needsSite || sitePorts.length ? section(tr('现场端口','Site terminals'),
+      boardPorts + (sitePorts.length ? note(board ? tr('录入按完成地面测得的接线端口标高。','Enter the surveyed wiring terminal elevation above the finished floor.') :
+        tr('录入按完成地面测得的管中心标高。','Enter the surveyed terminal-centre elevation from the finished floor.')) : '') +
+      fields(sitePorts.map(port =>
         field(port.id + tr(' 标高（mm）',' elevation (mm)'), input('data-port-elevation="' + esc(port.id) + '"',
-          port.confirmed && model.portPosition(device,port.id) ? rounded(model.portPosition(device,port.id).z) : '', 'number', 'step="1"' + disabled), true)).join('')) +
+          port.confirmed && model.portPosition(device,port.id) ? rounded(model.portPosition(device,port.id).z) : '', 'number', 'step="1"' +
+            (board && !port.confirmed ? ' placeholder="'+esc(tr('参考标高','Reference elevation')+' '+displayHeight(model.portPosition(device,port.id)?.z || 0))+'"' : '') +
+            disabled), true)).join('')) +
       (needsSite ? '<label class="mep-check-label"><input type="checkbox" data-device-field="confirmed"' + checked(!raw.pending) + disabled + '>' +
       tr('已现场确认此点位','Device verified on site') + '</label>' : '')) : '';
     return '<h3>' + esc(deviceLabel(device)) + '</h3>' +
@@ -1671,7 +1703,7 @@
       return;
     }
     if (!mepAction) return;
-    const {run,circuit}=selectedPropertyData();
+    const {device,run,circuit}=selectedPropertyData();
     switch(mepAction){
       case 'suggest': generate('circuits'); break;
       case 'route': generate('routes'); break;
@@ -1690,6 +1722,27 @@
       case 'apply-proposal': applyProposal();break;
       case 'discard-proposal': discardProposal();render();break;
       case 'open-connections': openConnections();break;
+      case 'open-lighting-panel':
+        if (deviceById(mepId)){
+          resetProposalInspection();
+          panelPage=null;
+          select('mep-device',mepId,null,true);
+        }
+        break;
+      case 'add-reference-board-ports':
+        if (device?.kind === 'panel' && !hasPowerTerminal(device)) mutate(()=>{
+          const existing=model.ports(device);
+          const used=new Set(existing.map(port=>port.id));
+          const defaults=catalog.devices.panel.ports.filter(port=>!existing.some(item=>item.medium===port.medium)).map(port=>{
+            let id=port.id;
+            for (let suffix=2;used.has(id);suffix++) id=port.id+'-'+suffix;
+            used.add(id);
+            return {...port,id,confirmed:false};
+          });
+          device.ports=[...existing,...defaults];
+          device.pending=true;
+        });
+        break;
       case 'open-output':
       case 'open-site':
         resetProposalInspection();

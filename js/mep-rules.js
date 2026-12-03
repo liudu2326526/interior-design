@@ -105,6 +105,7 @@
     'E-ROUTE-DUPLICATE':['error','存在重复物理管段',PROJECT],
     'E-CIRCUIT-CONDUIT':['error','回路配线与管段规格不一致',PROJECT],
     'E-CONTROL-TOPOLOGY':['error','开关控制关系与照明回路不一致',PROJECT],
+    'I-LIGHTING-UNCONNECTED':['info','灯具接线尚未连通',PROJECT],
     'W-STACK-PENDING':['info','排水立管待现场确认',CONSTRAINTS],
     'W-DRAIN-SLOPE':['error','排水横段低于设计坡度',DRAIN_SLOPE],
     'W-DRAIN-LENGTH':['warn','排水横管较长，需核对净空与通气',PROJECT],
@@ -430,7 +431,7 @@
   function networkFindings(ctx,add) {
     const {runs,settings,circuitsById,plan,state,mep,findRoom} = ctx;
     const lines = new Map();
-    const trustedEdges = [];
+    const edges = [];
     const network = globalThis.MepNetwork;
     for (const run of runs) {
       const nodes = asList(run.nodes);
@@ -452,8 +453,8 @@
       } else if (!(from && to && within(from.point,nodes[0]) && within(to.point,nodes.at(-1)))) {
         if (from && to) report('E-ROUTE-DISCONNECTED','管线的起点或终点与所连接的端口或分叉脱开。');
         else pending('endpoints','确认这段管线实际连接的设备端口或分叉节点。');
-      } else if (!run.pending && !run.stale) {
-        trustedEdges.push({from,to,run});
+      } else if (!run.stale) {
+        edges.push({from,to,run});
       }
       if (network?.validateRoute) {
         for (const issue of asList(network.validateRoute(run,plan,state,{...mep,settings}))) {
@@ -488,7 +489,7 @@
       }
     }
     overlappingSegments(lines,add);
-    return trustedEdges;
+    return edges;
   }
 
   function conduitFindings(run,circuits,report,pending) {
@@ -565,10 +566,12 @@
   }
 
   function checkConnectivity(ctx,edges,add,formal) {
-    const {devices, circuits, portsByDevice} = ctx;
+    const {devices, circuits, portsByDevice, settings} = ctx;
+    const checkPressure=positive(settings.inletPressureMPa) && positive(settings.minimumPressureMPa);
     const plans = [
       ...circuits.filter(c=>asList(c.deviceIds).length>0).map(c=>({
         id:c.id, filter:r=>r.circuitId===c.id || asList(r.conductors).some(w=>w.circuitId===c.id),
+        lighting:c.kind==='lighting',
         roots:devices.filter(d=>d.kind===(c.kind==='weak'?'weakPanel':'panel') && (!c.panelId || c.panelId===d.id)),
         terminals:devices.filter(d=>asList(c.deviceIds).includes(d.id)),
       })),
@@ -583,6 +586,8 @@
     ];
     for (const network of plans) {
       if (!network.terminals.length) continue;
+      const inspectLighting = !formal && network.lighting && ctx.runs.some(run=>run.system==='lighting' && network.filter(run));
+      if (!formal && !inspectLighting && !(checkPressure && ['cold','hot'].includes(network.medium))) continue;
       const starts = network.roots.flatMap(d=>endsFor(d,portsByDevice,network.medium));
       const adj = new Map();
       const connect = (a,b,metres) => {
@@ -590,7 +595,7 @@
         entries.push({key:b,metres});
         adj.set(a,entries);
       };
-      for (const {from,to,run} of edges.filter(e=>network.filter(e.run))) {
+      for (const {from,to,run} of edges.filter(e=>network.filter(e.run) && (inspectLighting || !e.run.pending))) {
         if (network.medium && [from,to].some(e=>e.port && e.port.medium!==network.medium)) continue;
         const metres=asList(run.nodes).slice(1).reduce((sum,b,i)=>sum+length(run.nodes[i],b),0)/1000;
         if (network.reverse) connect(to.key,from.key,metres);
@@ -601,9 +606,14 @@
       }
       const connected = walkEdges(adj,starts.map(key=>({key,metres:0})));
       for (const d of network.terminals) {
-        if (!endsFor(d,portsByDevice,network.medium).some(key=>connected.has(key)) && formal) {
+        const ends=endsFor(d,portsByDevice,network.medium);
+        if (ends.some(key=>connected.has(key))) continue;
+        if (formal) {
           add('I-PENDING',{blocking:true,ids:['connection',network.id],deviceIds:[d.id],at:point(d),
             message:'设备尚无从已确认起点或立管到端口的完整实体管线路径。'});
+        } else if (inspectLighting && d.kind!=='switch') {
+          add('I-LIGHTING-UNCONNECTED',{deviceIds:[d.id],circuitIds:[network.id],at:point(d),
+            message:ends.some(key=>adj.has(key)) ? '灯具已有局部接线，尚未接通配电箱。' : '灯具已分配照明回路，尚未接线。'});
         }
       }
       if (network.medium==='cold' || network.medium==='hot') {
@@ -672,7 +682,8 @@
       });
     }
     if (options.formal) formalFindings(ctx,add);
-    if (options.formal || (positive(ctx.settings.inletPressureMPa) && positive(ctx.settings.minimumPressureMPa))) {
+    if (options.formal || ctx.runs.some(run=>run.system==='lighting') ||
+        (positive(ctx.settings.inletPressureMPa) && positive(ctx.settings.minimumPressureMPa))) {
       checkConnectivity(ctx,edges,add,options.formal);
     }
     if (ctx.runs.length) add('I-ESTIMATE',{message:'材料预留、导线接线余量与暂定管件请按实选和实测另核。'});

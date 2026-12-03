@@ -765,7 +765,7 @@ globalThis.App.initializeView3d = async function(){
     return door;
   }
 
-  const lightSites=[], furnitureLightSites=[], lensMaterials=new Map();
+  const lightSites=[], furnitureLightSites=[], fixtureIndicators=[], lensMaterials=new Map();
   const pointPool=[], spotPool=[];
   const upAxis=new THREE.Vector3(0,1,0);
   const isClockwise=poly=>poly.reduce((sum,p,i)=>{
@@ -1036,6 +1036,18 @@ globalThis.App.initializeView3d = async function(){
     }
     const sites=registerFixtureLights(room,root,f,mount,offset,length,implicit);
     mountFixtureModel(root,f,mount,sites);
+    if (!implicit && sites.length){
+      // From above the mount, the housing obscures the lens that faces the room.
+      const geometry=['linear','track'].includes(type)
+        ? new THREE.PlaneGeometry(length*.72,width*.52)
+        : new THREE.CircleGeometry(Math.min(.046,width*.36),24);
+      const indicator=mesh(geometry,luminous,0,.002,0);
+      indicator.rotation.x=-Math.PI/2;
+      indicator.receiveShadow=false;
+      indicator.userData.fixtureId=f.id;
+      indicator.visible=opt.night;
+      fixtureIndicators.push(indicator);
+    }
   }
   function registerFixtureLights(room, root, fixture, mount, offset, length, implicit){
     const type=fixture.type, level=(fixture.intensity??100)/100;
@@ -1179,14 +1191,6 @@ globalThis.App.initializeView3d = async function(){
   function lightInRoom(site){
     return !roomView.id || site.roomId===roomView.id || attachedBays.some(bay=>bay.id===site.roomId && bay.roomId===roomView.id);
   }
-  function syncLightPool(sites=activeLightSites(ordinaryFurnitureVisible()).filter(lightInRoom)){
-    const spots=sites.filter(site=>site.direction).length, points=sites.length-spots;
-    const budget=App.core.COARSE ? 6 : 8;
-    const pointCount=Math.min(points,Math.max(Math.floor(budget/2),budget-spots));
-    resizeLightPool(pointPool,pointCount,false);
-    resizeLightPool(spotPool,Math.min(spots,budget-pointCount),true);
-  }
-
   const lastLightPosition=new THREE.Vector3(Infinity,Infinity,Infinity);
   let lastLightUpdate=-Infinity, lastLightRoom, furnitureWasLit=false;
   function updateRoomLights(force, now=performance.now()){
@@ -1203,32 +1207,32 @@ globalThis.App.initializeView3d = async function(){
     if (lampG.visible) lastLightPosition.copy(focus);
     else lastLightPosition.set(Infinity,Infinity,Infinity);
     const visible=lampG.visible ? activeLightSites(includeFurniture).filter(site=>site.power>0 && lightInRoom(site)) : [];
-    if (lampG.visible) syncLightPool(visible);
     let nearRoom=roomView.id;
     if (!nearRoom && opt.mode==='walk'){
       const origin=PC(), x=origin.x+focus.x*1000, y=origin.y+focus.z*1000;
       nearRoom=App.store.ROOMS.find(r=>App.assistant.pointInPoly(x,y,r.poly))?.id;
     }
-    const points=[], spots=[];
-    for(const site of visible){
-      // Rank neighboring rooms behind the walker's room; within it keep nearby task lighting active.
-      const score=site.position.distanceToSquared(focus)+(nearRoom && site.roomId!==nearRoom ? 64 : 0);
-      (site.direction ? spots : points).push({site,score});
+    const score=site=>site.position.distanceToSquared(focus)+(nearRoom && site.roomId!==nearRoom ? 64 : 0);
+    const ranked=visible.map(site=>({site,score:score(site)})).sort((a,b)=>a.score-b.score);
+    const rooms=new Set(), fixtures=new Set(), roomLights=[], fixtureLights=[], extraLights=[];
+    for (const {site} of ranked){
+      const firstInRoom=opt.mode==='orbit' && !roomView.id && site.roomId && !rooms.has(site.roomId);
+      const firstForFixture=site.fixtureId && !fixtures.has(site.fixtureId);
+      if (firstInRoom) roomLights.push(site);
+      else if (firstForFixture) fixtureLights.push(site);
+      else extraLights.push(site);
+      if (site.roomId) rooms.add(site.roomId);
+      if (site.fixtureId) fixtures.add(site.fixtureId);
+    }
+    const selected=roomLights.concat(fixtureLights,extraLights).slice(0,App.core.COARSE ? 12 : 16);
+    const points=selected.filter(site=>!site.direction), spots=selected.filter(site=>site.direction);
+    if (lampG.visible){
+      resizeLightPool(pointPool,points.length,false);
+      resizeLightPool(spotPool,spots.length,true);
     }
     function assign(pool,list){
-      list.sort((a,b)=>a.score-b.score);
-      if (opt.mode==='orbit' && !roomView.id){
-        // Give each nearby room a light before using spare slots on a second light there.
-        const served=new Set(), primary=[], additional=[];
-        for (const entry of list){
-          const {roomId} = entry.site;
-          if (!roomId || served.has(roomId)) additional.push(entry);
-          else { served.add(roomId); primary.push(entry); }
-        }
-        list=primary.concat(additional);
-      }
       pool.forEach((light,i)=>{
-        const site=list[i]?.site;
+        const site=list[i];
         light.intensity=site?.power??0;
         if (!site){ light.userData.site=null; return; }
         const changed=light.userData.site!==site;
@@ -1250,6 +1254,7 @@ globalThis.App.initializeView3d = async function(){
     return {
       night:opt.night,
       sources:lightSites.map(describe),
+      visibleIndicators:fixtureIndicators.filter(visibleInScene).map(indicator=>indicator.userData.fixtureId),
       assigned:[...pointPool,...spotPool].flatMap(light => light.userData.site
         ? [{...describe(light.userData.site), shadow:light.castShadow}] : []),
     };
@@ -1265,7 +1270,8 @@ globalThis.App.initializeView3d = async function(){
     xrayMats.clear(); xrayMeshes.clear();
     clearGroup(archFloor); clearGroup(archUp); clearGroup(ceilingG);
     mountedFixtures.clear();selKey=null;
-    lensMaterials.forEach(m=>m.dispose()); lensMaterials.clear(); lightSites.length = 0; doors.length = 0; colliders = [];
+    lensMaterials.forEach(m=>m.dispose()); lensMaterials.clear(); lightSites.length = 0; fixtureIndicators.length = 0;
+    doors.length = 0; colliders = [];
     const top = opt.cut === FULL_WALL_MODE ? ceilingY() : opt.cut;
     const layout=App.windowHeight.layout(ceiling()), {walls,bays}=layout;
     // 阴影相机跟着方案大小走，换大户型也不会被裁掉
@@ -1719,7 +1725,7 @@ globalThis.App.initializeView3d = async function(){
     if (archChanged){ sigArch = a; buildArch(); }
     if (force || f !== sigFurn){ sigFurn = f; buildFurn(); }
     syncFurnitureVisibility();
-    if (sourcesChanged){ syncLightPool(); applyLight(); }
+    if (sourcesChanged || workspaceChanged) applyLight();
     if (force || l !== sigLabels){ sigLabels = l; buildLabels(); }
     const mepChanged = archChanged || m !== sigMep;
     if (mepChanged){
@@ -1767,6 +1773,7 @@ globalThis.App.initializeView3d = async function(){
     scene.background = new THREE.Color(opt.night ? 0x1c2130 : 0xf7f4ee);
     ground.material.color.set(opt.night ? 0x2a2e38 : 0xf2eee7);
     for (const m of lensMaterials.values()) m.emissiveIntensity=m.userData.brightness*(opt.night ? 2 : .22);
+    for (const indicator of fixtureIndicators) indicator.visible=opt.night;
     for (const m of matCache.values()){
       if (m.userData.lampGlow) m.emissiveIntensity=m.userData.lampGlow*(opt.night ? 1.8 : .22);
     }
@@ -2626,7 +2633,7 @@ globalThis.App.initializeView3d = async function(){
       opt[k] = !opt[k]; b.classList.toggle('on', opt[k]);
       if (k === 'furn'){
         syncFurnitureVisibility();
-        syncLightPool(); updateRoomLights(true);
+        updateRoomLights(true);
         syncHint3d();
         if (!opt.furn && App.store.ui.sel?.kind==='furn') App.interact.select(null);
       }

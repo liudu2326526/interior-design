@@ -724,13 +724,15 @@
     const byId=new Map(devices.map(d=>[d.id,d]));
     const evidence=state.mepMeta?.source==='drawing' && Array.isArray(state.mepMeta.evidence) ? state.mepMeta.evidence : [];
     const drawingIds=new Set(evidence.map(item=>item?.objectId));
+    const unverifiedBoardPort=(device,port)=>device.kind==='panel' &&
+      (port.confirmed===false || drawingIds.has(device.id) && port.confirmed!==true);
     const retained=(mep.runs || []).filter(r=>r.source==='user'||drawingIds.has(r.id));
     const previousPending=new Map((mep.pending || []).filter(p=>p.id.startsWith('route-')).map(p=>[p.id,p]));
     const pending=new Map((mep.pending || []).filter(p=>!p.id.startsWith('route-')).map(p=>[p.id,p]));
     const g=geometry(plan,state,{...mep,runs:[...retained]});
     const paths=[],findings=[];
     function issue(message,{kind='site',code='I-ROUTE-PENDING',at,deviceIds=[],geometryKey='',permanent=false}={}){
-      const p=at ? [Math.round(at.x),Math.round(at.y)] : undefined;
+      const p=Number.isFinite(at?.x) && Number.isFinite(at?.y) ? [Math.round(at.x),Math.round(at.y)] : undefined;
       const id='route-'+hash(JSON.stringify([message,deviceIds,p,geometryKey]));
       const resolved=!permanent && previousPending.get(id)?.resolved===true;
       pending.set(id,{id,kind,message,...(p?{at:p}:{}),deviceIds,blocksExport:true,resolved});
@@ -794,7 +796,8 @@
         return false;
       }
       if(route.fallback) findings.push({code:'E-CEILING-VOID',severity:'warn',message:'吊顶条件不足，已生成替代走法供复核',objectIds:deviceIds,at:[to.at.x,to.at.y]});
-      let deferred=Boolean(needsFeed||from.d.pending||to.d.pending);
+      let deferred=Boolean(needsFeed||from.d.pending||to.d.pending||
+        system==='lighting'&&unverifiedBoardPort(from.d,from.port));
       const geometryKey=route.nodes.map(pointKey).join('|');
       for(const candidate of route.pending){
         if(candidate.severity==='warn'){
@@ -832,6 +835,21 @@
       }
     }
     const choosePanel=(kind,accept=()=>true)=>devices.find(d=>d.kind===kind&&!d.pending&&accept(d)) || devices.find(d=>d.kind===kind&&accept(d));
+    const lightingMembers=new Set((mep.circuits || []).filter(circuit=>circuit.kind==='lighting').flatMap(circuit=>circuit.deviceIds));
+    for(const fixture of mep.devices || []){
+      if(fixture.system!=='lighting'||fixture.kind==='switch') continue;
+      const projected=byId.get(fixture.id);
+      if(!lightingMembers.has(fixture.id)){
+        issue(`${fixture.name} 尚未分配照明回路，请在点位属性中选择回路或更新回路建议`,
+          {code:'I-LIGHTING-UNASSIGNED',at:projected,deviceIds:[fixture.id],permanent:true});
+      }else if(!projected || projected.placementInvalid){
+        issue(`${fixture.name} 的安装位置待核对，尚无法生成接线`,
+          {code:'I-LIGHTING-POSITION',at:projected,deviceIds:[fixture.id],permanent:true});
+      }else if(!terminal(projected,'wireL')){
+        issue(`${fixture.name} 缺少可用接线端口`,
+          {code:'I-LIGHTING-TERMINAL',at:projected,deviceIds:[fixture.id],permanent:true});
+      }
+    }
     for(const circuit of mep.circuits || []){
       if(circuit.stale || !circuit.deviceIds.length) continue;
       const weak=circuit.kind==='weak';
@@ -840,7 +858,7 @@
       const system=weak?'weak':circuit.kind==='lighting'?'lighting':'power';
       const medium=weak?'control':'wireL';
       const memberIds=circuit.deviceIds, members=memberIds.map(id=>byId.get(id)).filter(Boolean);
-      const terminalFor=d=>terminal(d,medium) || (weak?terminal(d):null);
+      const terminalFor=d=>d?.placementInvalid ? null : terminal(d,medium) || (weak?terminal(d):null);
       const usablePanel=d=>!d.placementInvalid&&terminalFor(d);
       const panel=circuit.panelId ? devices.find(d=>d.id===circuit.panelId&&d.kind===panelKind)
         : choosePanel(panelKind,usablePanel) || choosePanel(panelKind);
@@ -853,7 +871,8 @@
             {kind:'panel',at:panel,deviceIds:[panel.id],permanent:true});
         }
         if(system!=='lighting') continue;
-      } else if(panel.pending) issue(panelLabel+'位置和接线端口待现场确认',{kind:'panel',at:root.at,deviceIds:[panel.id],permanent:true});
+      } else if(panel.pending || unverifiedBoardPort(panel,root.port)) issue(panelLabel+'位置和接线端口待现场确认',
+        {kind:'panel',at:root.at,deviceIds:[panel.id],permanent:true});
       const common={system,kind:'conduit',mode:circuit.routeMode,diameter:circuit.conduit?.diameter || 20,
         outerDiameter:circuit.conduit?.outerDiameter,material:circuit.conduit?.material || 'PVC',circuit};
       if(system==='weak'){

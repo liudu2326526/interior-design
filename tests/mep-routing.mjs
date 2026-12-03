@@ -4,6 +4,7 @@ import '../js/mep-catalog.js';
 import '../js/mep-placement.js';
 import '../js/mep-model.js';
 import '../js/mep-network.js';
+import '../js/mep-rules.js';
 
 const {MepNetwork:n,MepModel:model}=globalThis;
 const room=(id,rect,name='客厅')=>{
@@ -169,6 +170,35 @@ const defaultMep={settings:{floorScreed:120},devices:[],runs:[]};
   assert.ok(blockedResult.findings.some(row=>row.message==='户内配电箱已定位，缺少可用接线端口' &&
     row.objectIds.includes(emptyPanel.id)), 'a recognized panel without terminals is reported at its location');
   assert.deepEqual(blockedResult.generatedRunIds,output.generatedRunIds,'missing panel terminals only block feeder wiring');
+  const check=(data,routes)=>globalThis.MepRules.check({...data,runs:routes.runs,nodes:routes.nodes},simple);
+  const disconnected=check(blocked,blockedResult).filter(row=>row.code==='I-LIGHTING-UNCONNECTED');
+  assert.ok(disconnected.some(row=>row.deviceIds.includes(linked.id) && row.message.includes('局部接线')));
+  assert.ok(disconnected.some(row=>row.deviceIds.includes(unlinked.id) && row.message.includes('尚未接线')));
+
+  const boardWithReferencePorts={...emptyPanel,pending:false,ports:globalThis.MepCatalog.devices.panel.ports.map(port=>({...port,confirmed:false}))};
+  const withBoard={...blocked,devices:blocked.devices.map(device=>device.id===emptyPanel.id ? boardWithReferencePorts : device)};
+  const withReference=n.generateRoutes(withBoard,simple);
+  const boardRuns=withReference.runs.filter(run=>[run.from?.deviceId,run.to?.deviceId].includes(emptyPanel.id));
+  assert.ok(boardRuns.length>0 && boardRuns.every(run=>run.pending),'reference ports permit a pending feeder route');
+  assert.ok(!check(withBoard,withReference).some(row=>row.code==='I-LIGHTING-UNCONNECTED'),'geometry connects all lamps in the circuit');
+
+  const fromDrawing={...withBoard,devices:withBoard.devices.map(device=>{
+    if (device.id!==emptyPanel.id) return device;
+    const {ports,...drawnBoard}=device;
+    return drawnBoard;
+  })};
+  const drawingState={mepMeta:{source:'drawing',evidence:[{objectId:emptyPanel.id}]}};
+  const drawingRoutes=n.generateRoutes(fromDrawing,simple,drawingState);
+  const drawingFeeds=drawingRoutes.runs.filter(run=>run.from?.deviceId===emptyPanel.id);
+  assert.ok(drawingFeeds.length && drawingFeeds.every(run=>run.pending),'catalog terminals on recognized boards remain pending');
+  assert.ok(drawingRoutes.pending.some(row=>row.kind==='panel' && row.deviceIds.includes(emptyPanel.id)));
+
+  const newLamp=fixture('new-light','sconce',2600);
+  const saved={...withBoard,devices:[...withBoard.devices,newLamp]};
+  const regenerated=n.generateRoutes(saved,simple);
+  assert.ok(regenerated.findings.some(row=>row.code==='I-LIGHTING-UNASSIGNED'&&row.objectIds.includes(newLamp.id)),
+    'a fixture added after the circuit was saved is reported explicitly');
+  assert.ok(regenerated.runs.every(run=>run.from?.deviceId!==newLamp.id&&run.to?.deviceId!==newLamp.id));
   const withoutControls={...input,devices:input.devices.map(device=>device.id===control.id ? {...device,controls:[]} : device)};
   assert.equal(n.generateRoutes(withoutControls,simple).runs.length,0);
 }
