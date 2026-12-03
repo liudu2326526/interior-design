@@ -51,6 +51,30 @@ test('a recognized fixture still discloses the default height when no source ele
   assert.match(result.ceilingMeta.warnings[0], /2800 mm/);
 });
 
+test('drawing recognition uses a compatible open model without replacing the measured fixture geometry', async () => {
+  const modelId = 'sweet-home-3d-scopia-ceiling-lamp';
+  const valid = { ...light, modelId, length:120, width:115, rotation:26 };
+  const wrongType = {...light,id:'wrong-type',type:'pendant',x:1200,modelId};
+  const exceedsMount = {...light,id:'too-high',x:1500,modelId,bodyHeight:2800};
+  const rooms = {living:{baseHeight:2750,fixtures:[valid,wrongType,exceedsMount]}};
+  const result = await buildDrawingCeiling({plan,recognition:{...found,rooms}});
+  assert.equal(result.ceilingMeta.estimated,true);
+  assert.match(result.ceilingMeta.warnings[0],/目录参考值/);
+  const [matched,wrong,high] = result.ceiling.rooms.living.fixtures;
+  assert.deepEqual(matched, {...valid,bodyHeight:54,hang:0});
+  assert.equal(wrong.modelId,undefined);
+  assert.equal(high.modelId,undefined);
+  assert.equal(high.x,1500);
+
+  const review = {verdict:'differ',summary:'按原图更新安装位置。',rooms:{
+    living:{fixtures:[{...light, x:3370, length:120,width:115,rotation:26},wrongType,exceedsMount]},
+  }};
+  const revised = await reviewDrawingCeiling({plan,...result,run:mock(review).run});
+  assert.equal(revised.ceiling.rooms.living.fixtures[0].modelId,modelId);
+  assert.equal(revised.ceiling.rooms.living.fixtures[0].x,3370);
+  assert.equal(revised.ceiling.rooms.living.fixtures[0].width,115);
+});
+
 test('explicit and discovered but unaligned ceiling drawings never request substitute designs', async () => {
   for (const [recognition, hasExplicitCeiling] of [[absent,true],[{status:'unaligned',alignment:'缺少共同锚点。'},false]]) {
     const {run,calls} = mock(recognition);

@@ -15,7 +15,7 @@ import { isDeepStrictEqual, promisify } from 'node:util';
 import { locateCodex, readLogin, MIN_CODEX_VERSION } from './lib/codex/binary.mjs';
 import { CodexSession, SessionPool, probeModels } from './lib/codex/session.mjs';
 import { loadRenderImageProvider } from './lib/codex/render-image.mjs';
-import { parsePatch, validatePlan, validateImportedFurniture, summarizePlan, extractJson } from './lib/codex/plan.mjs';
+import { parsePatch, validatePlan, validateImportedFurniture, validateRecognizedOpeningModels, summarizePlan, extractJson } from './lib/codex/plan.mjs';
 import { createImportJobs, importJobError, isImportJobPath } from './lib/import-jobs.mjs';
 import { reviewCeiling } from './lib/ceiling-recognition.mjs';
 import { buildDrawingCeiling, reviewDrawingCeiling, validateDrawingCeiling } from './lib/drawing-ceiling.mjs';
@@ -32,6 +32,7 @@ import { buildDrawingMep } from './lib/drawing-mep.mjs';
 import { combineDrawingMepRecognition, DRAWING_MEP_ROLES } from './lib/drawing-mep-recognition.mjs';
 import { buildMepDraft } from './lib/drawing-mep-draft.mjs';
 import { publicStudioAsset, sendStudioAsset } from './lib/studio-static-assets.mjs';
+import { prepareRecognitionOpenModels } from './lib/open-furniture-recognition.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PROJECTS = path.join(ROOT, 'projects');
@@ -1598,6 +1599,7 @@ async function runDrawingCeilingStage({
         }[stage];
         onProgress?.(progress);
         if (stage === 'recognize') {
+          await prepareRecognitionResources(workDirectory);
           const {reported} = await runDrawingDelegate({
             probe, workDirectory, signal, role: 'ceiling_recognition',
             prompt: await readPrompt('plan-import/ceiling-recognize.md'),
@@ -1655,7 +1657,21 @@ async function prepareRecognitionResources(importDir) {
   await Promise.all([
     fsp.cp(path.join(PROMPTS, 'plan-import'), path.join(resources, 'prompts'), { recursive: true }),
     fsp.copyFile(path.join(ROOT, 'js', 'furniture-catalog.js'), path.join(resources, 'catalog.cjs')),
+    prepareRecognitionOpenModels(resources),
   ]);
+}
+
+async function readAuthoredPlan(sources, signal) {
+  const authored = sources.filter(source => source.kind === 'floor' && path.extname(source.file).toLowerCase() === '.json');
+  if (authored.length !== 1) return undefined;
+  try {
+    const source = JSON.parse(await fsp.readFile(authored[0].file, {encoding:'utf8', signal}));
+    const validated = validatePlan(source?.plan ?? source?.baseline?.plan ?? source);
+    return validated.ok ? validated.plan : undefined;
+  } catch {
+    signal.throwIfAborted();
+    return undefined;
+  }
 }
 
 async function runDrawingDelegate({
@@ -1879,7 +1895,7 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
     const modelSummary = summarizePlan(validated.plan);
     const explanation = reportedSummary ? truncate(reportedSummary, 4000) : modelSummary;
     const furniture = validateImportedFurniture(rawPlan.furniture, validated.plan.bounds);
-    const plan = validated.plan;
+    const plan = validateRecognizedOpeningModels(validated.plan, {previousPlan:await readAuthoredPlan(sources,signal)});
     const ceiling = await runDrawingCeilingStage({
       probe, workDirectory: importDir, sources, plan, furniture, note, signal, recognition: ceilingRecognition,
       runner: limitTurns, onProgress: text => onProgress?.('recognizing', text),
@@ -2069,6 +2085,7 @@ async function runPlanReview({
     if (!turn || turn.outcome !== 'completed') return await unavailable();
 
     const reviewed = parseReviewReply(finalAgentReply(turn), { plan, furniture });
+    if (reviewed.fixed) reviewed.fixed.plan = validateRecognizedOpeningModels(reviewed.fixed.plan, {previousPlan:plan});
     const ceilingMeta = result.ceilingMeta
       ? await appendCeilingReview({
         reviewed, result, inputs, workDirectory, note: body?.note, probe, signal, onProgress, retryUnavailable,

@@ -17,6 +17,7 @@ const ceilingDrawing = '天花平面.png';
 const mepDrawing = '水电平面.png';
 const noValidatorDrawing = '校验子任务缺失.png';
 const note = '核实北面窗洞';
+const wardrobeAsset = 'sweet-home-3d-blendswap-cc-by-wardrobe';
 const serverPath = fileURLToPath(new URL('../server.mjs', import.meta.url));
 const samplePlan = JSON.parse(await readFile(new URL('../data/empty-plan.json', import.meta.url)));
 samplePlan.wins = [[-240,900,0,2200]];
@@ -68,6 +69,7 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
   await writeFile(tokenFile, bridgeToken, { mode: 0o600 });
   await writeFile(runner, `#!/usr/bin/env node
     const { appendFileSync, readFileSync } = require('node:fs');
+    const { execFileSync } = require('node:child_process');
     const { createHash } = require('node:crypto');
     const path = require('node:path');
     const readline = require('node:readline');
@@ -141,6 +143,10 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
               : {status: 'absent', rooms: {}},
             mepRecognition: message.includes('missing-plumbing-result-test') ? {electrical} : {electrical,plumbing},
           };
+          const asset = JSON.parse(execFileSync(process.execPath,[
+            '.recognition/open-models.cjs','get',${JSON.stringify(wardrobeAsset)},
+          ],{encoding:'utf8'}));
+          output.furniture[0].modelId = asset.modelId;
           break;
         }
         case 'source-validation': {
@@ -290,6 +296,9 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
   assert.equal(automatic.ceilingMeta.source, 'drawing');
   assert.equal(automatic.fixed.ceiling.rooms.room1.zones[0].drop, 160);
   const baseline = await result(first);
+  assert.equal(baseline.furniture[0].modelId, wardrobeAsset);
+  assert.equal(automatic.fixed.furniture[0].modelId, wardrobeAsset);
+  assert.equal(baseline.furniture[0].w, samplePlan.furniture[0].w);
   assert.equal(baseline.ceiling.rooms.room1.zones[0].drop, 150);
   assertMepDraft(baseline);
   assertMepDraft(automatic.fixed);
