@@ -27,4 +27,5 @@
 - `baseHeight` 为可选的全局原顶净高。房间记录为 `{baseHeight?,finish?,color?,zones:[],edges:[],fixtures:[]}`，只在有标高证据时记录原顶净高。
 - `zones` 记录 `{id,name,poly,arcs?,holes?,drop,color,finish?}`，其中 `drop` 为相对当前原顶向下的毫米数。保留真实凹口、弧线和孔洞。
 - `edges` 记录 `{id,type,zoneId?,hole?,edge,width,depth,color}`。类型使用 `cove` 或 `trim`，索引引用对应区域真实边及孔洞。
-- `fixtures` 记录 `{id,type,x,y,zoneId?,rotation?,length?,width?,hang?,kelvin?,intensity?,tilt?,color?}`。类型可用 `downlight`、`spot`、`pendant`、`linear`、`track`、`vent`、`access`、`curtain`、`ceilingac`、`ductac`。设备 ID 全屋唯一，角度从 x 正向顺时针。设备完整落在该安装面时引用其 `zoneId`。
+- `fixtures` 记录 `{id,type,x,y,zoneId?,rotation?,length?,width?,hang?,kelvin?,intensity?,tilt?,color?,modelId?,bodyHeight?}`。类型可用 `downlight`、`spot`、`pendant`、`linear`、`track`、`vent`、`access`、`curtain`、`ceilingac`、`ductac`。设备 ID 全屋唯一，角度从 x 正向顺时针。设备完整落在该安装面时引用其 `zoneId`。
+- 图面明确了顶装件类型和外形时，可用 `node .recognition/open-models.cjs search "吊灯" --kind ceiling --type pendant` 查询外观。确认候选与原图吻合时记录返回的 `modelId`。灯具位置、安装面和尺寸仍按原图，`bodyHeight` 仅在有实体高度依据时填写。仅有通用灯位符号时采用对应类型的默认外观。

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { parsePatch, validatePlan } from '../lib/codex/plan.mjs';
+import { parsePatch, validatePlan, validateRecognizedOpeningModels } from '../lib/codex/plan.mjs';
 
 const App = globalThis.App = {
   geom:{}, plan:{}, store:{ui:{}, state:{demolished:[]}}, draw2d:{},
@@ -13,6 +13,37 @@ await import('../js/ceiling-model.js');
 await import('../js/window-height.js?browser');
 
 const sample = JSON.parse(await readFile(new URL('../data/125c-plan.json', import.meta.url), 'utf8'));
+
+test('recognized opening assets keep measured geometry and leave wall cuts to the authored plan', () => {
+  const single = 'sweet-home-3d-contributions-frontdoordark';
+  const double = 'sweet-home-3d-contributions-double-door';
+  const sliding = 'sweet-home-3d-contributions-frenchdoors';
+  const modelWindow = 'sweet-home-3d-contributions-rectangularfivepaneswindow';
+  const door = {rect:[100,0,900,240],h:[100,240],c:[1,0],o:[0,1],len:800,head:2040};
+  const left = {...door,rect:[1000,0,1800,240],h:[1000,240]};
+  const right = {...door,rect:[1800,0,2600,240],h:[2600,240],c:[-1,0]};
+  const noHead = {...door,rect:[2700,0,3500,240],h:[2700,240],head:undefined};
+  const original = validatePlan({
+    ...sample, doors:[door,left,right,noHead], slides:[{rect:[3600,0,5100,240]}],
+    wins:[[5200,0,6200,240],{from:[6300,0],to:[6900,600],sweep:90,thickness:80}],
+    openingModels:{
+      door0:{modelId:single,cut:true}, door1:{modelId:double,cut:true}, door2:{modelId:double},
+      door3:{modelId:single}, slide0:{modelId:sliding}, win0:{modelId:modelWindow}, win1:{modelId:modelWindow},
+    },
+  });
+  assert.equal(original.ok,true,original.error);
+  const recognized = validateRecognizedOpeningModels(original.plan);
+  assert.deepEqual(recognized.openingModels,{
+    door0:{modelId:single}, door1:{modelId:double}, slide0:{modelId:sliding}, win0:{modelId:modelWindow},
+  });
+  for (const key of ['doors','wins','slides','walls']) assert.equal(recognized[key],original.plan[key]);
+  assert.equal(original.plan.openingModels.door0.cut,true);
+  const wrong = validateRecognizedOpeningModels({...recognized,openingModels:{door0:{modelId:double},door1:{modelId:single}}});
+  assert.equal(wrong.openingModels,undefined);
+  const previousPlan = {...original.plan, openingModels:{door0:{modelId:single,cut:true}}};
+  const fixed = validateRecognizedOpeningModels({...recognized,openingModels:{}},{previousPlan});
+  assert.deepEqual(fixed.openingModels,previousPlan.openingModels);
+});
 
 test('both plan readers preserve supported room types and user confirmation', () => {
   const withTypes = structuredClone(sample);

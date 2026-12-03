@@ -1720,6 +1720,38 @@ async function main(){
     return '顶面对象与估算来源随项目保存，户型复核保留兼容灯位，原方案仍可独立编辑';
   });
 
+  await check('projects.recognizedOpenModelRoundTrip', async () => {
+    const S = studio(), w = win(), doc = w.document, {io, projects, openFurnitureModels} = w.App;
+    const plan = {...dimensionFixture(S.getPlan()), name:'识图开源模型测试'};
+    const chair = {modelId:'kenney-chair-rounded', type:'chair', name:'原图圆背椅',
+      cx:1600, cy:1310, w:438, d:392, rot:90, color:'#ba9369'};
+    const matches = item => item && Object.entries(chair).every(([key,value]) => item[key] === value);
+    const id = 'selftest-open-model-import', time = Date.now();
+    assert(await projects.putProject({id, jobId:'import-selftest-open-model', name:plan.name, phase:'done',
+      result:{plan,furniture:[chair]}, createdAt:time, updatedAt:time}), '测试图纸任务未保存');
+    projects.openProjects(id);
+    doc.querySelector(`[data-project-id="${id}"] [data-project-action="preview"]`).click();
+    doc.querySelector('#impApply').click();
+    assert(await waitFor(() => projects.activeProjectId === id, 3000), '开源模型识图方案未打开');
+    assert(matches(S.getState().furniture[0]), '识图结果丢失模型引用或原图几何');
+    assert(await projects.createScheme({from:'current',name:'开源模型方案副本'}), '创建识图方案副本失败');
+    const backup = projects.projectSchemesJSON();
+    assert(backup.schemes.length === 2 && backup.schemes.every(item => matches(item.snapshot.state.furniture[0])) &&
+      matches(backup.baseline.state.furniture[0]), '导出项目底稿或方案副本丢失开源模型');
+    assert(await projects.openImportedProject(JSON.parse(JSON.stringify(backup))) &&
+      matches(S.getState().furniture[0]), '重新导入时未保留模型引用或原图几何');
+
+    const asset = openFurnitureModels.get(chair.modelId);
+    const assetUrl = new URL(asset.url,w.location.href).href;
+    try {
+      await io.setView('3d');
+      const loaded = () => w.performance.getEntriesByName(assetUrl,'resource').some(entry => entry.decodedBodySize > 0);
+      assert(S.is3D() && await waitFor(loaded,8000), '3D 未成功从本地开源目录加载对应 GLB');
+      assert(w.App.view3d.xrayDiagnostics().visibleFurniture.includes(S.getState().furniture[0].id), '开源家具未出现在 3D 场景');
+    } finally { await io.setView('2d'); }
+    return '识图预览、方案副本、项目备份和 3D 使用同一个开源模型，同时保留原图几何';
+  });
+
   await check('projects.floorOnlyMatchReview', async () => {
     const w = win(), {projects,importer} = w.App;
     const $ = selector => w.document.querySelector(selector);

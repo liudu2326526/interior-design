@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parsePatch, validateImportedFurniture } from '../lib/codex/plan.mjs';
+import { parseReviewReply } from '../lib/plan-review.mjs';
 
 const seat = {shape:'cylinder', x:0, z:0, w:1, d:1, y:425, h:35};
 const asset = {type:'component', name:' 浅木圆凳 ', w:420, d:410, color:'#cfad84', parts:[seat]};
@@ -42,6 +43,38 @@ test('drawing import still validates placement and preserves supported geometry'
   assert.deepEqual(validateImportedFurniture([placed, {...placed, cx:5001}], bounds), [
     {...placed, name:'浅木圆凳', cx:400},
   ]);
+});
+
+test('drawing import attaches a compatible open model without replacing measured furniture geometry', () => {
+  const bounds = {x:0,y:0,w:5000,h:5000};
+  const table = {type:'coffeetable',name:'图上方几',cx:1710,cy:2400,w:720,d:565,rot:90,
+    bodyHeight:415,heightSource:'drawing',color:'#793713',topShape:'rect'};
+  const input = [
+    {...table, modelId:'kenney-table-coffee-square'},
+    {...table, modelId:'quaternius-toilet'},
+    {...table, modelId:'https://example.invalid/some-model.glb'},
+    {...table, modelId:'not-a-library-id'},
+  ];
+  assert.deepEqual(validateImportedFurniture(input,bounds),[
+    {...table, modelId:'kenney-square-coffee-table'},table,table,table,
+  ]);
+
+  const toilet = {...table,type:'toilet',name:'马桶',modelId:'quaternius-toilet'};
+  const [recognized] = validateImportedFurniture([toilet],bounds);
+  assert.equal(recognized.name,'马桶');
+  assert.equal(recognized.nameCustomized,true,'drawing name would otherwise be rewritten by its model alias');
+});
+
+test('drawing review copies open model bindings while reusable generated furniture stays standalone', () => {
+  const chair = {type:'chair',name:'圆背餐椅',cx:1310,cy:2150,w:431,d:405,rot:270,modelId:'kenney-chair-rounded'};
+  const plan = {version:1,name:'识图',bounds:{x:0,y:0,w:5000,h:5000},walls:[],wins:[],doors:[],slides:[],
+    rooms:[{id:'room1',name:'房间 1',poly:[[0,0],[5000,0],[5000,5000],[0,5000]],mat:'tile800'}]};
+  const accepted = validateImportedFurniture([chair],plan.bounds);
+  const review = parseReviewReply(JSON.stringify({verdict:'differ',summary:'更正室内轮廓。',
+    fixed:{plan,furniture:accepted}}),{plan,furniture:accepted});
+  assert.deepEqual(review.fixed.furniture,accepted);
+  assert.equal(review.fixed.furniture[0].modelId,'kenney-chair-rounded');
+  assert.equal(Object.hasOwn(parsePatch(JSON.stringify({ops:[],furniture:[chair]})).furniture[0],'modelId'),false);
 });
 
 test('drawings preserve relative mounting and reusable assets carry only body dimensions', () => {

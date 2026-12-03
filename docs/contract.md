@@ -79,7 +79,7 @@ type Plan = {
 
 ```ts
 type State = {
-  furniture: (ImportedFurniture & { id: string, ceiling?: CeilingMount, modelId?: string })[],
+  furniture: (ImportedFurniture & { id: string, ceiling?: CeilingMount })[],
   rooms: Record<roomId, { name, mat }>,
   demolished: string[],        // 'w'+index
   measures: any[],
@@ -386,6 +386,7 @@ type ImportedFurniture = {
   d: number
   rot: number
   color?: string
+  modelId?: string             // 图纸识别匹配的开源模型 ID，沿用图纸的几何与安装参数
   handedness?: "left" | "right" // cornersofa 在旋转前的短段方向
   topShape?: "rect" | "round" | "oval" // coffeetable 或 sidetable 的台面轮廓
   height?: number             // coffeetable 或 sidetable 的台面离地高度（mm）
