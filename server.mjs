@@ -29,6 +29,7 @@ import { readImageCurveEvidence } from './lib/raster-import-evidence.mjs';
 import { verifyImportCollaboration } from './lib/codex/import-collaboration.mjs';
 import { sourceCandidateVersion, unavailableSourceReport, validateSourceReport } from './lib/codex/source-validation.mjs';
 import { buildDrawingMep } from './lib/drawing-mep.mjs';
+import { combineDrawingMepRecognition, DRAWING_MEP_ROLES } from './lib/drawing-mep-recognition.mjs';
 import { buildMepDraft } from './lib/drawing-mep-draft.mjs';
 import { publicStudioAsset, sendStudioAsset } from './lib/studio-static-assets.mjs';
 
@@ -1772,14 +1773,14 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
     await prepareRecognitionResources(importDir);
     const imageOnly = images.length === floorNames.length;
     const hasExplicitMep = sources.some(source => source.kind === 'mep');
-    const requiresMep = hasExplicitMep || /(?:识别|提取|核对)(?:图上的|原图中(?:的)?|同一张图的)?(?:水电|电气|给排水)/.test(note);
+    const requiresMep = hasExplicitMep || /(?:识别|提取|核对)(?:图上的|原图中(?:的)?|同一张图的)?(?:水电|电气|给排水|给水|排水|强电|弱电|照明)/.test(note);
     const drawingManifest = sources.map(({name,file,kind}) => ({name,path:path.relative(importDir,file),kind}));
     const message = [
       '请按用途清单派工识别原图，输出统一坐标的 Plan JSON 与专业识别结果。',
       `文件：${floorNames.join('、')}`,
       `图纸用途与原件路径：${JSON.stringify(drawingManifest)}`,
       '本轮必须派独立 ceiling_recognition 核对天花证据及可对齐性。',
-      requiresMep ? '本轮必须派独立 mep_recognition 核对专图或用户指明的水电范围。' : '',
+      requiresMep ? '本轮须分别派 electrical_recognition 核对电气和 plumbing_recognition 核对给排水及燃气。由两个独立 Agent 阅读原件，交付各自的状态和图面证据。' : '',
       '若并行子任务席位不足，先收回已完成的分项，再派后续角色。',
       images.length ? `随本消息附上的图片顺序：${images.map(({ name }) => name).join('、')}` : '',
       describeCurveEvidence(curveEvidence),
@@ -1859,18 +1860,18 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
     }
 
     const ceilingRecognition = rawPlan.ceilingRecognition;
-    const mepRecognition = rawPlan.mepRecognition;
+    const mepRecognition = combineDrawingMepRecognition(rawPlan.mepRecognition);
     const requiredRoles = ['ceiling_recognition'];
     if (requiresMep || ['found', 'unaligned', 'uncertain'].includes(mepRecognition?.status)) {
-      requiredRoles.push('mep_recognition');
+      requiredRoles.push(...DRAWING_MEP_ROLES);
     }
     const collaboration = verifyImportCollaboration(result.items, { rootThreadId, requiredRoles });
     if (!collaboration.ok) {
       return reply(422, { error: 'Harness 子 Agent 分工未完成，请查看识别进度后重试。', collaboration });
     }
     const disciplineStatuses = ['found', 'absent', 'uncertain', 'unaligned'];
-    if (!disciplineStatuses.includes(ceilingRecognition?.status) || !disciplineStatuses.includes(mepRecognition?.status)) {
-      return reply(422, { error: '缺少水电或天花的原图识别结论。', collaboration });
+    if (!disciplineStatuses.includes(ceilingRecognition?.status) || !mepRecognition) {
+      return reply(422, { error: '缺少有效的电气、给排水或天花原图识别结论。', collaboration });
     }
 
     const displaySummary = typeof rawPlan.explanation === 'string' ? rawPlan.explanation.trim() : '';

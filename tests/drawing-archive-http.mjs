@@ -96,6 +96,10 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
       const mepTagged = kind === 'import' && message.includes(${JSON.stringify(mepDrawing)});
       const unalignedMep = message.includes('unaligned-mep-test');
       const uncertainMep = message.includes('uncertain-mep-test');
+      const plumbingOnly = message.includes('plumbing-only-test');
+      const bothMep = message.includes('both-mep-test');
+      const mepRoles = ['electrical_recognition', 'plumbing_recognition'];
+      const mepRequested = mepRoles.every(role => message.includes(role));
       const observed = { kind, source, original: source && readFileSync(source).toString('base64'),
         note: message.includes(${JSON.stringify(note)}), ceilingSource,
         ceilingTagged, mepTagged, mepSource,
@@ -109,27 +113,36 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
       appendFileSync(process.env.STUDIO_DRAWING_TRACE, JSON.stringify(observed) + '\\n');
       let output;
       switch (kind) {
-        case 'import':
+        case 'import': {
+          const absent = {status:'absent'};
+          const electrical = unalignedMep || uncertainMep ? {
+            status:unalignedMep ? 'unaligned' : 'uncertain',
+            warnings:['来源图中的标高尚未识别'],
+            evidence:[{
+              file:unalignedMep ? ${JSON.stringify(mepDrawing)} : ${JSON.stringify(drawing)},
+              location:'第 1 页客厅',description:'符号含义待核实',
+            }],
+          } : mepTagged && !plumbingOnly ? {
+            status:'found',
+            alignment:'地插与客厅墙角标注对齐',
+            mep:{version:1,devices:[{id:'floor-outlet',kind:'floorSocket',x:2200,y:2300,roomId:'room1'}]},
+            evidence:[{file:${JSON.stringify(mepDrawing)},location:'第 1 页客厅',objectId:'floor-outlet',description:'一个地插符号'}],
+          } : absent;
+          const plumbing = plumbingOnly || bothMep ? {
+            status:'found',
+            alignment:'地漏与客厅两处墙角锚点对齐',
+            mep:{version:1,devices:[{id:'floor-drain',kind:'floorDrain',x:3500,y:3200,roomId:'room1'}]},
+            evidence:[{file:${JSON.stringify(mepDrawing)},location:'第 1 页客厅',objectId:'floor-drain',description:'一个地漏符号'}],
+          } : absent;
           output = {
             ...${JSON.stringify(samplePlan)},
             ceilingRecognition: ceilingTagged
               ? {status: 'found', alignment: '已按两处墙角和门洞核对', rooms: ${JSON.stringify(ceilingRooms(150))}}
               : {status: 'absent', rooms: {}},
-            mepRecognition: unalignedMep || uncertainMep ? {
-              status:unalignedMep ? 'unaligned' : 'uncertain',
-              warnings:['来源图中的标高尚未识别'],
-              evidence:[{
-                file:unalignedMep ? ${JSON.stringify(mepDrawing)} : ${JSON.stringify(drawing)},
-                location:'第 1 页客厅',description:'符号含义待核实',
-              }],
-            } : mepTagged ? {
-              status:'found',
-              alignment:'地插与客厅墙角标注对齐',
-              mep:{version:1,devices:[{id:'floor-outlet',kind:'floorSocket',x:2200,y:2300,roomId:'room1'}]},
-              evidence:[{file:${JSON.stringify(mepDrawing)},location:'第 1 页客厅',objectId:'floor-outlet',description:'一个地插符号'}],
-            } : {status:'absent'},
+            mepRecognition: message.includes('missing-plumbing-result-test') ? {electrical} : {electrical,plumbing},
           };
           break;
+        }
         case 'source-validation': {
           const candidatePath = path.join(process.cwd(), ceilingTask.candidateFile);
           const candidate = JSON.parse(readFileSync(candidatePath, 'utf8'));
@@ -144,7 +157,7 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
           const waterSheet = sources.find(item => item.kind === 'mep');
           const mepCheck = candidate.mepMeta?.source === 'unavailable'
             ? {domain:'mep',status:'uncertain',source:file(waterSheet?.name ?? floor),field:'原图水电信息待核实'}
-            : waterSheet ? checked('mep',waterSheet.name,'地插',candidate.mep.devices.length) : absent('mep',floor);
+            : waterSheet ? checked('mep',waterSheet.name,'图示水电点位',candidate.mep.devices.length) : absent('mep',floor);
           output = {
             candidateVersion: ceilingTask.candidateVersion,
             summary: '原件核查完成',
@@ -181,14 +194,16 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
       if (kind === 'import' || hasValidator) {
         if (kind === 'import') {
           const resources = path.join(process.cwd(), '.recognition');
-          for (const prompt of ['common.md','ceiling-recognize.md','mep-recognize.md']) {
+          for (const prompt of ['common.md', 'ceiling-recognize.md', 'mep-recognize.md',
+            'electrical-recognize.md', 'plumbing-recognize.md']) {
             readFileSync(path.join(resources, 'prompts', prompt));
           }
           readFileSync(path.join(resources, 'catalog.cjs'));
         }
         const roles = kind === 'import' ? ['structure', 'furniture',
           ...(message.includes('skip-ceiling-role-test') ? [] : ['ceiling_recognition']),
-          ...((mepTagged || uncertainMep) && !message.includes('skip-mep-role-test') ? ['mep_recognition'] : [])]
+          ...(mepTagged || uncertainMep || mepRequested
+            ? mepRoles.filter(role => !message.includes('skip-' + role + '-test')) : [])]
           : ['source_validation'];
         for (const role of roles) {
           for (const kind of ['started', 'completed']) {
@@ -366,7 +381,9 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
   assert.deepEqual(await readFile(path.join(mepRoot, mepDrawing)), Buffer.from(image, 'base64'));
   assert.equal(JSON.parse(await readFile(path.join(mepRoot, '.upload.json'), 'utf8'))
     .files.find(item => item.name === mepDrawing).kind, 'mep');
-  assert.ok(mepResult.collaboration.completedRoles.includes('mep_recognition'));
+  for (const role of ['electrical_recognition', 'plumbing_recognition']) {
+    assert.ok(mepResult.collaboration.completedRoles.includes(role));
+  }
   assert.equal(mepResult.mepMeta.source, 'drawing');
   assert.deepEqual(mepResult.mep.devices.map(device => device.id), ['floor-outlet']);
   assert.equal(mepResult.sourceValidation.status, 'mismatch');
@@ -391,16 +408,42 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
     data:{files:[{name:drawing, data:image}], note:'skip-ceiling-role-test'}});
   assert.equal(rejected.status, 422);
   assert.deepEqual((await rejected.json()).collaboration.missingRoles, ['ceiling_recognition']);
-  const missingMep = await restarted.request('/api/plan/import', {method:'POST',
-    data:{files:[{name:drawing, data:image}, {name:mepDrawing, data:image, kind:'mep'}], note:'skip-mep-role-test'}});
-  assert.equal(missingMep.status, 422);
-  assert.deepEqual((await missingMep.json()).collaboration.missingRoles, ['mep_recognition']);
+  for (const role of ['electrical_recognition', 'plumbing_recognition']) {
+    const missing = await restarted.request('/api/plan/import', {method:'POST',
+      data:{files:[{name:drawing,data:image}, {name:mepDrawing,data:image,kind:'mep'}], note:'skip-' + role + '-test'}});
+    assert.equal(missing.status, 422);
+    assert.deepEqual((await missing.json()).collaboration.missingRoles, [role]);
+  }
+  const requested = await restarted.request('/api/plan/import', {method:'POST',
+    data:{files:[{name:drawing,data:image}], note:'识别给排水 skip-plumbing_recognition-test'}});
+  assert.equal(requested.status, 422);
+  assert.deepEqual((await requested.json()).collaboration.missingRoles, ['plumbing_recognition']);
+  const missingPlumbingResult = await restarted.request('/api/plan/import', {method:'POST',
+    data:{files:[{name:drawing,data:image}, {name:mepDrawing,data:image,kind:'mep'}], note:'missing-plumbing-result-test'}});
+  assert.equal(missingPlumbingResult.status, 422);
+  const rejectedResult = await missingPlumbingResult.json();
+  assert.deepEqual(rejectedResult.collaboration.missingRoles, []);
+  assert.match(rejectedResult.error, /给排水/);
   const missingValidation = await restarted.request('/api/plan/import', {method:'POST',
     data:{files:[{name:noValidatorDrawing,data:image}]}});
   assert.equal(missingValidation.status, 200);
   const draft = await missingValidation.json();
   assert.equal(draft.plan.rooms.length, 1);
   assert.equal(draft.sourceValidation.status, 'needs_review');
+
+  for (const [mepNote, ids] of [
+    ['plumbing-only-test', ['floor-drain']],
+    ['both-mep-test', ['floor-drain', 'floor-outlet']],
+  ]) {
+    const response = await restarted.request('/api/plan/import', {method:'POST',
+      data:{files:[{name:drawing,data:image}, {name:mepDrawing,data:image,kind:'mep'}], note:mepNote}});
+    assert.equal(response.status, 200);
+    const combined = await response.json();
+    assert.equal(combined.mepMeta.source, 'drawing');
+    assert.deepEqual(combined.mep.devices.map(device => device.id).sort(), ids);
+    assert.ok(['electrical_recognition', 'plumbing_recognition']
+      .every(role => combined.collaboration.completedRoles.includes(role)));
+  }
 
   const unaligned = await restarted.request('/api/plan/import', {method:'POST',
     data:{files:[{name:drawing,data:image}, {name:mepDrawing,data:image,kind:'mep'}], note:'unaligned-mep-test'}});
@@ -416,7 +459,7 @@ test('drawing jobs preserve all sources, verify recognition, and review after re
   const uncertainDraft = await uncertain.json();
   assertMepDraft(uncertainDraft, 'unavailable');
   assert.ok(uncertainDraft.mepMeta.evidence.some(item => item.file === drawing && item.location === '第 1 页客厅'));
-  assert.ok(uncertainDraft.mepMeta.warnings.includes('来源图中的标高尚未识别'));
+  assert.ok(uncertainDraft.mepMeta.warnings.includes('电气：来源图中的标高尚未识别'));
   // The validator reported no MEP annotation, but unresolved source evidence still needs review.
   assert.equal(uncertainDraft.sourceValidation.status, 'needs_review');
 });
