@@ -2,12 +2,21 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="theme-color" content="#fffdf9">
 <title>户型装修设计</title>
+<meta name="description" content="查看户型示例，摆放家具，设计天花和水电。支持导入图纸、2D 与 3D 编辑、方案对比和打印。">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="户型装修设计">
+<meta property="og:title" content="户型装修设计">
+<meta property="og:description" content="导入自己的户型，试摆家具，用 3D 查看方案，并把平面图保存为 PDF。">
+<meta property="og:url" content="https://aitobee.muskapis.com/interior-design/">
+<meta property="og:image" content="https://aitobee.muskapis.com/interior-design/assets/studio-share.jpg">
+<meta property="og:image:alt" content="户型装修设计中的 125-C 示例平面图">
+<link rel="icon" type="image/png" href="./assets/studio-icon.png">
 <script>
 {
   const firstInput = new AbortController();
@@ -22,14 +31,15 @@
 </script>
 <style>
 :root{
-  --bg:#f3efe7; --paper:#f7f4ee; --panel:#fffdf9; --line:#e3dccf; --ink:#2b2824; --muted:#8a8174;
-  --accent:#b5653a; --accent-soft:#f3e3d8; --teal:#2f5d62;
+  --bg:#f3efe7; --paper:#f7f4ee; --panel:#fffdf9; --line:#e3dccf; --ink:#2b2824; --muted:#746a5e;
+  --accent:#a25933; --accent-soft:#f3e3d8; --teal:#2f5d62;
 }
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);overflow:hidden;overscroll-behavior:none;touch-action:manipulation;
   -webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent;
   font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
 button,input,select{font:inherit;color:inherit}
+:where(button,a,summary,[tabindex]):focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 .app{display:grid;grid-template-rows:auto minmax(0,1fr) 30px;grid-template-columns:236px minmax(0,1fr) 300px;height:100vh;height:100dvh;
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
@@ -688,7 +698,7 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
 #brandEdit{font:inherit;font-weight:600;font-size:15px;letter-spacing:.5px;border:1px solid var(--accent);border-radius:6px;
   padding:1px 6px;background:#fff;color:var(--ink);width:15em;max-width:46vw;outline:none;box-shadow:0 0 0 2px var(--accent-soft)}
 .imp-wrap{position:fixed;inset:0;z-index:35;display:none;justify-content:center;align-items:flex-start;
-  padding:60px 16px 16px;pointer-events:none}
+  padding:60px 16px 16px;pointer-events:auto}
 .imp-wrap.on{display:flex}
 .imp-box{pointer-events:auto;display:flex;flex-direction:column;gap:10px;width:390px;max-width:calc(100vw - 32px);
   max-height:calc(100dvh - 90px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;
@@ -930,10 +940,9 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
   transition:left .22s ease,top .22s ease}
 #tour h4{margin:0 0 7px;font-size:15px;letter-spacing:.2px}
 #tour p{margin:0;color:var(--muted);font-size:12.5px;line-height:1.7;white-space:pre-line}
-#tour .foot{display:flex;align-items:center;gap:6px;margin-top:14px}
-#tour .dots{display:flex;gap:5px;margin-right:auto;align-items:center}
-#tour .dots i{width:6px;height:6px;border-radius:50%;background:var(--line);transition:width .2s,background .2s}
-#tour .dots i.on{width:16px;border-radius:3px;background:var(--accent)}
+#tour .foot{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:14px}
+#tour .dots{margin-right:auto;font-size:11px;color:var(--muted);white-space:nowrap}
+.tour-choices{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.tour-choices[hidden]{display:none}.tour-choices .btn{min-height:36px;border:1px solid var(--line);background:#fff;white-space:normal}
 #tour .foot .btn{border:1px solid var(--line);background:#fff;padding:5px 12px}
 #tour .foot .btn.primary{border-color:transparent;background:var(--accent);color:#fff}
 #tour .foot .btn.primary:hover{background:#9f5530}
@@ -941,7 +950,8 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
 #tour .foot .btn.ghost:hover{background:#f2ece2;color:var(--ink)}
 #tour .khint{margin-top:9px;font-size:11px;color:var(--muted);letter-spacing:.2px}
 @media (max-width:640px){
-  #tour .card{left:8px !important;right:8px;top:auto !important;bottom:calc(8px + env(safe-area-inset-bottom));width:auto;max-width:none}
+  #tour .card{left:8px !important;right:8px;top:auto !important;bottom:calc(8px + env(safe-area-inset-bottom));width:auto;max-width:none;max-height:calc(100dvh - 24px - env(safe-area-inset-bottom));overflow:auto}
+  #tour .khint{display:none}
   #tour h4{font-size:14px}
 }
 @media (max-width:700px){#layers{flex-wrap:wrap;max-width:100%}.ceil-field input,.ceil-field select{font-size:16px}}
@@ -1106,6 +1116,50 @@ body.m3d #viewSeg .pill{transform:translateX(calc(var(--view-button-width) + 2px
 #toolbarMore[aria-expanded="true"] + #toolbarOptions .toolbar-preferences{display:flex}
 #toolbarCommands{padding-block:2px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-inline:contain}
 #toolbarCommands .grp{flex:none}
+#toolbarCompactTools{display:none}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+#viewSeg[aria-busy="true"] [data-view="3d"]{cursor:progress;text-decoration:underline dotted;text-underline-offset:3px}
+.studio-recovery{position:fixed;z-index:100;inset:auto 1rem 1rem;max-width:42rem;max-height:55vh;overflow:auto;margin-inline:auto;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:.5rem;padding:.75rem;box-shadow:0 4px 20px #0002}
+.studio-recovery [role="group"]{display:flex;gap:.5rem;flex-wrap:wrap}
+body[data-workspace="plan"] #toolbarCompactChoices #tools,
+body[data-workspace="mep"] #toolbarCompactChoices #toolbarMepCommands{border:0;display:grid;gap:3px}
+#toolbarCompactChoices .btn{white-space:nowrap}
+.brand-save{display:flex;align-items:center;gap:4px;color:var(--muted);font-size:11px;line-height:1.15;min-width:0}
+#projectSaveStatus{font-size:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#projectSaveStatus[data-state="failed"]{color:#922f2b;font-weight:600}
+#projectSaveRetry{padding:0 4px;flex:none}
+#projectSaveRetry[hidden],#projectImportSignIn[hidden]{display:none}
+.project-start{display:grid;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line);flex:none}
+.project-start-actions{display:flex;gap:6px;flex-wrap:wrap}
+.project-start-actions .btn{flex:1 0 auto;text-align:center;border:1px solid var(--line)}
+.project-local-note{margin:0;color:var(--muted);font-size:12px;line-height:1.4}
+#panel .quick-controls{margin:0;border-bottom:1px solid var(--line);padding:8px 10px}
+#panel .quick-controls summary{cursor:pointer;font-weight:600}
+#panel .quick-controls .kbd{margin-top:8px}
+@media(pointer:coarse),(max-width:760px){#panel .quick-controls.keyboard{display:none}}
+.room-start-dialog{width:min(430px,calc(100vw - 28px))}
+.room-start-body{display:grid;gap:12px;padding:14px}
+.room-start-field{display:grid;gap:5px;min-width:0}
+.room-start-field input{min-width:0;width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:7px;background:#fff;font:inherit}
+.room-start-dimensions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.room-start-error{color:#922f2b}
+.room-start-error:empty{display:none}
+.room-start-dialog .scheme-confirm-actions{flex-wrap:wrap}
+@media(pointer:coarse){.room-start-field input{font-size:16px}}
+
+#panel .layout-multi-items{display:grid;gap:5px;max-height:240px;overflow:auto;margin:8px 0 10px}
+#panel .layout-multi-items label{display:flex;align-items:center;gap:7px;min-height:24px}
+#gDims .dim-manual .dim-label{text-decoration:underline;text-underline-offset:.25em}
+@media(max-width:700px){
+  #toolbarCommands{overflow:visible}
+  #toolbarCompactTools{display:block;position:static;min-width:0}
+  #toolbarCompactTools summary{overflow:hidden;text-overflow:ellipsis}
+  #toolbarCompactChoices{inset-inline:8px auto}
+  body[data-workspace="ceiling"] #toolbarCompactTools{display:none}
+}
+@media(max-width:360px){
+  #toolbarCommands .btn,#toolbarCompactTools summary,#zoomControls .btn{padding-inline:4px;font-size:12px}
+}
 #toolbarCeilingCommands,#toolbarMepCommands,#toolbarMepRouting{display:none}
 body[data-workspace="mep"] #toolbarMepRouting{display:flex}
 #toolbarGenerateRoutes{background:var(--accent-soft);color:var(--ink)}
@@ -1140,14 +1194,17 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 }
 @media (max-width:480px){
   .toolbar-primary,.toolbar-secondary{column-gap:5px}
+  .toolbar-primary{grid-template-areas:"identity identity global" "workspace view panes"}
   .toolbar-identity,.toolbar-global,.toolbar-display,#toolbarCommands{gap:4px}
-  #schemeBar select{width:76px}
+  .toolbar-identity .brand{flex:1 1 56px}
+  #schemeBar select{width:clamp(56px,19vw,82px);text-overflow:ellipsis}
   #schemeMore summary{padding-inline:6px}
   #projectToggle{padding-inline:7px}
-  #projectToggle::after,#projectToggle > span[data-en],#paneBtns .pane-label{display:none}
-  #paneBtns .btn{justify-content:center;min-width:30px}
+  #projectToggle::after,#projectToggle > span[data-en],#paneBtns .btn > [aria-hidden="true"]{display:none}
+  #paneBtns .btn{justify-content:center;min-width:36px}
   #viewSeg{--view-button-width:32px}
   #viewSeg .btn{padding-inline:0}
+  #toolbarOptions .toolbar-preferences #toolbarHistory{order:-1}
   .toolbar-display > .menu{position:static}
   .toolbar-display > .menu > .menu-pop{inset-inline-end:8px}
 }
@@ -1165,12 +1222,13 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
   #paneBtns .btn{min-width:38px}
 }
 </style>
-<script type="importmap">
+<script id="studio3dImports" type="application/json">
 {"imports":{
-  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three":"./vendor/three-0.160.0-f01d50594f24/build/three.module.min.js",
+  "three/addons/":"./vendor/three-0.160.0-f01d50594f24/examples/jsm/"
 }}
 </script>
+<script src="./js/recovery.js?v=1"></script>
 </head>
 <body>
 <div class="app">
@@ -1185,6 +1243,17 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
             <div class="project-heading">
               <h2 id="projectTitle" data-en="Projects">项目</h2>
               <button class="btn" id="projectClose" type="button" title="关闭项目列表" data-en-title="Close projects"><span aria-hidden="true">×</span></button>
+            </div>
+            <div class="project-start" aria-labelledby="projectStartLabel">
+              <span id="projectStartLabel" data-en="Start a design">开始设计</span>
+              <div class="project-start-actions">
+                <button id="projectSample" class="btn" type="button" data-en="125-C sample">125-C 示例</button>
+                <button id="projectNew" class="btn" type="button" data-en="Start from blank">空白开始</button>
+                <button id="projectManual" class="btn" type="button" data-en="Build a room">手动建房间</button>
+                <button id="projectImport" class="btn primary" type="button" data-en="Import a drawing">导入图纸</button>
+                <a id="projectImportSignIn" class="btn primary" hidden data-en="Sign in to import a drawing">登录后导图</a>
+              </div>
+              <p class="project-local-note" data-en="Projects and schemes are saved in this browser. Signing in to AI does not sync them. Export project JSON to back up or move devices.">项目和方案保存在此浏览器。登录 AI 不会同步。备份或换设备时请导出完整项目 JSON。</p>
             </div>
             <div class="project-toolbar">
               <div class="project-search"><input type="search" id="projectSearch" aria-label="搜索项目" placeholder="搜索项目" autocomplete="off" spellcheck="false"></div>
@@ -1201,13 +1270,10 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
             <p id="projectWarning" role="status" hidden></p>
             <div id="projectList"></div>
             <p id="projectEmpty"><strong data-en="No projects yet">还没有项目</strong></p>
-            <div class="project-footer">
-              <button class="btn" id="projectNew" type="button" data-en="New project">新建项目</button>
-              <button class="btn primary" id="projectImport" type="button" data-en="Import drawing">导入图纸</button>
-            </div>
           </section>
         </div>
-        <div class="brand"><b id="brandName" tabindex="0" role="button" title="点击重命名方案" data-en-title="Click to rename the plan">三室两厅两卫 · 装修设计</b><input id="brandEdit" hidden maxlength="60" spellcheck="false" aria-label="方案名称"><span id="subtitle">原始户型 1:60 · 尺寸单位 mm</span></div>
+        <div class="brand"><b id="brandName" tabindex="0" role="button" title="点击重命名方案" data-en-title="Click to rename the plan">三室两厅两卫 · 装修设计</b><input id="brandEdit" hidden maxlength="60" spellcheck="false" aria-label="方案名称"><span id="subtitle">原始户型 1:60 · 尺寸单位 mm</span>
+          <div class="brand-save"><small id="projectSaveStatus" role="status" aria-live="polite" aria-atomic="true"></small><button class="btn" id="projectSaveRetry" type="button" hidden></button></div></div>
         <div id="schemeBar" hidden>
           <select id="schemeSelect" class="scheme-select" aria-label="当前方案"></select>
           <details id="schemeMore">
@@ -1216,7 +1282,6 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
               <button id="schemeNew" class="btn" type="button" aria-haspopup="dialog" data-en="New scheme">新建方案</button>
               <button id="schemeCompare" class="btn" type="button" aria-haspopup="dialog" data-en="Compare">对比方案</button>
               <button id="schemeRename" type="button" class="btn" aria-haspopup="dialog" data-en="Rename scheme">重命名方案</button>
-              <button class="btn danger" id="clearAll" title="清空所有家具家电（可撤销）" data-en-title="Remove all furniture and appliances (undoable)" data-en="Clear layout">清空布置</button>
               <button id="schemeDelete" type="button" class="btn danger" aria-haspopup="dialog" data-en="Delete scheme">删除方案</button>
             </div>
           </details>
@@ -1232,6 +1297,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
         <button class="btn" type="button" data-view="2d" aria-pressed="true">2D</button>
         <button class="btn" type="button" data-view="3d" aria-pressed="false">3D</button>
       </div>
+      <span id="viewLoadStatus" role="status" class="sr-only"></span>
       <div class="grp" id="paneBtns">
         <button class="btn chip" id="tgLib" type="button" aria-controls="libraryPane">
           <span aria-hidden="true">◧</span><span class="pane-label" data-en="Tools">工具</span>
@@ -1254,10 +1320,11 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
               <button class="btn" id="importProj" data-en="Import project or design JSON" title="选择已导出的项目或设计 JSON" data-en-title="Choose an exported project or design JSON">导入项目或设计 JSON</button>
               <button class="btn" id="exportProj" data-en="Export full project JSON" title="包含识别底稿及全部方案的设计、漫游机位和效果图记录" data-en-title="Includes the baseline and all schemes with their designs, walk points, and renders">导出完整项目 JSON</button>
               <button class="btn" id="exportPng" data-en="Export current view as PNG" title="生成当前平面或 3D 视图的图片" data-en-title="Save an image of the current floor plan or 3D view">导出当前视图 PNG</button>
+              <button class="btn" id="exportPrint" data-en="Print floor plan / save PDF">打印平面图 / 保存 PDF</button>
               <button class="btn" id="exportDwg" type="button" data-en="Export floor plan as DWG" title="包含墙、门窗、家具和尺寸。天花设计可导出为设计 JSON 或当前视图 PNG" data-en-title="Includes walls, openings, furniture, and dimensions. Export ceiling designs as design JSON or a current-view PNG" hidden>导出户型平面 DWG</button>
               <button class="btn" id="exportJson" data-en="Export design JSON" title="包含户型、家具、尺寸和天花设计" data-en-title="Includes the floor plan, furniture, dimensions, and ceiling design">导出设计 JSON</button>
               <button class="btn" id="load125c" data-en="Open 125-C sample in a new project" title="在新项目打开示例户型" data-en-title="Open the sample floor plan as a new project">在新项目打开 125-C 示例</button>
-              <button class="btn" id="tourStart" data-en="Quick tour">使用引导</button>
+              <button class="btn danger" id="clearAll" title="清空所有家具家电（可撤销）" data-en-title="Remove all furniture and appliances (undoable)" data-en="Clear layout">清空布置</button>
               <button class="btn danger" id="reset" data-en="Reset to default">重置为默认方案</button>
             </div>
           </details>
@@ -1267,7 +1334,8 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
               <button class="btn chip" data-lang="zht" title="繁體中文">繁</button>
               <button class="btn chip" data-lang="en" title="English">EN</button>
             </div>
-            <button class="btn" id="fullscreen" title="全屏 (Shift+F)" style="border:1px solid var(--line);background:#fff">⛶ 全屏</button>
+            <button class="btn" id="tourStart" data-en="Quick tour">使用引导</button>
+            <button class="btn" id="fullscreen" aria-label="全屏" data-en-aria-label="Fullscreen" title="全屏 (Shift+F)" style="border:1px solid var(--line);background:#fff">⛶ 全屏</button>
           </div>
         </div>
       </div>
@@ -1280,9 +1348,10 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
         <div class="grp only2d" id="tools">
           <button class="btn on" data-tool="select" title="选择 / 移动 (V)" data-en-title="Select / Move (V)" data-en="Select">选择</button>
           <button class="btn" data-tool="measure" title="测量 (M)" data-en-title="Measure (M)" data-en="Measure">测量</button>
-          <button class="btn" data-tool="dimension" title="吸附墙面添加分段尺寸 (D)" data-en-title="Snap to faces to add a dimension (D)" data-en="Dimension">标注</button>
-          <button class="btn" data-tool="wall" data-en="Wall design">墙面设计</button>
-          <button class="btn" data-tool="demolish" title="拆改非承重墙 (X)" data-en-title="Demolish non-bearing walls (X)" data-en="Demolish">拆改墙体</button>
+          <button class="btn" data-tool="dimension" title="吸附墙面添加分段尺寸 (D)" data-en-title="Snap to faces to add a dimension (D)" data-en="Mark sizes">标尺寸</button>
+          <button class="btn" data-tool="wall" data-en="Change wall finish">改墙面</button>
+          <button class="btn" data-tool="demolish" title="试拆非承重隔断，可撤销 (X)" data-en-title="Try removing non-bearing partitions (undoable, X)" data-en="Try removing a partition">试拆隔断</button>
+          <button class="btn" id="multiSelectLayout" type="button" aria-pressed="false" data-en="Select multiple">多选</button>
         </div>
         <div class="grp only2d" id="toolbarCeilingCommands">
           <button class="btn" id="toolbarCeilingRoom" type="button" data-en="Design room">设计房间</button>
@@ -1294,6 +1363,10 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
           <button class="btn" id="toolbarMepRun" type="button" data-en="Draw pipes">手绘管线</button>
           <button class="btn" id="toolbarMepChecks" type="button" data-en="Checks">校核</button>
         </div>
+        <details id="toolbarCompactTools" class="menu only2d" data-toolbar-popover>
+          <summary class="btn" data-en="Edit tools ▾">编辑工具 ▾</summary>
+          <div class="menu-pop" id="toolbarCompactChoices"></div>
+        </details>
         <div class="grp only3d" id="modes3d">
           <button class="btn on" data-mode="orbit" data-en="Orbit">鸟瞰</button>
           <button class="btn" data-mode="walk" data-en="Walk">漫游</button>
@@ -1304,8 +1377,8 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
       </div>
       <div class="toolbar-display">
         <div class="grp only2d" id="zoomControls">
-          <button class="btn" id="zoomOut" title="缩小" data-en-title="Zoom out">−</button>
-          <button class="btn" id="zoomIn" title="放大" data-en-title="Zoom in">＋</button>
+          <button class="btn" id="zoomOut" aria-label="缩小" data-en-aria-label="Zoom out" title="缩小" data-en-title="Zoom out">−</button>
+          <button class="btn" id="zoomIn" aria-label="放大" data-en-aria-label="Zoom in" title="放大" data-en-title="Zoom in">＋</button>
           <button class="btn" id="fit" title="适应窗口 (F)" data-en-title="Fit to window (F)" data-en="Fit">适应</button>
         </div>
         <details class="menu only2d" id="toolbarLayers2d" data-toolbar-popover>
@@ -1321,8 +1394,8 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
               <button id="ceilingOverlay" type="button" class="btn chip" aria-pressed="false" title="在普通平面图叠加天花方案" data-en-title="Overlay the ceiling plan on the floor plan" data-en="Ceiling overlay">顶面叠加</button>
             </div>
             <div class="grp">
-              <button class="btn" id="s60" title="按 1:60 显示（与原图同比例）" data-en-title="Show at 1:60 (same scale as the original plan)">1:60</button>
-              <button class="btn" id="s100" title="按 1:100 显示" data-en-title="Show at 1:100">1:100</button>
+              <button class="btn" id="s60" title="在屏幕上近似按 1:60 显示" data-en-title="Show at approximately 1:60 on screen">≈1:60</button>
+              <button class="btn" id="s100" title="在屏幕上近似按 1:100 显示" data-en-title="Show at approximately 1:100 on screen">≈1:100</button>
             </div>
           </div>
         </details>
@@ -1405,6 +1478,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
       <section id="mepCommands" class="mep-section"></section>
       <section id="mepCircuitList" class="mep-section"></section>
     </section>
+    <button type="button" id="toggle3dLibrary" class="btn only3d" aria-controls="lib" aria-expanded="false" data-en="Furniture library">家具库</button>
     <section id="lib" aria-labelledby="libTitle">
       <div class="lib-controls">
         <h4 id="libTitle" data-en="Furniture library">家具库</h4>
@@ -1605,7 +1679,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 
   <footer>
     <span class="only2d">X <b id="cx">—</b></span><span class="only2d">Y <b id="cy">—</b></span>
-    <span class="only2d"><span data-en="Scale">当前比例</span> <b id="ratio">—</b></span>
+    <span class="only2d"><span data-en="Approx. display scale">屏幕近似比例</span> <b id="ratio">—</b></span>
     <span id="hover" class="only2d"></span>
     <span class="spacer"></span>
     <span id="tip"></span>
@@ -1624,12 +1698,17 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
     <p id="walkPointStatus" role="status" aria-live="polite"></p>
   </div>
 </dialog>
-<div id="tour" role="dialog" aria-modal="true" aria-labelledby="tourTitle">
+<div id="tour" role="dialog" aria-modal="true" aria-labelledby="tourTitle" aria-describedby="tourBody">
   <div class="veil"></div>
   <div class="hole" id="tourHole" hidden></div>
   <div class="card" id="tourCard">
     <h4 id="tourTitle"></h4>
     <p id="tourBody"></p>
+    <div id="tourChoices" class="tour-choices" hidden aria-label="项目起点">
+      <button id="tourSample" class="btn" type="button">125-C 示例</button>
+      <button id="tourImport" class="btn" type="button">导入我的户型</button>
+      <button id="tourManual" class="btn" type="button">手动建房间</button>
+    </div>
     <div class="foot">
       <div class="dots" id="tourDots"></div>
       <button class="btn ghost" id="tourSkip">跳过</button>
@@ -1651,8 +1730,8 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 </div>
 <!-- 图纸上传与识别结果预览 -->
 <div class="imp-wrap" id="impWrap" aria-hidden="true">
-  <div class="imp-box" id="impDlg" role="dialog" aria-modal="false" aria-labelledby="impTitle">
-    <div class="imp-head"><b id="impTitle">导入图纸</b><button class="imp-x" id="impClose" type="button" title="关闭" data-en-title="Close">×</button></div>
+  <div class="imp-box" id="impDlg" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="impTitle">
+    <div class="imp-head"><b id="impTitle">导入图纸</b><button class="imp-x" id="impClose" type="button" aria-label="关闭" data-en-aria-label="Close" title="关闭" data-en-title="Close">×</button></div>
 
     <div id="impPick">
       <div class="imp-drop" id="impDrop" role="button" tabindex="0"><b id="impDropTitle">选择户型图（必选）</b><br><span id="impDropHint">图片、PDF、CAD 导出或 JSON</span></div>
@@ -1717,9 +1796,9 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 </div>
 
 <!-- 复核大图：对比切换悬浮在图上，滚轮缩放、拖动平移 -->
-<div class="imp-view" id="impView" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="impViewTitle">
+<div class="imp-view" id="impView" aria-hidden="true" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="impViewTitle">
   <div class="imp-view-head"><b id="impViewTitle">户型对比</b><small id="impViewNote"></small><span class="spacer"></span>
-    <button class="imp-view-x" id="impViewClose" type="button" title="关闭" data-en-title="Close">×</button></div>
+    <button class="imp-view-x" id="impViewClose" type="button" aria-label="关闭大图" data-en-aria-label="Close large view" title="关闭" data-en-title="Close">×</button></div>
   <div class="imp-view-controls">
     <div class="imp-view-seg" id="impViewSeg" role="group"></div>
     <div class="imp-view-seg" id="impViewLayer" role="group" hidden></div>
@@ -1790,18 +1869,18 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
   <p id="schemeCompareDifferences" aria-live="polite"></p>
 </dialog>
 
-<script src="./js/core.js?v=7"></script>
-<script src="./js/plan.js?v=8"></script>
+<script src="./js/core.js?v=8"></script>
+<script src="./js/plan.js?v=9"></script>
 <script src="./js/furniture-catalog.js?v=3"></script>
 <script src="./js/open-furniture-catalog-data.js?v=10"></script>
 <script src="./js/open-furniture-models.js?v=5"></script>
 <script src="./js/furniture-height.js?v=2"></script>
-<script src="./js/geom.js?v=14"></script>
+<script src="./js/geom.js?v=15"></script>
 <script src="./js/custom-furniture.js?v=3"></script>
 <script src="./js/dimension-geometry.js"></script>
-<script src="./js/dimensions.js?v=5"></script>
+<script src="./js/dimensions.js?v=6"></script>
 <script src="./js/ceiling-model.js?v=7"></script>
-<script src="./js/ceiling-furniture.js?v=5"></script>
+<script src="./js/ceiling-furniture.js?v=6"></script>
 <script src="./js/furniture-surface-rules.js?v=1"></script>
 <script src="./js/furniture-placement.js?v=6"></script>
 <script src="./js/window-height.js"></script>
@@ -1811,26 +1890,28 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/mep-model.js?v=2"></script>
 <script src="./js/mep-network.js?v=6"></script>
 <script src="./js/mep-rules.js"></script>
-<script src="./js/store.js?v=10"></script>
+<script src="./js/store.js?v=11"></script>
 <script src="./js/dimension-calibration.js?v=6"></script>
-<script src="./js/draw2d.js?v=17"></script>
-<script src="./js/furniture-elevation.js?v=1"></script>
-<script src="./js/furniture-placement-ui.js?v=4"></script>
+<script src="./js/draw2d.js?v=18"></script>
+<script src="./js/furniture-elevation.js?v=2"></script>
+<script src="./js/furniture-placement-ui.js?v=5"></script>
 <script src="./js/wall-design.js?v=2"></script>
-<script src="./js/panel.js?v=20"></script>
-<script src="./js/interact.js?v=28"></script>
-<script src="./js/ceiling-editor.js?v=13"></script>
-<script src="./js/io.js?v=21"></script>
+<script src="./js/panel.js?v=21"></script>
+<script src="./js/interact.js?v=29"></script>
+<script src="./js/ceiling-editor.js?v=14"></script>
+<script src="./js/print-report.js?v=1"></script>
+<script src="./js/toolbar-responsive.js?v=1"></script>
+<script src="./js/io.js?v=22"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
-<script src="./js/import.js?v=16"></script>
+<script src="./js/import.js?v=17"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
-<script src="./js/assistant.js?v=15"></script>
-<script src="./js/schemes-compare.js?v=3"></script>
-<script src="./js/schemes-ui.js?v=2"></script>
-<script src="./js/projects.js?v=17"></script>
-<script src="./js/tour.js?v=4"></script>
-<script src="./js/view3d-models.js?v=7"></script>
-<script src="./js/view3d.js?v=32"></script>
-<script src="./js/mep-editor.js?v=13"></script>
+<script src="./js/assistant.js?v=16"></script>
+<script src="./js/schemes-compare.js?v=4"></script>
+<script src="./js/schemes-ui.js?v=3"></script>
+<script src="./js/projects.js?v=18"></script>
+<script src="./js/room-start.js?v=1"></script>
+<script src="./js/tour.js?v=5"></script>
+<script src="./js/view3d-loader.js?v=1" data-models="./js/view3d-models.js?v=7" data-engine="./js/view3d.js?v=33"></script>
+<script src="./js/mep-editor.js?v=14"></script>
 </body>
 </html>

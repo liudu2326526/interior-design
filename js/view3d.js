@@ -1,10 +1,10 @@
 /* Three.js 场景、相机和室内交互。
  * 依赖 App.core、App.store、App.geom、App.plan、App.draw2d、App.interact、App.assistant、App.view3dModels。
  */
-(async () => {
+globalThis.App.initializeView3d = async function(){
   'use strict';
   const App = globalThis.App;
-  // 外置经典脚本支持 file:// 打开，Three.js 继续通过 importmap 从 CDN 加载。
+  // 外置经典脚本支持 file://。首次打开 3D 时才按 importmap 加载 Three.js。
   const [THREE, {OrbitControls}, {PointerLockControls}, {RoundedBoxGeometry}, {RoomEnvironment}, {CSS2DRenderer, CSS2DObject}] = await Promise.all([
     import('three'),
     import('three/addons/controls/OrbitControls.js'),
@@ -52,7 +52,7 @@
   let attachedBays = [];
   let sigArch = '', sigFurn = '', sigLabels = '', sigMep = '', syncedWorkspace, grow = 1, furnGrow = 1;
   const xrayMats = new Map(), xrayMeshes = new Map();
-  const mepGroups = new Map(), mepSystemsOff = new Set();
+  const mepGroups = new Map();
   let mepCircuit = null, captureView = false, archBuilds = 0;
   const doors = [], keys = {};
   let doorPlanRev = -1;
@@ -60,10 +60,7 @@
 
   /* ======================= 初始化 ======================= */
   function init(){
-    if (inited) return; inited = true;
-    // 先探测 WebGL：不支持时告诉调用方，由 setView 退回 2D，而不是留下半初始化的场景
-    const probe = document.createElement('canvas');
-    if (!probe.getContext('webgl2') && !probe.getContext('webgl')){ inited = false; throw new Error('WebGL unavailable'); }
+    if (inited) return;
     renderer = new THREE.WebGLRenderer({antialias:true, preserveDrawingBuffer:true});
     clipDefault = renderer.clippingPlanes ?? null;      // 室内裁切退出时恢复到该值（r160 为 null）
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -168,6 +165,8 @@
       const [cx,cy]=App.interact.snapMove(f,g.x-fdrag.ox,g.y-fdrag.oy);
       App.placement.move(f,cx,cy);
       App.placement.resolveAll();
+      const conflicts = App.interact.layoutCollisions(f);
+      selHelper?.material.color.setHex(conflicts.wall || conflicts.items.length ? 0x9c3630 : 0xb5653a);
       for (const model of furnG.children){
         const item=App.store.getF(model.userData.fid);
         if (!item) continue;
@@ -189,6 +188,7 @@
       } else {
         if (e.type==='pointercancel'){
           App.store.state.furniture=JSON.parse(d.before).state.furniture;
+          selHelper?.material.color.setHex(0xb5653a);
           sync(true);
         } else {
           App.store.commit(d.before);
@@ -241,6 +241,7 @@
       }
     }).observe(stage);
     bindUI();
+    inited = true;
   }
 
   /* ======================= 材质 ======================= */
@@ -1466,12 +1467,12 @@
     labelG.children.slice().forEach(o => { o.element.remove(); labelG.remove(o); });
     App.store.ROOMS.filter(r => r.at).forEach(r => {
       const el = document.createElement('div'); el.className = 'rlabel';
-      el.innerHTML = `${App.core.esc(App.core.nm(App.store.roomState(r.id).name))}<small>${App.geom.roomArea(r).toFixed(1)}m²</small>`;
+      el.innerHTML = `${App.core.esc(App.core.roomName(r.id))}<small>${App.geom.roomArea(r).toFixed(1)}m²</small>`;
       const o = new CSS2DObject(el); o.position.set(wx(r.at[0]), (opt.cut === FULL_WALL_MODE ? ceilingY(r.id) : opt.cut) + .15, wz(r.at[1])); o.visible = labelG.visible; labelG.add(o);
     });
     const counted = App.store.ROOMS.filter(r => r.counted !== false);
     App.core.$('#roomList').innerHTML = counted.map(r => `<div class="rrow">
-      <button data-room="${App.core.esc(r.id)}"><span>${App.core.esc(App.core.nm(App.store.roomState(r.id).name))}</span><small>${App.geom.roomArea(r).toFixed(2)} m²</small></button>
+      <button data-room="${App.core.esc(r.id)}"><span>${App.core.esc(App.core.roomName(r.id))}</span><small>${App.geom.roomArea(r).toFixed(2)} m²</small></button>
       <button class="rent" data-enter="${App.core.esc(r.id)}"></button></div>`).join('')
       + `<div class="rrow"><button data-room="__all"><span>${App.core.tr('全屋', 'Whole home')}</span><small>${counted.reduce((a, r) => a + App.geom.roomArea(r), 0).toFixed(2)} m²</small></button></div>`;
     syncRoomListSel();
@@ -1501,6 +1502,7 @@
 
   /* ======================= 水电三维 ======================= */
   const mepFilterKey = system => system === 'supplyCold' || system === 'supplyHot' ? 'water' : system;
+  const mepSystemVisible = system => App.mepEditor?.systemVisible?.(mepFilterKey(system)) ?? true;
   const editorRoutePreview = () => App.mepEditor?.routePreview();
   const currentMep = () => App.store.ui.mepPreview?.state?.mep ?? App.store.ui.mepPreview?.mep ??
     editorRoutePreview()?.previewMep ?? App.store.state.mep;
@@ -1509,6 +1511,7 @@
   const mepMarker = new THREE.BoxGeometry(1, 1, 1);
   const mepUp = new THREE.Vector3(0, 1, 0);
   const mepMaterials = new Map();
+  let mepProposalHighlight = null;
 
   function mepGroup(system){
     const color = globalThis.MepCatalog?.systems?.[system]?.color;
@@ -1559,6 +1562,7 @@
     const state = App.store.state, mep = currentMep();
     if (!mep) return;
     const preview = editorRoutePreview();
+    const estimatedDevices = new Set(preview?.estimatedDeviceIds);
     const devices = globalThis.MepModel?.projectedDevices(mep, preview?.previewPlan ?? App.store.PLAN, state) ?? mep.devices;
     for (const device of devices || []){
       if (device.placementInvalid) continue;
@@ -1570,7 +1574,8 @@
       const size = globalThis.MepCatalog.devices?.[device.kind];
       if (device.furnitureId) marker.scale.setScalar(M(55));
       else marker.scale.set(M(size?.width || 55), M(size?.height || 55), M(size?.depth || 55));
-      marker.userData = {mepDevice:device.id, circuits:device.circuitId ? [device.circuitId] : []};
+      marker.userData = {mepDevice:device.id, baseScale:marker.scale.clone(), candidate:estimatedDevices.has(device.id),
+        circuits:device.circuitId ? [device.circuitId] : []};
       group.devices.add(marker);
     }
     addMepPipes(mep.runs || [], new Set(preview?.value.generatedRunIds));
@@ -1582,7 +1587,7 @@
       showDevices && devices.children.length || showRuns && runs.children.length);
     mepG.visible = !captureView && canSeeMep() && hasVisibleContent;
     for (const [system, layer] of mepGroups){
-      layer.root.visible = !mepSystemsOff.has(mepFilterKey(system));
+      layer.root.visible = mepSystemVisible(system);
       layer.devices.visible = showDevices;
       layer.runs.visible = showRuns;
     }
@@ -1593,10 +1598,13 @@
       const materials = mepMaterials.get(system);
       root.traverse(object => {
         if (!object.isMesh) return;
-        const matched = mepCircuit && object.userData.circuits.includes(mepCircuit);
-        object.material = !mepCircuit || matched ? object.userData.candidate ? materials.preview : materials.normal : materials.dimmed;
-        const radius = object.userData.radius;
+        const {candidate,mepRun,mepDevice,radius,baseScale,circuits} = object.userData;
+        const matched = mepCircuit && circuits.includes(mepCircuit) || candidate && mepProposalHighlight &&
+          mepProposalHighlight.id === (mepProposalHighlight.type === 'run' ? mepRun : mepDevice);
+        object.material = matched ? materials.normal : mepCircuit || mepProposalHighlight ? materials.dimmed :
+          candidate ? materials.preview : materials.normal;
         if (radius !== undefined) object.scale.x = object.scale.z = radius * (matched ? 1.7 : 1);
+        else if (baseScale) object.scale.copy(baseScale).multiplyScalar(matched ? 1.35 : 1);
       });
     }
   }
@@ -1625,6 +1633,7 @@
     $('#ceilingXrayValue').textContent = value;
     const filters = $('#mep3dSystems');
     if (filters) filters.hidden = !mepG?.visible;
+    syncMepSystemControls();
     const picker = $('#mep3dCircuit');
     if (picker) picker.hidden = !mepG?.visible || picker.options.length < 2;
   }
@@ -1666,16 +1675,23 @@
     return true;
   }
 
-  function setMepSystem(system, visible){
-    system = mepFilterKey(system);
-    if (visible) mepSystemsOff.delete(system);
-    else mepSystemsOff.add(system);
+  function syncMepSystemControls(){
     for (const button of document.querySelectorAll('#mep3dSystems [data-mep3d-system]')){
-      const selected = !mepSystemsOff.has(button.dataset.mep3dSystem);
+      const selected = mepSystemVisible(button.dataset.mep3dSystem);
       button.classList.toggle('on', selected);
       button.setAttribute('aria-pressed', String(selected));
     }
+  }
+
+  function setMepSystem(system,visible){
+    App.mepEditor?.sync3DSystem(mepFilterKey(system),Boolean(visible));
+    syncMepSystemControls();
     if (inited) updateMepVisibility();
+  }
+
+  function setMepProposalHighlight(item){
+    mepProposalHighlight = item ? {type:item.type,id:item.id} : null;
+    if (inited) updateMepEmphasis();
   }
 
   function setMepCircuit(id){
@@ -1963,7 +1979,7 @@
     }
     const st = App.store.roomState(id), m = App.plan.matInfo(st.mat);
     bar.hidden = false;
-    App.core.$('#rbName').textContent = App.core.nm(st.name);
+    App.core.$('#rbName').textContent = App.core.roomName(def, st);
     App.core.$('#rbMeta').innerHTML = `<i class="sw" style="background:${App.core.esc(m.sw)}"></i><span>${App.geom.fmt(App.geom.roomArea(def))} m² · ${App.core.esc(App.core.nm(m.name))}</span>`;
     const btn = App.core.$('#rbRender');
     if (btn) btn.disabled = !!(App.assistant.renderState && App.assistant.renderState.busy);
@@ -2020,6 +2036,26 @@
   }
 
   /* ======================= 进入 / 退出 3D ======================= */
+  function abandonView(){
+    active = false;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    anim = fly = wholeView = null;
+    opt.mode = 'orbit';
+    if (walkCtl?.isLocked) walkCtl.unlock();
+    stopTouchWalk();
+    clearWalkKeys();
+    App.core.$('#walkOverlay').style.display = 'none';
+    App.core.$('#cross').style.display = 'none';
+    stage.classList.remove('is3d','animating','roomview');
+    if (!inited){
+      orbit?.dispose();
+      walkCtl?.dispose();
+      renderer?.dispose();
+      renderer?.domElement.remove();
+      labelRenderer?.domElement.remove();
+    }
+  }
   async function enter(){
     init(); active = true;
     renderer.setSize(SW(), SH()); labelRenderer.setSize(SW(), SH()); camera.aspect = SW()/SH(); camera.updateProjectionMatrix();
@@ -2334,7 +2370,7 @@
   }
   function openWalkPicker(){
     if (!active || anim || stage.classList.contains('animating')) return;
-    const {$, esc, nm} = App.core, rooms = walkRooms(), map = $('#walkMap');
+    const {$, esc, roomName} = App.core, rooms = walkRooms(), map = $('#walkMap');
     const bounds = App.store.BOUNDS;
     const lastExit = lastWalkExit(roomView.id);
     const base = roomView.id && rooms[0] ? App.geom.bbox(rooms[0].poly) : [bounds.x,bounds.y,bounds.x+bounds.w,bounds.y+bounds.h];
@@ -2343,7 +2379,7 @@
     const pad = Math.max(160, Math.max(x1-x0,y1-y0)*.035);
     const labelSize = Math.max(90, Math.max(x1-x0,y1-y0)*.017);
     map.setAttribute('viewBox', `${x0-pad} ${y0-pad} ${x1-x0+2*pad} ${y1-y0+2*pad}`);
-    const names = rooms.map(room => nm(App.store.roomState(room.id).name));
+    const names = rooms.map(room => roomName(room.id));
     const floor = rooms.map((room,i) => App.draw2d.roomShape(room,
       `class="walk-map-room" fill="${outdoors(room) ? '#dce8d5' : '#ece0ce'}" stroke="#b8aa97" vector-effect="non-scaling-stroke" data-walk-room="${esc(room.id)}" tabindex="0" role="button" aria-label="${esc(names[i])}"`)).join('');
     const walls = App.store.WALLS.map((wall,i) => App.store.state.demolished.includes('w'+i) ? '' : App.draw2d.wallShape(wall, 'fill="#8b8579"')).join('');
@@ -2554,7 +2590,7 @@
     $('#showMepRuns').onclick = () => setLayerVisible('mepRuns',!mepLayerVisible('mepRuns'));
     $('#mep3dSystems')?.addEventListener('click', e => {
       const system = e.target.closest('[data-mep3d-system]')?.dataset.mep3dSystem;
-      if (system) setMepSystem(system, mepSystemsOff.has(system));
+      if (system) setMepSystem(system, !mepSystemVisible(system));
     });
     $('#mep3dCircuit')?.addEventListener('change', e => setMepCircuit(e.target.value));
     $('#walkChoose').onclick = $('#rbStand').onclick = openWalkPicker;
@@ -2639,7 +2675,7 @@
   // 截图：scale 放大时按比例改渲染尺寸离屏渲染，再恢复；clean 隐藏房间标签与选中框
   function shotURL(opts = {}){
     if (!inited) return null;
-    if (!activeTransparency() && !mepG.visible && ceilingLayerChoice() === null) return renderShot(opts);
+    if (opts.preserveView || (!activeTransparency() && !mepG.visible && ceilingLayerChoice() === null)) return renderShot(opts);
     captureView = true;
     try {
       applyTransparency();
@@ -2651,20 +2687,87 @@
     }
   }
 
+  function hasVisibleMepDraft(){
+    if (!mepG.visible) return false;
+    const assistantPreview = Boolean(App.store.ui.mepPreview);
+    if (!assistantPreview && !editorRoutePreview()) return false;
+    const savedDevices = new Set(App.store.state.mep?.devices?.map(device => device.id));
+    return [...mepGroups.values()].some(({root,devices,runs}) => root.visible &&
+      (runs.visible && runs.children.some(run => assistantPreview || run.userData.candidate) ||
+       devices.visible && devices.children.some(device => assistantPreview || !savedDevices.has(device.userData.mepDevice))));
+  }
+
+  function paintVisibleRoomLabels(context, width, height){
+    if (!labelG.visible) return;
+    const origin = labelRenderer.domElement.getBoundingClientRect();
+    context.save();
+    context.scale(context.canvas.width / width, context.canvas.height / height);
+    context.textBaseline = 'middle';
+    for (const {element,visible} of labelG.children){
+      if (!visible || !element?.isConnected || getComputedStyle(element).display === 'none') continue;
+      const box = element.getBoundingClientRect();
+      const x = box.left - origin.left, y = box.top - origin.top;
+      if (!box.width || !box.height || x >= width || x + box.width <= 0 || y >= height || y + box.height <= 0) continue;
+      const labelStyle = getComputedStyle(element);
+      context.beginPath();
+      if (context.roundRect) context.roundRect(x, y, box.width, box.height, parseFloat(labelStyle.borderTopLeftRadius));
+      else context.rect(x, y, box.width, box.height);
+      context.fillStyle = labelStyle.backgroundColor;
+      context.strokeStyle = labelStyle.borderTopColor;
+      context.lineWidth = 1;
+      context.fill();
+      context.stroke();
+      let textX = x + parseFloat(labelStyle.paddingLeft) + 1;
+      const textY = y + box.height / 2;
+      for (const [text,style] of [[element.firstChild?.textContent,labelStyle],
+        [element.lastElementChild?.textContent,element.lastElementChild && getComputedStyle(element.lastElementChild)]]){
+        if (!text || !style) continue;
+        textX += style === labelStyle ? 0 : parseFloat(style.marginLeft) || 0;
+        context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        context.fillStyle = style.color;
+        context.fillText(text, textX, textY);
+        textX += context.measureText(text).width;
+      }
+    }
+    context.restore();
+  }
+
+  function currentViewPng(source, width, height, showRoomLabels){
+    const includesDraft = hasVisibleMepDraft();
+    if ((!showRoomLabels || !labelG.visible) && !includesDraft) return source.toDataURL('image/png');
+
+    // Three renders the design while CSS2D renders labels in a separate layer.
+    const canvas = document.createElement('canvas');
+    canvas.width = source.width;
+    canvas.height = source.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(source, 0, 0);
+    if (showRoomLabels) paintVisibleRoomLabels(context, width, height);
+    if (includesDraft) App.io.paintMepDraftBadge(context);
+    return canvas.toDataURL('image/png');
+  }
+
   function renderShot(opts){
     const scale = Math.max(.25, Math.min(4, Number(opts.scale) || 1));
     const clean = !!opts.clean;
+    const preserveView = !!opts.preserveView;
+    const width = SW(), height = SH();
+    if (!(width > 0 && height > 0)) return null;
+    const pixelRatio = renderer.getPixelRatio();
+    const screenshotScale = preserveView
+      ? Math.min(scale, 8192 / (pixelRatio * Math.max(width,height)), Math.sqrt(24e6 / (width*height)) / pixelRatio)
+      : scale;
     if (opt.night) updateRoomLights(true);
     const labelVis = labelG.children.map(o => o.visible), labelsOn = labelG.visible;
     labelRenderer.render(scene, camera);
-    if (!clean && scale === 1){ renderer.render(scene,camera); return renderer.domElement.toDataURL('image/png'); }
+    if (!preserveView && !clean && scale === 1){ renderer.render(scene,camera); return renderer.domElement.toDataURL('image/png'); }
     try {
       if (selHelper){ scene.remove(selHelper); selHelper.geometry.dispose(); selHelper = null; selKey = null; }
       if (clean){ labelG.children.forEach(o => { o.visible = false; }); labelG.visible = false; }
-      renderer.setSize(Math.round(SW()*scale), Math.round(SH()*scale), false);
-      camera.aspect = SW()/SH(); camera.updateProjectionMatrix();
+      renderer.setSize(Math.max(1,Math.round(width*screenshotScale)), Math.max(1,Math.round(height*screenshotScale)), false);
+      camera.aspect = width/height; camera.updateProjectionMatrix();
       renderer.render(scene, camera);
-      return renderer.domElement.toDataURL('image/png');
+      return preserveView ? currentViewPng(renderer.domElement, width, height, !clean) : renderer.domElement.toDataURL('image/png');
     } finally {
       if (clean){ labelG.children.forEach((o, i) => { o.visible = labelVis[i]; }); labelG.visible = labelsOn; }
       renderer.setSize(SW(), SH(), false);
@@ -2711,8 +2814,8 @@
 
   function relang(){ syncWalkTexts(); if (inited){ buildLabels(); renderRoomBar(); syncMepCircuits(); } }
 
-  App.view3d = window.View3D = {enter, exit, relang, sync:() => sync(), shotURL, previewFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
-    setTransparency, setLayerVisible, setMepSystem, setMepCircuit, xrayDiagnostics, lightingDiagnostics,
+  App.view3d = window.View3D = {enter, exit, abandonView, relang, sync:() => sync(), shotURL, previewFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
+    setTransparency, setLayerVisible, setMepSystem, setMepCircuit, setMepProposalHighlight, xrayDiagnostics, lightingDiagnostics,
     flyIso: () => active && !anim && flyTo(isoWhole()),
     flyTop: () => active && !anim && flyTo(topWhole()),
     flyToWorld: (...a) => active && !anim && flyToWorld(...a),
@@ -2726,4 +2829,5 @@
     syncBar: renderRoomBar,
     roomPose: id => interiorPose(id),
   };
-})().catch(error => console.error('Could not load the 3D engine', error));
+  return App.view3d;
+};

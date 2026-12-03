@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createPublicJobRelay } from './public-jobs.mjs';
 import { isImportJobPath } from '../lib/import-jobs.mjs';
+import { publicStudioAsset, sendStudioAsset } from '../lib/studio-static-assets.mjs';
 
 const accessKeyPath = process.env.STUDIO_PUBLIC_ACCESS_KEY_FILE;
 const accessKeyHashPath = process.env.STUDIO_PUBLIC_ACCESS_KEY_HASH_FILE;
@@ -16,13 +17,6 @@ const rootCookie = '__Host-studio-session';
 const lifetime = 7 * 24 * 60 * 60 * 1000;
 const maxSessions = 24;
 const renderPath = /^\/files\/public-ai\/remote-owner\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.png$/;
-const assets = new Map([
-  ['/data/empty-plan.json', new URL('../data/empty-plan.json', import.meta.url)],
-  ['/data/125c-plan.json', new URL('../data/125c-plan.json', import.meta.url)],
-]);
-const editorScriptPath = /^\/js\/[a-z][a-z0-9-]*\.js$/;
-const openFurniturePath = /^\/assets\/open-furniture\/(?:(?:poly-haven|sweet-home-3d|quaternius|kenney)\/)?[a-z0-9-]+\.glb$/;
-const modelPreviewPath = /^\/assets\/open-furniture\/previews\/[a-z0-9-]+\.webp$/;
 const editorFile = new URL('../index.html', import.meta.url);
 const encoder = (value) => createHash('sha256').update(value).digest();
 
@@ -230,17 +224,14 @@ async function route(req, res) {
   const pathname = incomingPath.slice(prefix.length);
   const owner = session(req, mount);
   if (read && (pathname === '/' || pathname === '/index.html')) return sendEditor(req, res, owner, prefix);
-  if (read && assets.has(pathname)) {
-    return send(res, req, 200, 'application/json; charset=utf-8', await readFile(assets.get(pathname)));
-  }
-  const script = editorScriptPath.test(pathname);
-  const modelPreview = modelPreviewPath.test(pathname);
-  if (read && (script || modelPreview || openFurniturePath.test(pathname))) {
-    const asset = await readFile(new URL('..' + pathname, import.meta.url)).catch(error => {
+  const asset = read && publicStudioAsset(pathname, rawUrl.slice(incomingPath.length + 1));
+  if (asset){
+    const body = await readFile(new URL('..' + pathname, import.meta.url)).catch(error => {
       if (error.code === 'ENOENT' || error.code === 'EISDIR') return null;
       throw error;
     });
-    if (asset) return send(res, req, 200, script ? 'text/javascript; charset=utf-8' : modelPreview ? 'image/webp' : 'model/gltf-binary', asset);
+    if (body) return sendStudioAsset(req, res, body, asset);
+    return json(res, 404, { error: '资源不存在' });
   }
   if (pathname === '/auth/login' && read) {
     if (owner) return redirect(res, prefix + '/');

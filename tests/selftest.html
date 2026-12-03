@@ -135,6 +135,44 @@ async function main(){
     return '方案解析、撤销和图纸预览均由对应模块提供';
   });
 
+  await check('view3d.loadsOnlyOnRequest', async () => {
+    const w = win(), doc = w.document, {io,store,loadView3d} = w.App;
+    assert(typeof loadView3d === 'function' && !w.App.view3d && !w.App.initializeView3d &&
+      !w.App.view3dModels.create && !doc.querySelector('script[type="importmap"]'),
+      '2D 首屏已经加载 3D 模型脚本或注册模块映射');
+    assert(!w.performance.getEntriesByType('resource').some(entry =>
+      /(?:three[.@/-]|\/view3d(?:-models)?\.js)/.test(entry.name)), '2D 首屏已请求 Three.js 或 3D 代码');
+    const before = store.snap();
+    w.App.loadView3d = () => Promise.reject(new Error('测试：3D 资源不可用'));
+    try {
+      await io.setView('3d');
+      assert(!io.is3D() && doc.querySelector('#viewSeg [data-view="2d"]').getAttribute('aria-pressed') === 'true' &&
+        doc.querySelector('#plan').getAttribute('aria-hidden') === 'false' && store.snap() === before,
+        '3D 资源失败后未保留原方案和 2D 编辑视图');
+      w.App.loadView3d = () => new Promise(() => {});
+      void io.setView('3d');
+      assert(doc.querySelector('#viewSeg').getAttribute('aria-busy') === 'true', '3D 等待缺少明确加载状态');
+      await io.setView('2d');
+      assert(!io.is3D() && doc.querySelector('#viewSeg').getAttribute('aria-busy') === 'false',
+        '点击 2D 无法取消等待 3D');
+    } finally {
+      w.App.loadView3d = loadView3d;
+    }
+    return '2D 按需请求、加载失败保持原方案、可取消初次 3D 等待';
+  });
+
+  await check('editor.recoveryKeepsProject', () => {
+    const w = win(), doc = w.document, before = w.App.store.snap();
+    w.dispatchEvent(new w.ErrorEvent('error', {message:'测试：编辑器异常', filename:new URL('./js/io.js',w.location.href).href}));
+    const banner = doc.querySelector('.studio-recovery');
+    assert(banner?.querySelector('[role="alert"]') && banner.querySelectorAll('button').length === 3,
+      '编辑器脚本异常未显示备份及重新加载入口');
+    banner.querySelector('button:last-child').click();
+    assert(w.App.store.snap() === before && !doc.querySelector('.studio-recovery'),
+      '关闭错误提示后没有保留当前方案');
+    return '异常提示提供备份和重开入口，关闭提示保留方案';
+  });
+
   await check('plan.shape', () => {
     const S = studio();
     const p = S.getPlan();
@@ -370,10 +408,17 @@ async function main(){
       assert(importer.impState.review.state === 'match' && !$('#impReview .imp-review-issues') &&
         $('#impReview .imp-review-seg button:nth-child(2)').disabled && !$('#impReview .imp-review-foot'),
         '待核事项被当成差异或生成了修正操作');
-      $('#impReview .imp-review-expand').click();
+      const openImage = $('#impReview .imp-review-expand');
+      openImage.focus();
+      openImage.click();
       assert($('#impView').classList.contains('on') && $('#impViewCanvas svg') &&
         $('#impViewSeg button:nth-child(2)').disabled, '相符底稿无法打开大图');
+      assert($('.app').inert && $('#impWrap').inert, '大图开启后背景仍可交互');
+      $('#impViewFit').focus();
+      $('#impViewFit').dispatchEvent(new w.KeyboardEvent('keydown', {key:'Tab', bubbles:true, cancelable:true}));
+      assert(w.document.activeElement === $('#impViewClose'), '大图最后一项 Tab 没有回到首项');
       $('#impViewClose').click();
+      assert(w.document.activeElement === openImage && !$('#impWrap').inert && $('.app').inert, '关闭大图后没有恢复复核入口焦点');
       assert(importer.impState.result.furniture[0].bodyHeight === undefined, '待核提示把默认柜高写进识别结果');
     } finally {
       importer.impClose();
@@ -1061,10 +1106,46 @@ async function main(){
       const total = [...doc.querySelectorAll('#panel .total')].find(item => item.textContent.includes('地面材料合计'));
       assert(total?.querySelector('b')?.textContent === format((area('west') + area('east')) * 317.25 * 1.05),
         '总览未采用更新后的材料单价');
+      assert(doc.querySelector('#panel .flooring-estimate').closest('section').textContent.includes('不含人工、辅料和踢脚线'),
+        '地材估算必须明确显示范围');
+      priceButton('wood').click();
+      const overviewPrice = doc.querySelector('#panel [data-mat-price="wood"]');
+      overviewPrice.value = '99.5';
+      overviewPrice.dispatchEvent(new w.KeyboardEvent('keydown', {key:'Enter', bubbles:true, cancelable:true}));
+      assert(S.getPlan().materials.wood.price === 99.5 && doc.activeElement === priceButton('wood') &&
+        total.querySelector('b').textContent === format((area('west') + area('east')) * 99.5 * 1.05),
+        '从总览编辑单价应更新合计并恢复焦点');
+      S.undo();
+      assert(S.getPlan().materials.wood.price === 317.25, '撤销未恢复总览修改前的单价');
       S.undo();
       assert(S.getPlan().materials.tile800.price === initialTile, '撤销未恢复原材料单价');
       S.undo();
       assert(S.getPlan().materials.wood.price === initialWood, '连续撤销未恢复房间原材料估价');
+
+      const roomButton = () => doc.querySelector('#panel [data-room="west"] button');
+      roomButton().focus();
+      roomButton().click();
+      assert(doc.activeElement.id === 'roomPropertiesTitle', '从房间面积选中房间后应将焦点移动到属性标题');
+      const label = doc.querySelector('#rName');
+      label.value = '公里间';
+      label.dispatchEvent(new w.Event('change', {bubbles:true}));
+      assert(store.roomState('west').nameCustomized, '重命名房间时未标记自定义名字');
+      assert(store.fixState(S.projectJSON().state).rooms.west.nameCustomized, '读取已有方案后应保留自定义名称标记');
+      const lang = w.App.core.LANG;
+      try {
+        for (const locale of ['zht', 'en']){
+          w.App.core.LANG = locale;
+          assert(w.App.core.roomName('west') === '公里间', '切换界面语言时修改了用户房间名');
+          const furniture = geom.normalizeFurn({id:'translated-name-test', type:'bed', name:'单人床', nameCustomized:true, cx:0, cy:0, w:100, d:100});
+          assert(w.App.core.furnitureName(furniture) === '单人床', '切换界面语言时翻译了显式设为自定义的家具名');
+        }
+      } finally {
+        w.App.core.LANG = lang;
+      }
+      const back = doc.querySelector('#panel #back');
+      back.focus();
+      back.click();
+      assert(doc.activeElement === roomButton(), '从房间属性返回时应还原到对应的房间行');
     } finally {
       S.applyPlan(before.plan, {history:false});
       store.state = store.fixState(before.state);
@@ -1234,6 +1315,32 @@ async function main(){
     });
   });
 
+  await check('print.floorPlanReport', () => {
+    const w = win(), doc = w.document, {store} = w.App;
+    const before = store.snap(), dims = store.ui.layers.dims;
+    const originalPrint = w.print;
+    let openedPrint = false;
+    try {
+      store.ui.layers.dims = false;
+      w.print = () => { openedPrint = true; };
+      doc.querySelector('#exportPrint').click();
+      const report = doc.querySelector('#print-report');
+      assert(openedPrint && report?.querySelector('#print-plan .dim-total'), '打印未打开或缺少总尺寸');
+      assert(report.querySelectorAll('table').length === 2 && report.textContent.includes('5%'), '打印缺少房间和材料统计');
+      assert(!report.querySelector('#gMep, #plan, #gSel') && store.snap() === before && !store.ui.layers.dims,
+        '打印产生了重复的图层 ID，或更改了编辑状态');
+      w.dispatchEvent(new w.Event('afterprint'));
+      assert(!doc.querySelector('#print-report'), '打印结束后没有清理打印文档');
+      w.dispatchEvent(new w.Event('beforeprint'));
+      assert(doc.querySelector('#print-plan .dim-total'), '浏览器原生打印没有使用方案表');
+    } finally {
+      w.dispatchEvent(new w.Event('afterprint'));
+      w.print = originalPrint;
+      store.ui.layers.dims = dims;
+    }
+    return '文件菜单和浏览器打印共用平面图、总尺寸、面积与材料表，编辑状态保持';
+  });
+
   await check('is3D.bool', () => {
     const S = studio();
     const v = S.is3D();
@@ -1282,6 +1389,58 @@ async function main(){
     return '再次点击已选中的天花或 2D 平面保留顶面自由轮廓草稿';
   });
 
+  await check('floorPlan.groupEditsAndMeasurement', () => {
+    const w = win(), doc = w.document, {store,interact,geom,draw2d} = w.App;
+    const snapshot = store.snap(), undo = store.undoStack.slice(), redo = store.redoStack.slice();
+    const room = store.ROOMS.find(item => !item.outdoor), [cx,cy] = room.at;
+    const a = geom.F('bed','测试床',cx,cy,500,500), b = geom.F('cabinet','测试柜',cx+250,cy,500,500);
+    const lines = [{a:{x:cx,y:cy},b:{x:cx+400,y:cy}}, {a:{x:cx,y:cy+800},b:{x:cx+500,y:cy+800}}];
+    try {
+      interact.setTool('select');
+      interact.select(null);
+      store.mutate(() => {
+        store.state.furniture = [a,b];
+        store.state.measures = lines;
+      });
+      assert(interact.layoutCollisions(a).items.some(item => item.id === b.id), '重叠家具未提示');
+      doc.querySelector('#multiSelectLayout').click();
+      for (const id of [a.id,b.id]) doc.querySelector(`[data-group-item="${id}"]`).click();
+      assert(store.ui.sel.ids.length === 2, '属性里的两个家具不能同时选择');
+      const move = doc.querySelector('#groupMoveForm');
+      move.elements.dx.value = '120';
+      move.elements.dy.value = '-40';
+      const history = store.undoStack.length;
+      move.requestSubmit();
+      assert(store.getF(a.id).cx === cx+120 && store.getF(b.id).cy === cy-40 &&
+        store.undoStack.length === history+1, '两件家具没有作为一步共同移动');
+      doc.querySelector('#groupDelete').click();
+      assert(!store.getF(a.id) && !store.getF(b.id), '批量删除遗漏家具');
+      store.undo();
+      assert(store.getF(a.id)?.cx === cx+120 && store.getF(b.id), '一次撤销未恢复两件家具');
+      interact.setMultiSelect(false);
+      const first = doc.querySelector('[data-measure-index="0"]');
+      first.focus();
+      first.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+      const edit = doc.querySelector('#measureEditForm');
+      edit.elements.bx.value = cx+750;
+      edit.requestSubmit();
+      assert(store.state.measures[0].b.x === cx+750 && store.state.measures[1].b.x === cx+500, '单条测量线编辑影响了其他线');
+      doc.querySelector('#measureDelete').click();
+      assert(store.state.measures.length === 1 && store.state.measures[0].a.y === cy+800, '单条删除移除了别的测量线');
+      store.undo();
+      assert(store.state.measures.length === 2, '撤销后测量线未恢复');
+    } finally {
+      interact.setMultiSelect(false);
+      interact.select(null);
+      store.restore(snapshot);
+      store.undoStack.splice(0,store.undoStack.length,...undo);
+      store.redoStack.splice(0,store.redoStack.length,...redo);
+      draw2d.renderAll();
+      store.save();
+    }
+    return '重叠提示、多选、批量移动和撤销，以及单条测量线的编辑和删除';
+  });
+
   await check('toolbar.workspaceAnchorsStayInPlace', async () => {
     const {App:app, document:doc} = win();
     const modeSelectors = ['#layoutMode', '#ceilingMode', '#mepMode'];
@@ -1305,6 +1464,48 @@ async function main(){
       app.mepEditor.close();
     }
     return '布局、天花、水电仅选中一个，公共入口和画布位置相同';
+  });
+
+  await check('toolbar.mobileEditingCommands', async () => {
+    const w = win(), {App:app, document:doc} = w;
+    const select = selector => doc.querySelector(selector);
+    const initialWidth = frame.style.width;
+    const toolbarMore = select('#toolbarMore');
+    const fileMenu = select('#fileActions').closest('details');
+    const inside = element => {
+      const area = element.getBoundingClientRect();
+      return area.width > 0 && area.left >= 0 && area.right <= doc.documentElement.clientWidth + 1;
+    };
+    try {
+      for (const width of [390,360]){
+        frame.style.width = width + 2 + 'px';
+        assert(await waitFor(() => w.innerWidth === width &&
+          select('#toolbarMepChecks').closest('#toolbarCompactChoices') &&
+          select('#toolbarHistory').closest('.toolbar-preferences'), 2000, 25), width + ' px 工具未重排');
+        select('#mepMode').click();
+        for (const id of ['#projectToggle','#schemeSelect','#toolbarMore','#zoomOut','#zoomIn','#fit']){
+          assert(inside(select(id)), width + ' px ' + id + ' 超出画面');
+        }
+        const menu = select('#toolbarCompactTools');
+        assert(inside(menu), width + ' px 水电缺少编辑工具入口');
+        menu.querySelector('summary').click();
+        assert(menu.open && inside(select('#toolbarMepChecks')) && inside(select('#toolbarMepRun')),
+          width + ' px 手机菜单未完整显示校核或手绘管线');
+        menu.open = false;
+        toolbarMore.click();
+        fileMenu.querySelector('summary').click();
+        assert(inside(select('#undo')) && inside(select('#exportPng')) && inside(select('#exportPrint')),
+          width + ' px 更多菜单中的历史或导出不可达');
+        toolbarMore.click();
+      }
+    } finally {
+      app.mepEditor.close();
+      app.core.setToolbarOptions(false);
+      frame.style.width = initialWidth;
+      assert(await waitFor(() => select('#toolbarMepChecks').parentElement?.parentElement === select('#toolbarCommands'), 2000, 25),
+        '宽屏未恢复独立水电命令');
+    }
+    return '360/390 px 使用完整编辑、缩放历史及导出工具，宽屏恢复原分组';
   });
 
   await check('files.designAndProjectJSON', async () => {
@@ -1359,10 +1560,70 @@ async function main(){
     assert(cadName === '户型项目 _ 客户版 - 家具方案 _ 对照 - 户型平面.dwg' &&
       dwg.state.furniture.some(item => item.id === sofa.id) && !dwg.state.furniture.some(item => item.id === lamp.id),
       '户型平面 DWG 的家具范围错误');
+    const damaged = structuredClone(project);
+    const damagedScheme = damaged.schemes.find(item => item.id === damaged.activeSchemeId);
+    delete damagedScheme.snapshot.state.furniture.find(item => item.id === sofa.id).cx;
+    const originalProject = projects.activeProjectId, original = store.snap();
+    assert(!await projects.openImportedProject(damaged) && projects.activeProjectId === originalProject && store.snap() === original &&
+      doc.querySelector('#toast').textContent.includes('cx'), '损坏家具应指明无效字段，且不改变当前项目');
+    const historic = w.App.io.validateProjectSnapshot({
+      plan:design.plan, state:{furniture:[{type:'chair',cx:'10',cy:'20', w:'200',d:'250'}]},
+    }, {legacy:true});
+    assert(historic.state.furniture[0].cx === 10 && historic.state.furniture[0].rot === 0, '旧家具文件应兼容数字字符串和缺省角度');
+    project.baseline.state = {...project.baseline.state, sourceValidation:{status:'mismatch',candidateVersion:'a'.repeat(64),checks:[],summary:'已归档的原图校验'}};
+    project.drawingReview = {state:'differ',count:2};
     assert(await projects.openImportedProject(project), '完整项目 JSON 未能重新导入');
     assert(projects.getActiveProject().schemes.length === project.schemes.length && S.getState().renders.length === 1,
       '重新导入时丢失方案或当前方案效果图');
-    return '完整项目导入导出保留全部方案，当前设计 JSON 和 DWG 保留各自的家具范围';
+    projects.openProjects(projects.activeProjectId);
+    const archived = doc.querySelector('#projectList details[open] [data-project-action="review"]');
+    assert(archived && !projects.getActiveProject().jobId, '完整备份应能离线查看原图校验，不能关联生产任务');
+    archived.click();
+    assert(await waitFor(() => doc.querySelector('#impWrap').classList.contains('on') &&
+      doc.querySelector('#impReview').textContent.includes('备份保留的原图校验'), 3000), '原图校验未随备份显示');
+    doc.querySelector('#impClose').click();
+    doc.querySelector('#schemeDelete').click();
+    const backup = doc.querySelector('#schemeBackup');
+    assert(doc.querySelector('#schemeEditDialog').open && !backup.hidden &&
+      doc.activeElement === doc.querySelector('#schemeCancel'), '删除方案前缺少备份或取消入口');
+    let backupName = '';
+    anchor.click = function(){ backupName = this.download; };
+    try { backup.click(); }
+    finally { anchor.click = previousClick; }
+    assert(backupName.endsWith('完整项目.json') && projects.getActiveProject().schemes.length === project.schemes.length &&
+      doc.querySelector('#schemeEditDialog').open, '导出备份不应删除方案或关闭确认');
+    doc.querySelector('#schemeCancel').click();
+    return '独立、完整的备份恢复，损坏文件拒绝，支持旧家具和归档的原图校验';
+  });
+
+  await check('projects.autoSaveFeedbackAndRetry', async () => {
+    const w = win(), doc = w.document, {projects,store} = w.App;
+    const status = doc.querySelector('#projectSaveStatus');
+    assert(await waitFor(() => status.dataset.state === 'saved', 3000), '已持久化项目缺少状态');
+    const originalPut = w.IDBObjectStore.prototype.put;
+    const roomId = store.PLAN.rooms[0].id, original = store.state.rooms[roomId].name;
+    const marker = '保存失败复测';
+    let writes = 0;
+    w.IDBObjectStore.prototype.put = function(...args){
+      if (this.name === 'projects'){
+        writes++;
+        throw new w.DOMException('Quota for test', 'QuotaExceededError');
+      }
+      return originalPut.apply(this,args);
+    };
+    try {
+      store.mutate(() => { store.state.rooms[roomId].name = marker; });
+      assert(await waitFor(() => status.dataset.state === 'failed', 3000) && writes > 0 &&
+        !doc.querySelector('#projectSaveRetry').hidden && store.state.rooms[roomId].name === marker,
+      '失败要保留当前编辑并显示重试入口');
+    } finally { w.IDBObjectStore.prototype.put = originalPut; }
+    doc.querySelector('#projectSaveRetry').click();
+    assert(await waitFor(() => status.dataset.state === 'saved', 3000) && doc.querySelector('#projectSaveRetry').hidden &&
+      (await projects.flushActiveProject()).schemes.find(item => item.id === projects.activeSchemeId).snapshot.state.rooms[roomId].name === marker,
+    '实写成功后才能恢复保存状态');
+    store.undo();
+    assert(store.state.rooms[roomId].name === original, '测试改动无法撤销');
+    return '记录真实保存事务结果，失败后保留编辑并可补存';
   });
 
   await check('projects.independentSchemesAndComparison', async () => {
@@ -1598,7 +1859,7 @@ async function main(){
     const $ = selector => doc.querySelector(selector);
     const click = selector => $(selector).click();
     const route = '#mepGenerateRoutes', apply = '#mepApplyProposal';
-    const draftRun = '#gMep [data-mep-run][pointer-events="none"] polyline[stroke-dasharray]';
+    const draftRun = '#gMep [data-mep-run][data-mep-candidate="true"] polyline[stroke-dasharray]';
     try {
       assert(S.applyPlan(dimensionFixture(S.getPlan()),{freshState:true,clearFurniture:true}).ok,'管线预览底图未载入');
       const device = (id,kind,system,x) => ({id,kind,system,source:'ai',mount:'floor',x,y:1050,elevation:0,
@@ -1622,6 +1883,20 @@ async function main(){
       assert($(apply) && $(draftRun) && status.textContent.includes('户内配电箱已定位，缺少可用接线端口') &&
         status.textContent.includes('同时预览 1 个新增回路'),'一次生成未预览照明或错误报告配电箱定位');
       assert(store.snap()===original && store.undoStack.length===history,'预览提前修改了方案');
+      click('#mepCommands [data-mep-action="open-output"]');
+      const output = $('#mepInspector');
+      assert(output.textContent.includes('画布上的候选方案尚未计入') &&
+        output.textContent.includes('已保存方案工程量') && output.textContent.includes('回路 0 · 管段 1'),
+        '出图页未区分可见候选与已保存工程量');
+      click('#mepInspector [data-mep-action="open-proposal"]');
+      assert($('#mepProposalItem')?.options.length > 0 && output.textContent.includes('未保存的只读预览') &&
+        output.textContent.includes('起止标高') && store.snap()===original,'候选详情无法查看，或查看时写入了方案');
+      click('#mepInspector [data-mep-action="close-page"]');
+      assert(output.textContent.includes('已保存方案工程量'),'由出图进入候选详情后无法回到出图');
+      const candidate = mepEditor.startPointer({target:$(draftRun),button:0},{x:100,y:100});
+      mepEditor.endPointer(candidate,false);
+      assert($('#mepProposalItem')?.value===('run:'+$(draftRun).closest('[data-mep-run]').dataset.mepRun) &&
+        store.snap()===original,'点击候选管段时未打开只读详情，或改变了方案');
       click('#mepCircuitList [data-mep-select="mep-circuit"]');
       click('#mepRouteStatus [data-mep-action="discard-proposal"]');
       assert(store.snap()===original && !$(draftRun) && store.ui.sel?.kind!=='mep-circuit','取消留下了虚线、临时回路或修改');
@@ -1708,6 +1983,13 @@ async function main(){
       await ceilingEditor.open('west');
       assert(shown([...structure,lamp]) && hidden(ordinary), '天花 2D 隐藏了构件/顶装灯，或仍显示普通家具');
       await io.setView('3d');
+      const libraryToggle = doc.querySelector('#toggle3dLibrary'), libraryPanel = doc.querySelector('#lib');
+      assert(libraryToggle.getAttribute('aria-expanded') === 'false' && w.getComputedStyle(libraryPanel).display === 'none',
+        '3D 视图默认应优先显示房间列表，折叠完整家具库');
+      libraryToggle.click();
+      assert(libraryToggle.getAttribute('aria-expanded') === 'true' && w.getComputedStyle(libraryPanel).display !== 'none',
+        '3D 视图应能独立展开家具库');
+      libraryToggle.click();
       let views = view3d.xrayDiagnostics();
       assert(specialist3D(views) &&
         views.visibleMountedFixtures.includes(lamp), '天花 3D 可见性与 2D 不一致');
@@ -1753,6 +2035,18 @@ async function main(){
       assert(specialist3D(views) &&
         views.visibleMountedFixtures.length === 0, '水电 3D 家具或顶装模型未正确过滤');
       assert(views.groups.some(g => g.system === 'supplyCold' && g.runsVisible), '水电 3D 未显示已有给水管段');
+      const waterLayer = doc.querySelector('#mep3dSystems [data-mep3d-system="water"]');
+      const waterCheckbox = () => doc.querySelector('#mepFilters [data-mep-filter="water"]');
+      waterLayer.click();
+      assert(!waterCheckbox().checked && waterLayer.getAttribute('aria-pressed') === 'false' &&
+        !doc.querySelector('#mepFilters [data-mep-filter="findings"]'), '3D 显示状态与水电侧栏不同，或显示无效的校核点开关');
+      await io.setView('2d');
+      assert(!waterCheckbox().checked && !doc.querySelector('#gMep [data-mep-run="visibility-pipe"]') &&
+        doc.querySelector('#mepFilters [data-mep-filter="findings"]'), '2D 未继承给水筛选或缺少校核点开关');
+      waterCheckbox().click();
+      await io.setView('3d');
+      assert(waterLayer.getAttribute('aria-pressed') === 'true' &&
+        view3d.xrayDiagnostics().groups.some(g => g.system === 'supplyCold' && g.runsVisible), '侧栏给水状态未同步回 3D');
       click('#viewSeg [data-view="2d"]');
       click('#viewSeg [data-view="3d"]');
       assert(await waitFor(() => in3d('mep'), 12000), '快速点击 2D → 3D 时丢失最后一次视图请求');
@@ -1778,7 +2072,7 @@ async function main(){
 
   await check('mep.transparencyAndModuleVisibility', async () => {
     const w = win(), S = studio(), doc = w.document;
-    assert(await waitFor(() => w.App.view3d?.xrayDiagnostics, 9000), '3D 透视模块未加载');
+    assert((await w.App.loadView3d()).xrayDiagnostics, '3D 透视模块未加载');
     const {view3d,io,ceilingEditor} = w.App;
     const runs = [
       {id:'xray-wire',kind:'conduit',system:'power',diameter:20,
@@ -1851,9 +2145,14 @@ async function main(){
       assert(showsCeiling(layers) && system(layers,'power').devices > 0 && system(layers,'power').devicesVisible &&
         !system(layers,'power').runsVisible,
         '水电开关没有仅显示水电点位');
-      toggle(pipes,true);
       toggle(ceiling,false);
       toggle(devices,false);
+      const sceneBeforePipes = view3d.shotURL({scale:.25,preserveView:true,clean:true});
+      toggle(pipes,true);
+      const sceneWithPipes = view3d.shotURL({scale:.25,preserveView:true,clean:true});
+      assert(sceneBeforePipes?.startsWith('data:image/png') && sceneWithPipes?.startsWith('data:image/png') &&
+        sceneBeforePipes !== sceneWithPipes && view3d.shotURL({scale:.25,clean:true}) === plain,
+        '导出当前视图没有按可见图层保留管线，或改变了效果图参考截图');
       layers = read();
       assert(!showsCeiling(layers) && !system(layers,'power').devicesVisible && system(layers,'power').runsVisible &&
         system(layers,'supplyCold').runsVisible, '关闭天花和水电点位后，管线没有独立保留');

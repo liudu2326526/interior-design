@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const App = globalThis.App;
-  const { $, tr, esc, nm } = App.core;
+  const { $, tr, esc, roomName, furnitureName } = App.core;
   const group = $('#gDims');
   const editor = $('#dimensionEditor');
   const input = $('#dimensionOriginal');
@@ -193,9 +193,8 @@
     return rows;
   }
 
-  function frameBounds(){
+  function frameBounds(axes = App.store.ui.layers.dims && layout()){
     const base = App.store.BOUNDS;
-    const axes = App.store.ui.layers.dims && layout();
     if (!axes) return base;
     const margin = App.core.svg.clientWidth < 600 ? 1.4 : 1;
     const x = Math.min(base.x, axes.y.outer - axes.y.gap * margin);
@@ -215,7 +214,9 @@
     if (points.length < 2) return '';
     const tick = gap * .115;
     const begin = points[0].value, end = points.at(-1).value;
-    const id = options.id ? ' data-dim-mark="' + esc(options.id) + '" tabindex="0" role="button" aria-pressed="' + (activeId === options.id) + '"' : '';
+    const action = options.id ? tr(`复核尺寸 ${format(end-begin)} 毫米`, `Review dimension ${format(end-begin)} millimetres`) : '';
+    const id = options.id ? ' data-dim-mark="' + esc(options.id) + '" tabindex="0" role="button" aria-label="' + esc(action) +
+      '" aria-pressed="' + (activeId === options.id) + '"' : '';
     let markup = '<g class="' + className + '" data-axis="' + axis + '"' + id + '>';
     if (options.caption) markup += '<title>' + esc(options.caption) + '</title>';
     markup += line(coord(axis, begin, at), coord(axis, end, at), 'dim-rule');
@@ -264,7 +265,7 @@
         const length = format(modelLength(...spans[axis]));
         const text = (axis === 'x' ? tr('净宽 ', 'Clear W ') : tr('净深 ', 'Clear D ')) + length;
         s += dimensionRow(axis, spans[axis], selected, gap, 'dim-selection', {text,
-          caption:nm(App.store.roomState(sel.id).name) + ' · ' + tr('当前截面', 'Current section')});
+          caption:roomName(sel.id) + ' · ' + tr('当前截面', 'Current section')});
       }
     } else if (sel?.kind === 'furn'){
       const item = App.store.getF(sel.id);
@@ -282,7 +283,7 @@
             ? axis === 'x' ? tr('实际 ', 'Actual ') + actual : tr('投影 ', 'Proj. ') + format(hh*2)
             : (axis === 'x' ? tr('横向 ', 'X ') : tr('纵向 ', 'Y ')) + format(modelLength(...spans[axis]));
           s += dimensionRow(axis, spans[axis], selected, gap, 'dim-selection', {text:txt,
-            caption:nm(item.name) + ' · ' + tr('实际宽 × 深 ', 'Actual width × depth ') + actual});
+            caption:furnitureName(item) + ' · ' + tr('实际宽 × 深 ', 'Actual width × depth ') + actual});
         }
       }
     }
@@ -300,16 +301,7 @@
     }).join('');
   }
 
-  function render(){
-    const axes = layout();
-    const visible = App.store.ui.layers.dims && axes;
-    drawnAxes = visible ? axes : null;
-    drawnScale = App.store.view.s;
-    group.setAttribute('display', visible ? 'inline' : 'none');
-    if (!visible){
-      closeEditor();
-      return;
-    }
+  function diagramMarkup(axes){
     let s = '';
     for (const axis of ['x','y']){
       const {gap, outer, chain, total, points, manual} = axes[axis];
@@ -321,7 +313,42 @@
         s += dimensionRow(axis, ends, at, gap, 'dim-manual', {id:mark.id, caption});
       }
     }
-    group.innerHTML = s + '<g id="dimensionSelection"></g><g id="dimensionSnap"></g>';
+    return s;
+  }
+
+  function printDiagram(){
+    const axes = layout();
+    return {
+      bounds:frameBounds(axes),
+      width:axes ? modelLength(...axes.x.total) : null,
+      height:axes ? modelLength(...axes.y.total) : null,
+      markup:axes ? diagramMarkup(axes) : '',
+    };
+  }
+
+  const standaloneStyles = `
+    .dim-rule,.dim-tick,.dim-extension{vector-effect:non-scaling-stroke;fill:none;stroke:currentColor}
+    .dim-extension{stroke-dasharray:3 4;opacity:.28}
+    .dim-tick{stroke-width:1.4}
+    .dim-label{fill:currentColor;stroke:#fff;stroke-width:2px;vector-effect:non-scaling-stroke;paint-order:stroke;text-anchor:middle}
+    .dim-total{color:#534c40;font-weight:650}
+    .dim-chain{color:#6d6252}
+    .dim-selection{color:#a64f27;font-weight:650}
+    .dim-manual{color:#2c6267}
+    .dim-hit{stroke:transparent;fill:none}
+  `;
+
+  function render(){
+    const axes = layout();
+    const visible = App.store.ui.layers.dims && axes;
+    drawnAxes = visible ? axes : null;
+    drawnScale = App.store.view.s;
+    group.setAttribute('display', visible ? 'inline' : 'none');
+    if (!visible){
+      closeEditor();
+      return;
+    }
+    group.innerHTML = diagramMarkup(axes) + '<g id="dimensionSelection"></g><g id="dimensionSnap"></g>';
     renderSelection(axes);
     renderSnap();
     syncEditor();
@@ -433,7 +460,7 @@
     if (!issues?.length) return '';
     const first = issues.find(issue => issue.certainty === 'documented') || issues[0];
     const item = App.store.state.furniture[first.furnitureIndex];
-    const name = item?.name ? nm(item.name) : tr('家具','Furniture');
+    const name = item?.name ? furnitureName(item) : tr('家具','Furniture');
     const windowNumber = first.windowIndex + 1;
     const notice = first.certainty === 'documented'
       ? tr(`${name}靠近窗 ${windowNumber}，其高度与窗洞范围重叠，请核对摆放。`,
@@ -494,7 +521,7 @@
     });
   };
   Object.assign(App.dimensions, {
-    normalizeMarks, remapMarks, forCad, frameBounds, render, renderSelection, updateView,
+    normalizeMarks, remapMarks, forCad, frameBounds, printDiagram, standaloneStyles, render, renderSelection, updateView,
     toggleTool, clearDraft, preview, addPoint, closeEditor,
   });
 })();

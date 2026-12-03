@@ -7,7 +7,7 @@
 
   const PLAN_KEY = 'interior-plan-v1' + App.core.projectScope;
   const STATE_KEY = 'interior-state-v1' + App.core.projectScope;
-  const RENDERS_KEY = 'interior-renders-v1' + App.core.projectScope;   // 效果图记录单独存：撤销家具 / 方案时不连带回退
+  const RENDERS_KEY = 'interior-renders-v1' + App.core.projectScope;   // 读取旧版单独保存的效果图记录。
   let PLAN = null;
   let WALLS = [], WINS = [], DOORS = [], SLIDES = [], ROOMS = [], MATS = {};
   let BOUNDS = App.plan.FALLBACK_PLAN.bounds;
@@ -44,6 +44,20 @@
     } catch(e){ return null; }
   }
 
+  function readSceneCache(){
+    try {
+      const raw = JSON.parse(localStorage.getItem(STATE_KEY) || 'null');
+      const {projectCache, ...state} = raw || {};
+      if (projectCache?.version !== 1 || typeof projectCache.sceneKey !== 'string' ||
+          !Number.isFinite(projectCache.updatedAt) || !Array.isArray(state.furniture)) return null;
+      const result = App.plan.sanitizePlan(projectCache.plan);
+      return result.ok ? {...projectCache, state, plan:result.plan} : null;
+    } catch(e){ return null; }
+  }
+
+  const initialSceneCache = readSceneCache();
+  let hasSceneCache = Boolean(initialSceneCache);
+
 
   // 房间的当前状态（名称 / 地面），缺失时按 Plan 补上
   function roomState(id){
@@ -56,7 +70,11 @@
   // 换方案后按新 ROOMS 重建 state.rooms：房间名与地面尽量沿用，消失的房间丢弃
   function reconcileRooms(old){
     const src = old && typeof old === 'object' ? old : {}, out = {};
-    ROOMS.forEach(r => { const o = src[r.id] || {}; out[r.id] = {name: String(o.name || r.name), mat: App.plan.matKey(o.mat || r.mat)}; });
+    ROOMS.forEach(r => {
+      const o = src[r.id] || {};
+      out[r.id] = {name:String(o.name || r.name), mat:App.plan.matKey(o.mat || r.mat),
+        ...(o.nameCustomized === true ? {nameCustomized:true} : {})};
+    });
     return out;
   }
   function defaultState(){
@@ -115,7 +133,10 @@
     return s;
   }
   function load(){
-    try { const s = JSON.parse(localStorage.getItem(STATE_KEY)); if (s && Array.isArray(s.furniture)) return fixState(s); } catch(e) {}
+    try {
+      const {projectCache, ...legacy} = JSON.parse(localStorage.getItem(STATE_KEY) || 'null') || {};
+      if (!projectCache && Array.isArray(legacy.furniture)) return fixState(legacy);
+    } catch(e) {}
     return null;
   }
 
@@ -127,20 +148,22 @@
   const undoStack = [], redoStack = [];
   let onProjectSave = () => {};
 
-  // 方案与状态一起存：撤销一步也能连户型一起回退
+  // 写入一个带方案身份的本地缓存，避免旧项目指针和新方案状态拼在一起。
   function save(){
     try {
+      localStorage.setItem(STATE_KEY, JSON.stringify({...state,
+        projectCache:{version:1, sceneKey:App.projects?.activeSceneKey || '', updatedAt:Date.now(), plan:PLAN}}));
+      hasSceneCache = true;
+      // Retain the plan-only key for older editor pages, not for cross-scheme recovery.
       localStorage.setItem(PLAN_KEY, JSON.stringify(PLAN));
-      const {renders, ...rest} = state;            // 效果图记录单独存，撤销不连带回退
-      localStorage.setItem(STATE_KEY, JSON.stringify(rest));
-      localStorage.setItem(RENDERS_KEY, JSON.stringify(renders || []));
-    } catch(e) {}
+    } catch(e){ /* IndexedDB is the project store. Its write result controls the save status. */ }
     onProjectSave();
   }
   const snap = () => JSON.stringify({plan: PLAN, state: {...state, renders: undefined, walk: undefined}});
   function restore(snapshot){
     let o; try { o = JSON.parse(snapshot); } catch(e){ return; }
     stateRev++;
+    if (ui.sel?.kind === 'measure') ui.sel = null;
     ui.mepPreview = null;
     if (o && o.plan && o.state){ const r = App.plan.sanitizePlan(o.plan); if (r.ok) installPlan(r.plan); state = fixState({...o.state, renders: state.renders, walk:state.walk}); }
     else if (o && Array.isArray(o.furniture)) state = fixState({...o, renders: state.renders, walk:state.walk});   // 兼容旧格式快照
@@ -164,6 +187,8 @@
   function selOk(sel){
     if (!sel || !sel.kind) return false;
     if (sel.kind === 'furn') return !!getF(sel.id);
+    if (sel.kind === 'furnGroup') return Array.isArray(sel.ids) && sel.ids.some(id => getF(id));
+    if (sel.kind === 'measure') return Number.isInteger(sel.id) && Boolean(state.measures[sel.id]);
     if (sel.kind === 'room') return !!App.plan.roomDef(sel.id);
     if (sel.kind === 'wall') return !!App.plan.wallOf(sel.id);
     if (sel.kind === 'window') return typeof sel.id === 'string' && /^win(0|[1-9]\d*)$/.test(sel.id) && Number(sel.id.slice(3)) < WINS.length;
@@ -177,7 +202,8 @@
   const getF = id => state.furniture.find(f => f.id === id);
 
   Object.assign(App.store, {
-    PLAN_KEY, installPlan, roomState, defaultState, fixState, ui, view, undoStack, redoStack, save, snap,
+    PLAN_KEY, initialSceneCache, hasStoredPlan:() => hasSceneCache || Boolean(readStoredPlan()),
+    installPlan, roomState, defaultState, fixState, ui, view, undoStack, redoStack, save, snap,
     commit, mutate, restore, afterHistory, undo, redo, selOk, validateSel, getF,
   });
   Object.defineProperties(App.store, {
@@ -196,6 +222,6 @@
   });
 
   // 先公开当前方案的读取接口，状态恢复时才能按当前的墙体和材质校对旧数据。
-  installPlan(readStoredPlan() || App.plan.sanitizePlan(App.plan.FALLBACK_PLAN).plan);
-  state = load() || fixState(defaultState());
+  installPlan(initialSceneCache?.plan || readStoredPlan() || App.plan.sanitizePlan(App.plan.FALLBACK_PLAN).plan);
+  state = initialSceneCache ? fixState(initialSceneCache.state) : load() || fixState(defaultState());
 })();

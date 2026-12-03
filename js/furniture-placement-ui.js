@@ -62,7 +62,7 @@
   function surfaceOptions(f){
     return surfaceHosts(f).map(host => {
       const bay = Array.isArray(host.poly);
-      const name = App.core.nm(bay ? App.store.roomState(host.id).name : host.name);
+      const name = bay ? App.core.roomName(host.id) : App.core.furnitureName(host);
       const height = bay ? App.windowHeight.bayValues(host).sillHeight : App.placement.elevation(host).top;
       return `<option value="${esc((bay ? 'bay:' : 'item:') + host.id)}">${esc(name)} · ${Math.round(height)} mm</option>`;
     }).join('');
@@ -115,7 +115,7 @@
     if (overlaps.length < 2 || !overlaps.includes(f.id)) return '';
     const items = overlaps.map(id => App.store.getF(id)).filter(Boolean);
     if (items.length < 2) return '';
-    return `<label class="full">${tr('选取重叠家具','Select overlapping item')}<select id="fOverlap">${items.map(item => `<option value="${esc(item.id)}" ${item.id===f.id?'selected':''}>${esc(App.core.nm(item.name))}</option>`).join('')}</select></label>`;
+    return `<label class="full">${tr('选取重叠家具','Select overlapping item')}<select id="fOverlap">${items.map(item => `<option value="${esc(item.id)}" ${item.id===f.id?'selected':''}>${esc(App.core.furnitureName(item))}</option>`).join('')}</select></label>`;
   }
   const integer = value => Number.isFinite(value) ? Math.round(value) : '—';
   function sourceLabel(key, hasValue){
@@ -128,7 +128,7 @@
   }
   function mountName(mount){
     const host = surfaceHost(mount);
-    if (host) return App.core.nm(mount.surface === 'bay' ? App.store.roomState(host.id).name : host.name);
+    if (host) return mount.surface === 'bay' ? App.core.roomName(host.id) : App.core.furnitureName(host);
     const wall = Object.entries(App.store.PLAN.wallMountIds || {}).find(([,id]) => id === mount.hostId)?.[0];
     return wall ? tr('墙','Wall ') + (Number(wall.slice(1))+1) : tr('安装面','Mount');
   }

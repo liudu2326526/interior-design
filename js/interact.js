@@ -7,6 +7,79 @@
 
   /* ======================= 操作 ======================= */
   const mounted = item => Boolean(App.ceilingFurniture?.is(item));
+  const layoutSelect = () => !App.io.is3D() && App.store.ui.mode === 'plan' && App.store.ui.tool === 'select';
+  const multiButton = App.core.$('#multiSelectLayout');
+  let multiScene = null;
+  const multiActive = () => layoutSelect() && multiScene !== null && multiScene === App.projects.activeSceneKey;
+  const groupableItem = item => Boolean(item && !mounted(item) && item.placement?.kind !== 'wall' && !App.geom.isStructuralFurniture(item));
+  const groupedItems = () => App.store.ui.sel?.kind === 'furnGroup'
+    ? App.store.ui.sel.ids.map(App.store.getF).filter(groupableItem) : [];
+
+  function syncMultiSelect(){
+    const on = multiActive();
+    multiButton?.classList.toggle('on', on);
+    multiButton?.setAttribute('aria-pressed', String(on));
+  }
+
+  function setMultiSelect(on){
+    if (on && App.store.ui.tool !== 'select') setTool('select');
+    multiScene = on ? App.projects.activeSceneKey : null;
+    if (!on && App.store.ui.sel?.kind === 'furnGroup'){
+      const item = groupedItems()[0];
+      select(item ? {kind:'furn', id:item.id} : null);
+      syncModeHint();
+      return;
+    }
+    const item = on && App.store.ui.sel?.kind === 'furn' && App.store.getF(App.store.ui.sel.id);
+    if (groupableItem(item)) select({kind:'furnGroup', ids:[item.id]});
+    else App.panel.renderPanel();
+    syncModeHint();
+  }
+
+  function toggleGroupedItem(id){
+    if (!layoutSelect() || !groupableItem(App.store.getF(id))) return;
+    if (!multiActive()) setMultiSelect(true);
+    const ids = groupedItems().map(item => item.id);
+    if (ids.includes(id)) select({kind:'furnGroup', ids:ids.filter(member => member !== id)});
+    else select({kind:'furnGroup', ids:[...ids, id]});
+    syncModeHint();
+  }
+
+  function groupOrigins(items = groupedItems()){
+    return items.map(({id,cx,cy}) => ({id,cx,cy}));
+  }
+
+  function moveGroupFrom(origins, dx, dy){
+    const selectedIds = new Set(origins.map(item => item.id));
+    for (const {id,cx,cy} of origins){
+      const item = App.store.getF(id);
+      if (!item) continue;
+      // Attached equipment follows its host without changing its offset on the support surface.
+      if (item.placement?.kind === 'surface' && selectedIds.has(item.placement.hostId)) continue;
+      App.placement.move(item, cx+dx, cy+dy);
+    }
+    App.placement.resolveAll();
+  }
+
+  function nudgeGroup(dx, dy){
+    if (!layoutSelect() || ![dx,dy].every(Number.isFinite) || (!dx && !dy)) return;
+    const origins = groupOrigins();
+    if (!origins.length || !origins.every(({cx,cy}) => [cx+dx,cy+dy].every(Number.isFinite))) return;
+    App.store.mutate(() => moveGroupFrom(origins, dx, dy));
+  }
+
+  function measurePoints(measure, dx, dy, end){
+    const {a,b} = measure;
+    const shifted = p => ({x:p.x+dx,y:p.y+dy});
+    return {a:end === 'b' ? a : shifted(a), b:end === 'a' ? b : shifted(b)};
+  }
+
+  function updateMeasure(index, next){
+    const length = Math.hypot(next.a.x-next.b.x,next.a.y-next.b.y);
+    if (!App.store.state.measures[index] || ![next.a.x,next.a.y,next.b.x,next.b.y,length].every(Number.isFinite) || length < 1) return false;
+    App.store.mutate(() => Object.assign(App.store.state.measures[index], next));
+    return true;
+  }
   function placementHint(){
     App.core.toast(App.core.tr('顶装家具的完整轮廓需落在可安装的顶面内', 'The full item needs to fit on a valid ceiling surface'));
   }
@@ -16,13 +89,16 @@
     return false;
   }
   function select(sel){
-    App.store.ui.sel = App.store.selOk(sel) ? {kind:sel.kind, id:sel.id} : null;
+    App.store.ui.sel = App.store.selOk(sel)
+      ? sel.kind === 'furnGroup' ? {kind:'furnGroup', ids:[...sel.ids]} : {kind:sel.kind, id:sel.id}
+      : null;
     App.store.ui.dimensionRoomPoint = App.store.ui.sel?.kind === 'room' ? sel.point : null;
     if(App.store.ui.sel?.kind==='furn'){
       const f=App.store.getF(sel.id);
       if(mounted(f)) App.ceilingEditor?.selectFurniture(f);
     }
-    App.draw2d.renderSel(); App.panel.renderPanel();
+    syncMultiSelect();
+    App.draw2d.renderSel(); App.draw2d.renderMeasure(); App.panel.renderPanel();
   }
   function updateFurniture(item,patch){
     const candidate={...item,...patch};
@@ -46,7 +122,19 @@
     const f=App.store.ui.sel?.kind==='furn' && App.store.getF(App.store.ui.sel.id);
     if(f)updateFurniture(f,{rot:App.geom.norm(f.rot+d)});
   }
-  function deleteSel(){ if (App.store.ui.sel?.kind==='furn'){ const id = App.store.ui.sel.id; App.store.ui.sel = null; App.store.mutate(() => App.store.state.furniture = App.store.state.furniture.filter(f => f.id !== id)); } }
+  function deleteSel(){
+    const sel = App.store.ui.sel;
+    if (sel?.kind === 'measure' && !App.io.is3D() && App.store.ui.mode === 'plan'){
+      App.store.ui.sel = null;
+      App.store.mutate(() => App.store.state.measures.splice(sel.id,1));
+      return;
+    }
+    const ids = sel?.kind === 'furn' ? [sel.id] : layoutSelect() ? groupedItems().map(item => item.id) : [];
+    if (!ids.length) return;
+    const selected = new Set(ids);
+    App.store.ui.sel = null;
+    App.store.mutate(() => App.store.state.furniture = App.store.state.furniture.filter(f => !selected.has(f.id)));
+  }
   function duplicateSel(){
     if (App.store.ui.sel?.kind !== 'furn') return;
     const f = App.store.getF(App.store.ui.sel.id), n = {...App.core.deepCopy(f), id:App.geom.uid()};
@@ -94,6 +182,51 @@
     return [[0, 0], ...samples].every(([u,v]) => rooms.some(room =>
       App.assistant.pointInPoly(f.cx + u*c - v*s, f.cy + u*s + v*c, room.poly)));
   }
+
+  let collisionWallKey, collisionWalls;
+  function currentCollisionWalls(){
+    const {state,planRev,PLAN,WALLS} = App.store, key = planRev + ':' + state.demolished.join(',');
+    if (key === collisionWallKey) return collisionWalls;
+    collisionWallKey = key;
+    const cuts = App.plan.wallOpeningRectangles(PLAN);
+    collisionWalls = WALLS.flatMap((wall,index) => {
+      if (state.demolished.includes('w'+index)) return [];
+      const wallHeight = App.plan.wallHeight(wall);
+      return App.plan.wallFootprints(wall,cuts).flatMap(([x,y,right,bottom,,,curve]) => {
+        if (!curve) return [{cx:(x+right)/2,cy:(y+bottom)/2,w:right-x,d:bottom-y,rot:0,wallHeight}];
+        const n = Math.max(4,Math.min(48,Math.ceil(Math.abs(curve.radius*curve.sweep)/250)));
+        return Array.from({length:n}, (_,i) => {
+          const [x0,y0] = App.geom.curvePoint(curve,i/n), [x1,y1] = App.geom.curvePoint(curve,(i+1)/n);
+          return {cx:(x0+x1)/2,cy:(y0+y1)/2,w:Math.hypot(x1-x0,y1-y0),d:curve.thickness,
+            rot:Math.atan2(y1-y0,x1-x0)*180/Math.PI,wallHeight};
+        });
+      });
+    });
+    return collisionWalls;
+  }
+
+  const coverings = new Set(['rug','baycushion']);
+  const seating = new Set(['chair','diningchair','officechair','stool','barstool']);
+  const tables = new Set(['table','roundtable','desk','island']);
+  const solidLayoutItem = f => Boolean(f && !mounted(f) && !coverings.has(f.type) && !App.geom.isStructuralFurniture(f));
+  function layoutCollisions(f){
+    if (!solidLayoutItem(f)) return {wall:false,items:[]};
+    const volume = App.placement.elevation(f);
+    // Millimetre drawing tolerances and intentional touching should not show as collisions.
+    const footprint = {...f,w:Math.max(1,f.w-12),d:Math.max(1,f.d-12)};
+    const wall = f.placement?.kind !== 'wall' && currentCollisionWalls().some(piece =>
+      volume.base + 6 < piece.wallHeight && App.placement.overlaps(footprint,piece));
+    const items = App.store.state.furniture.filter(other => {
+      if (other.id === f.id || !solidLayoutItem(other) || Math.abs(other.cx-f.cx) > Math.max(f.w,f.d)+Math.max(other.w,other.d) ||
+          Math.abs(other.cy-f.cy) > Math.max(f.w,f.d)+Math.max(other.w,other.d)) return false;
+      if (f.placement?.hostId === other.id || other.placement?.hostId === f.id) return false;
+      if (seating.has(f.type) && tables.has(other.type) || seating.has(other.type) && tables.has(f.type)) return false;
+      const b = App.placement.elevation(other);
+      return Math.min(volume.top,b.top)-Math.max(volume.base,b.base)>6 && App.placement.overlaps(footprint,other);
+    });
+    return {wall,items};
+  }
+
   function furnitureWarnings(f){
     const { tr } = App.core, notes = [];
     const { w, h } = App.store.BOUNDS;
@@ -106,7 +239,16 @@
     if (App.store.state.furniture.some(other => samePlacement(f, other))){
       notes.push(tr('这里有一件同样的家具完全重叠', 'An identical item overlaps this one.'));
     }
-    if (!mounted(f)) notes.push(...App.placement.warnings(f));
+    if (!mounted(f)){
+      notes.push(...App.placement.warnings(f));
+      const {wall,items} = layoutCollisions(f);
+      if (wall) notes.push(tr('家具可能压住墙体，请核对位置', 'Footprint may cross a wall. Check its position.'));
+      for (const other of items.slice(0,3)){
+        if (samePlacement(f,other)) continue;
+        const name = App.core.furnitureName?.(other) ?? other.name;
+        notes.push(tr(`可能与「${name}」重叠`, `May overlap "${name}"`));
+      }
+    }
     return notes;
   }
   function reportPlacement(f, message){
@@ -163,12 +305,14 @@
     }
     const moved = automatic && !surface?.host && separateRepeatedPlacement(f, room);
     App.store.ui.sel = {kind:'furn', id:f.id};
-    const {type, name, w, d} = f;
+    const {type, w, d} = f;
     App.store.mutate(() => type === 'rug' ? App.store.state.furniture.unshift(f) : App.store.state.furniture.push(f));
     if (mounted(f)) select({kind:'furn', id:f.id});
-    const message = surface?.host
-      ? App.core.tr(`已放在「${surface.host.name}」上`, `Placed on "${App.core.nm(surface.host.name)}"`)
-      : App.core.tr(`已添加「${name}」${w}×${d}`, `Added "${App.core.nm(name)}" ${w}×${d}`);
+    const {tr, roomName, furnitureName} = App.core;
+    const host = surface?.host;
+    const message = host
+      ? tr('已放在「', 'Placed on "') + (host.poly ? roomName(host.id) : furnitureName(host)) + tr('」上', '"')
+      : tr('已添加「', 'Added "') + furnitureName(f) + tr('」', '" ') + `${w}×${d}`;
     reportPlacement(f, moved ? message + App.core.tr(' · 已避开重叠', ' · Moved to avoid overlap') : message);
     return f;
   }
@@ -205,7 +349,9 @@
     App.dimensions.toggleTool(t === 'dimension');
     App.store.ui.tool = t; App.store.ui.mA = null; App.store.ui.mCur = null;
     App.core.svg.setAttribute('class', 'tool-' + t);
-    document.querySelectorAll('#tools .btn').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+    document.querySelectorAll('#tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+    if (t !== 'select') setMultiSelect(false);
+    if (App.store.ui.sel?.kind === 'measure' && !['select','measure'].includes(t)) select(null);
     syncModeHint();
     App.draw2d.renderMeasure();
     if (t === 'wall' || wasWall){
@@ -215,13 +361,17 @@
   }
   function syncModeHint(){
     const hints = {select:'',
-      measure:App.core.COARSE ? App.core.tr('按住拖出测量线，或依次点两点 · 靠近墙面自动吸附 · 点「选择」退出', 'Hold and drag a line, or tap two points · snaps to walls · tap "Select" to exit')
-        : App.core.tr('点击两点（或按住拖动）测量距离 · 靠近墙面自动吸附 · Shift 锁定水平/垂直 · Esc 取消', 'Click two points (or drag) to measure · snaps to walls · Shift locks horizontal/vertical · Esc cancels'),
+      measure:App.core.COARSE ? App.core.tr('拖动或依次点两点测量 · 点已有测量线可调整', 'Drag or tap two points to measure · tap an existing line to edit')
+        : App.core.tr('点击两点或拖动测量 · Shift 锁定方向 · 点击已有测量线可调整', 'Click two points or drag to measure · Shift locks direction · click an existing line to edit'),
       demolish:App.core.tr('点击灰色非承重墙标记拆除，再次点击恢复 · 黑色承重墙不可拆', 'Click a grey non-bearing wall to remove it, click again to restore · black bearing walls cannot be removed'),
       wall:App.core.tr('点击墙体新增门窗 · 点击现有门窗换款', 'Select a wall to add an opening, or select an opening to restyle it'),
       dimension:App.core.tr('依次点两处墙面或房间边缘，添加水平或竖直尺寸 · Esc 退出', 'Pick two wall faces or room edges to add a horizontal or vertical dimension · Esc to exit')};
-    const h = App.core.$('#modehint'); h.textContent = hints[App.store.ui.tool]; h.classList.toggle('show', !!hints[App.store.ui.tool]);
+    const hint = multiActive() ? App.core.tr('逐件点选 · 拖动已选家具可一起移动', 'Select items one at a time · drag a selected item to move them together')
+      : hints[App.store.ui.tool];
+    syncMultiSelect();
+    const h = App.core.$('#modehint'); h.textContent = hint; h.classList.toggle('show', !!hint);
   }
+  if (multiButton) multiButton.onclick = () => setMultiSelect(!multiActive());
 
   /* ======================= 视图 ======================= */
   function applyView(){
@@ -311,8 +461,21 @@
       }
       App.draw2d.renderMeasure(); return;                   // 没拖动：保留起点，等第二次点击
     }
+    if (d.kind === 'measureEdit'){
+      if (d.moved && !cancel && App.store.state.measures[d.index]) App.store.commit(d.before);
+      else if (d.moved && App.store.state.measures[d.index]) Object.assign(App.store.state.measures[d.index],d.original);
+      App.draw2d.renderAll();
+      return;
+    }
+    if (d.kind === 'groupMove'){
+      if (d.moved && cancel) App.store.state.furniture = d.original;
+      else if (d.moved) App.store.commit(d.before);
+      else if (!cancel) toggleGroupedItem(d.tapId);
+      App.draw2d.renderAll();
+      return;
+    }
     if (d.kind === 'pan'){
-      if (!cancel && !d.moved && App.store.ui.tool === 'select') select(d.room ? {kind:'room', id:d.room, point:d.roomPoint} : null);
+      if (!cancel && !d.moved && App.store.ui.tool === 'select' && !multiActive()) select(d.room ? {kind:'room', id:d.room, point:d.roomPoint} : null);
       return;
     }
     if (d.kind === 'dimension'){
@@ -381,13 +544,38 @@
       App.core.svg.setPointerCapture(e.pointerId);
       return;
     }
-    if (App.store.ui.tool === 'measure'){
+    const measuring = App.store.ui.tool === 'measure';
+    const measureMarker = t.closest('[data-measure-index]');
+    if (measureMarker && App.store.ui.mode === 'plan' && !App.store.ui.mA && (layoutSelect() || measuring) && !multiActive()){
+      const index = Number(measureMarker.dataset.measureIndex), original = App.store.state.measures[index];
+      if (original){
+        const end = t.closest('[data-measure-end]')?.dataset.measureEnd;
+        select({kind:'measure',id:index});
+        drag = {kind:'measureEdit',index,original,end,start:p,sx:e.clientX,sy:e.clientY,before:App.store.snap(),moved:false};
+        App.core.svg.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+    if (measuring){
       const q = snapPoint(p, e.shiftKey);
       if (!App.store.ui.mA){ App.store.ui.mA = q; App.store.ui.mCur = q; drag = {kind:'measure', sx:e.clientX, sy:e.clientY, moved:false}; App.core.svg.setPointerCapture(e.pointerId); }
       else { const a = App.store.ui.mA; App.store.ui.mA = null; App.store.ui.mCur = null; if (Math.hypot(q.x-a.x, q.y-a.y) > 20) App.store.mutate(() => App.store.state.measures.push({a, b:q})); }
       App.draw2d.renderMeasure(); return;
     }
     const h = handle;
+    if (layoutSelect() && hit && (multiActive() || e.shiftKey)){
+      const id = hit.dataset.fid, item = App.store.getF(id);
+      if (!groupableItem(item)){
+        App.core.toast(App.core.tr('多选移动仅适用于可移动的家具', 'Multi-select moves standard movable furniture'));
+      } else if (e.shiftKey || !groupedItems().some(member => member.id === id)){
+        toggleGroupedItem(id);
+      } else {
+        drag = {kind:'groupMove',tapId:id,origins:groupOrigins(),original:App.core.deepCopy(App.store.state.furniture),
+          start:p,sx:e.clientX,sy:e.clientY,before:App.store.snap(),moved:false};
+        App.core.svg.setPointerCapture(e.pointerId);
+      }
+      return;
+    }
     if (h && App.store.ui.sel?.kind === 'furn'){
       drag = {kind:h.dataset.handle, id:App.store.ui.sel.id, sx:e.clientX, sy:e.clientY, start:p, before:App.store.snap(), moved:false};
     } else if (App.store.ui.tool === 'demolish' && t.closest('[data-wall]')){
@@ -427,7 +615,7 @@
     if (!drag){
       if (App.ceilingEditor?.active()){ App.ceilingEditor.hover(p); return; }
       const room = e.target.closest && e.target.closest('[data-room]'), def = room && App.plan.roomDef(room.dataset.room);
-      App.core.$('#hover').innerHTML = def ? `<b>${App.core.esc(App.core.nm(App.store.roomState(def.id).name))}</b> ${App.geom.fmt(App.geom.roomArea(def))} m²` : '';
+      App.core.$('#hover').innerHTML = def ? `<b>${App.core.esc(App.core.roomName(def.id))}</b> ${App.geom.fmt(App.geom.roomArea(def))} m²` : '';
       if (App.store.ui.tool === 'measure' && App.store.ui.mA){ App.store.ui.mCur = snapPoint(p, e.shiftKey); App.draw2d.renderMeasure(); }
       if (App.store.ui.tool === 'dimension') App.dimensions.preview([p.x,p.y]);
       return;
@@ -438,6 +626,22 @@
     if (drag.kind === 'measure'){
       if (far) drag.moved = true;
       App.store.ui.mCur = snapPoint(p, e.shiftKey); App.draw2d.renderMeasure(); return;
+    }
+    if (drag.kind === 'measureEdit' || drag.kind === 'groupMove'){
+      if (!drag.moved && !far) return;
+      const dx = Math.round((p.x-drag.start.x)/10)*10, dy = Math.round((p.y-drag.start.y)/10)*10;
+      if (drag.kind === 'groupMove'){
+        moveGroupFrom(drag.origins,dx,dy);
+        App.draw2d.renderFurn();
+        App.draw2d.renderSel();
+      } else if (App.store.state.measures[drag.index]){
+        const next = measurePoints(drag.original,dx,dy,drag.end);
+        if (Math.hypot(next.a.x-next.b.x,next.a.y-next.b.y) < 1) return;
+        App.store.state.measures[drag.index] = {...drag.original,...next};
+        App.draw2d.renderMeasure();
+      }
+      drag.moved = true;
+      return;
     }
     if (drag.kind === 'dimension'){
       if (far) drag.moved = true;
@@ -504,19 +708,27 @@
   App.core.svg.addEventListener('pointercancel', onPointerEnd);
   App.core.svg.addEventListener('pointerleave', () => { if (App.store.ui.tool === 'dimension') App.dimensions.preview(null); });
   // 阻止 iPad Safari 把双指手势当成整页缩放
-  ['gesturestart','gesturechange','gestureend'].forEach(t => document.addEventListener(t, e => e.preventDefault()));
+  ['gesturestart','gesturechange','gestureend'].forEach(t => App.core.svg.addEventListener(t, e => e.preventDefault()));
 
   App.core.svg.addEventListener('wheel', e => {
     e.preventDefault();
     const r = App.core.svg.getBoundingClientRect();
     zoomAt(App.store.view.s*Math.exp(-e.deltaY*(e.ctrlKey ? .01 : .0015)), e.clientX-r.left, e.clientY-r.top);
   }, {passive:false});
-  App.core.svg.addEventListener('dblclick', e => { if (App.store.ui.tool==='select' && e.target.closest('[data-fid]')) rotateSel(90); });
+  App.core.svg.addEventListener('dblclick', e => { if (App.store.ui.tool==='select' && !multiActive() && e.target.closest('[data-fid]')) rotateSel(90); });
   App.core.svg.addEventListener('contextmenu', e => { if (App.store.ui.tool==='measure'){ e.preventDefault(); App.store.ui.mA = null; App.draw2d.renderMeasure(); } });
+  App.core.$('#gMeasure').addEventListener('keydown', e => {
+    const line = e.target.closest('[data-measure-index]');
+    if (!line || !['Enter',' '].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    select({kind:'measure',id:Number(line.dataset.measureIndex)});
+  });
 
 
   /* ======================= 键盘 ======================= */
   document.addEventListener('keydown', e => {
+    if (document.querySelector('#impWrap.on, #impView.on')) return;
     if (e.defaultPrevented || e.target.closest?.('input,select,textarea,[contenteditable],dialog[open]')) return;
     const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
     if (k === 't' && !mod && !e.altKey){ if (!e.repeat) App.io.toggleView(); return; }
@@ -548,12 +760,23 @@
       // 室内视角优先退出：清除裁切、回到鸟瞰；其次才是测量 / 选择
       if (App.view3d?.roomViewing?.()) App.view3d.exitRoom();
       else if (App.store.ui.mA){ App.store.ui.mA = null; App.draw2d.renderMeasure(); }
+      else if (multiActive()){ setMultiSelect(false); select(null); syncModeHint(); }
       else { App.dimensions.closeEditor(); if (App.store.ui.tool !== 'select') setTool('select'); select(null); }
     }
-    else if (k.startsWith('arrow') && App.store.ui.sel?.kind === 'furn'){
-      e.preventDefault(); const st = e.shiftKey ? 100 : 10;
-      const f=App.store.getF(App.store.ui.sel.id), offsets={arrowleft:[-st,0],arrowright:[st,0],arrowup:[0,-st],arrowdown:[0,st]};
-      if(f && offsets[k])updateFurniture(f,{cx:f.cx+offsets[k][0],cy:f.cy+offsets[k][1]});
+    else if (k.startsWith('arrow') && ['furn','furnGroup','measure'].includes(sel?.kind)){
+      if (sel.kind !== 'furn' && (mode !== 'plan' || App.io.is3D())) return;
+      const st = e.shiftKey ? 100 : 10, offsets = {arrowleft:[-st,0],arrowright:[st,0],arrowup:[0,-st],arrowdown:[0,st]};
+      if (!offsets[k]) return;
+      e.preventDefault();
+      const [dx,dy] = offsets[k];
+      if (sel.kind === 'furnGroup') nudgeGroup(dx,dy);
+      else if (sel.kind === 'measure'){
+        const measure = App.store.state.measures[sel.id];
+        if (measure) updateMeasure(sel.id, measurePoints(measure,dx,dy));
+      } else {
+        const f = App.store.getF(sel.id);
+        if (f) updateFurniture(f,{cx:f.cx+dx,cy:f.cy+dy});
+      }
     }
     else if (k === '+' || k === '=') zoomCenter(1.25);
     else if (k === '-') zoomCenter(.8);
@@ -900,5 +1123,6 @@
   Object.assign(App.interact, {
     select, updateFurniture, rotateSel, deleteSel, duplicateSel, pushOut, furnitureWarnings, toggleWall, setTool, syncModeHint, applyView,
     fitView, zoomCenter, setRatio, snapMove, snapPoint, buildLib, openCeilingLibrary, placeLibraryAsset, mountCeilingModel, planPointAt,
+    groupedItems, groupableItem, layoutSelect, layoutCollisions, multiActive, setMultiSelect, syncMultiSelect, toggleGroupedItem, nudgeGroup, updateMeasure,
   });
 })();

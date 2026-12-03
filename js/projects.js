@@ -17,6 +17,7 @@
   const projectSearch = App.core.$('#projectSearch'), projectSort = App.core.$('#projectSort');
   const renameForm = App.core.$('#projectRenameForm'), renameInput = App.core.$('#projectRenameInput');
   const nameSubmit = renameForm.querySelector('[type="submit"]'), newProject = App.core.$('#projectNew');
+  const saveStatus = App.core.$('#projectSaveStatus'), saveRetry = App.core.$('#projectSaveRetry');
   const projectPending = row => row.phase === 'queued' || row.phase === 'running';
   const projectReview = row => row?.review && typeof row.review === 'object' ? row.review : null;
   const projectReviewPending = row => ['pending', 'running'].includes(projectReview(row)?.state);
@@ -25,8 +26,10 @@
   const schemeHistory = new Map();
   const baselineRecovery = new Set();
   const projectWrites = new Map();
+  const unpersistedProjects = new Set();
   let pendingSceneSave = false;
   let activeProjectId = '', activeSchemeId = '', projectSwitching = false, projectStorageIssue = false, projectSyncIssue = '';
+  let saveTicket = 0, saveState = 'saving', saveFailureAnnounced = false;
   let projectTimer = 0, projectSyncing = false, projectSyncAgain = false;
   let renderedProjectRows = '', namingProject = '', projectSorting = false, draggedProjectId = '';
 
@@ -40,14 +43,24 @@
   let projectOrder = [];
   try { projectOrder = parseProjectOrder(localStorage.getItem(projectOrderKey)); } catch(e){}
 
-  const projectDb = new Promise(resolve => {
-    try {
-      const request = indexedDB.open('interior-projects-v1' + App.core.projectScope, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore('projects', {keyPath:'id'});
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = request.onblocked = () => resolve(null);
-    } catch(e){ resolve(null); }
-  });
+  function openProjectDb(){
+    return new Promise(resolve => {
+      try {
+        const request = indexedDB.open('interior-projects-v1' + App.core.projectScope, 1);
+        let blocked = false;
+        request.onupgradeneeded = () => request.result.createObjectStore('projects', {keyPath:'id'});
+        request.onsuccess = () => {
+          const db = request.result;
+          if (blocked){ db.close(); return; }
+          db.onversionchange = () => { db.close(); projectDb = Promise.resolve(null); };
+          resolve(db);
+        };
+        request.onerror = () => resolve(null);
+        request.onblocked = () => { blocked = true; resolve(null); };
+      } catch(e){ resolve(null); }
+    });
+  }
+  let projectDb = openProjectDb();
   async function projectTransaction(mode, run){
     const db = await projectDb;
     if (!db) throw new Error('Project storage unavailable');
@@ -68,6 +81,8 @@
       const db = await projectDb;
       if (!db && memoryFallback){
         row = optimistic || update(projectRows.get(id));
+        if (row) unpersistedProjects.add(id);
+        projectStorageIssue = true;
       } else {
         if (!db) throw new Error('Project storage unavailable');
         row = await new Promise((resolve, reject) => {
@@ -90,6 +105,7 @@
       }
     } catch(e){
       projectStorageIssue = true;
+      unpersistedProjects.add(id);
       renderProjects();
       return null;
     }
@@ -200,12 +216,10 @@
     return updateScheme({...row, activeSchemeId, updatedAt}, activeSchemeId, {snapshot, updatedAt});
   }
   function projectRecordActive(row){
-    const pointer = {id:row.id, schemeId:row.activeSchemeId, updatedAt:row.updatedAt};
-    try {
-      const value = JSON.stringify(pointer);
-      sessionStorage.setItem(projectActiveKey, value);
-      localStorage.setItem(projectActiveKey, value);
-    } catch(e){}
+    const pointer = {id:row.id, schemeId:row.activeSchemeId, updatedAt:row.updatedAt, cacheVersion:1};
+    const value = JSON.stringify(pointer);
+    try { sessionStorage.setItem(projectActiveKey, value); } catch(e){}
+    try { localStorage.setItem(projectActiveKey, value); } catch(e){}
   }
   function writeSceneSnapshot(row, {optimistic = true, memoryFallback = false, preserveSelection = false} = {}){
     const scene = selectedScheme(row);
@@ -218,13 +232,57 @@
       });
     }, {optimistic:optimistic ? row : undefined, memoryFallback});
   }
+  function renderSaveStatus(){
+    const {tr} = App.core;
+    const labels = {
+      saving:tr('正在保存…', 'Saving…'),
+      saved:tr('已保存到本机', 'Saved on this device'),
+      failed:tr('保存失败', 'Save failed'),
+    };
+    if (saveStatus){
+      saveStatus.dataset.state = saveState;
+      saveStatus.textContent = labels[saveState];
+      saveStatus.title = saveState === 'failed'
+        ? tr('请重试保存，或在「文件」中导出完整项目 JSON。', 'Retry saving or export the full project JSON from File.')
+        : labels[saveState];
+    }
+    if (saveRetry){
+      saveRetry.hidden = saveState !== 'failed';
+      saveRetry.textContent = tr('重试保存', 'Retry save');
+    }
+  }
+  function setSaveState(next){
+    if (saveState !== next){ saveState = next; renderSaveStatus(); }
+    if (next === 'saved') saveFailureAnnounced = false;
+    if (next !== 'failed' || saveFailureAnnounced) return;
+    saveFailureAnnounced = true;
+    const {tr,toast} = App.core;
+    toast(tr('项目未写入本机存储。请重试，或导出完整项目 JSON 备份。',
+      'The project could not be saved on this device. Retry or export a full project JSON backup.'));
+  }
+  if (saveRetry) saveRetry.onclick = async () => {
+    setSaveState('saving');
+    if (!await projectDb) projectDb = openProjectDb();
+    App.store.save();
+  };
+
   function saveActiveProject(){
     if (projectSwitching){ pendingSceneSave = true; return; }
     pendingSceneSave = false;
     const row = projectCurrent();
     if (!row) return;
     projectRecordActive(row);
-    void writeSceneSnapshot(row, {memoryFallback:true}).then(updateSchemesUI);
+    const key = activeSceneKey(), ticket = ++saveTicket, storage = projectDb;
+    setSaveState('saving');
+    void Promise.all([writeSceneSnapshot(row, {memoryFallback:true}), storage]).then(([saved, db]) => {
+      if (ticket !== saveTicket || key !== activeSceneKey()) return;
+      if (saved && db){
+        unpersistedProjects.delete(row.id);
+        projectStorageIssue = unpersistedProjects.size > 0;
+        setSaveState('saved');
+      } else setSaveState('failed');
+      updateSchemesUI();
+    });
     updateSchemesUI();
   }
   async function flushActiveProject(){
@@ -449,27 +507,41 @@
     const row = projectCurrent();
     if (!row) return null;
     const {name, baseline, baselineSource, schemes, activeSchemeId, nextSchemeNumber} = row;
-    return App.core.deepCopy({version:3, name, baseline, baselineSource, schemes, activeSchemeId, nextSchemeNumber});
+    const drawingReview = portableDrawingReview(projectReview(row)) || row.archivedDrawingReview;
+    return App.core.deepCopy({version:3, name, baseline, baselineSource, schemes, activeSchemeId, nextSchemeNumber,
+      ...(drawingReview ? {drawingReview} : {})});
   }
-  function importSnapshot(snapshot){
-    const result = App.plan.sanitizePlan(snapshot?.plan);
-    if (!result.ok || (snapshot.state != null && (typeof snapshot.state !== 'object' || Array.isArray(snapshot.state)))) return null;
-    return migrateSnapshot({version:2, plan:result.plan, state:App.core.deepCopy(snapshot.state || {})});
+  function portableDrawingReview(review){
+    if (!review || !['match','differ'].includes(review.state)) return undefined;
+    return {state:review.state,
+      count:Number.isSafeInteger(review.count) && review.count >= 0 ? review.count : 0,
+      ...(Number.isFinite(review.updatedAt) ? {updatedAt:review.updatedAt} : {})};
+  }
+  function importSnapshot(snapshot, label){
+    try { return migrateSnapshot(App.io.validateProjectSnapshot(snapshot, {legacy:snapshot?.version !== 2})); }
+    catch(error){ throw new Error(`${label} · ${error.message}`); }
   }
   async function openImportedProject(data){
-    const invalid = () => {
-      App.core.toast(App.core.tr('完整项目文件包含无效的底稿或方案。', 'The project file contains an invalid baseline or scheme.'));
+    const {tr,toast} = App.core;
+    const invalid = message => {
+      toast(message || tr('完整项目文件包含无效的底稿或方案。', 'The project file contains an invalid baseline or scheme.'));
       return false;
     };
     const name = cleanName(data?.name);
-    const baseline = importSnapshot(data?.baseline);
-    if (!name || !baseline || !Array.isArray(data.schemes) || !data.schemes.length) return invalid();
+    if (!name || !Array.isArray(data.schemes) || !data.schemes.length) return invalid();
+    let baseline;
+    try { baseline = importSnapshot(data.baseline, tr('项目底稿', 'Project baseline')); }
+    catch(error){ return invalid(error.message); }
 
     const ids = new Set(), names = new Set(), schemes = [], time = Date.now();
-    for (const scheme of data.schemes){
-      const snapshot = importSnapshot(scheme?.snapshot), schemeName = cleanName(scheme?.name);
-      if (!snapshot || !schemeName || typeof scheme.id !== 'string' ||
-          !/^[A-Za-z0-9_-]{1,48}$/.test(scheme.id) || ids.has(scheme.id) || names.has(schemeName)) return invalid();
+    for (const [index, scheme] of data.schemes.entries()){
+      const schemeName = cleanName(scheme?.name);
+      if (!schemeName || typeof scheme.id !== 'string' ||
+          !/^[A-Za-z0-9_-]{1,48}$/.test(scheme.id) || ids.has(scheme.id) || names.has(schemeName))
+        return invalid(tr(`第 ${index + 1} 个方案的名称或 ID 无效或重复。`, `Scheme ${index + 1} has an invalid or duplicate name or ID.`));
+      let snapshot;
+      try { snapshot = importSnapshot(scheme.snapshot, schemeName); }
+      catch(error){ return invalid(error.message); }
       ids.add(scheme.id);
       names.add(schemeName);
       schemes.push({
@@ -480,8 +552,10 @@
         updatedAt:Number.isFinite(scheme.updatedAt) ? scheme.updatedAt : time,
       });
     }
+    const archivedDrawingReview = portableDrawingReview(data.drawingReview);
     const row = {
       id:newProjectId(), name, baseline, schemes, phase:'saved', createdAt:time, updatedAt:time,
+      ...(archivedDrawingReview ? {archivedDrawingReview} : {}),
       baselineSource:['recognized','saved','blank'].includes(data.baselineSource) ? data.baselineSource : 'saved',
       activeSchemeId:ids.has(data.activeSchemeId) ? data.activeSchemeId : schemes[0].id,
       nextSchemeNumber:Number.isSafeInteger(data.nextSchemeNumber) && data.nextSchemeNumber > 0 &&
@@ -652,6 +726,7 @@
   }
 
   function projectStatus(row){
+    if (unpersistedProjects.has(row.id)) return [App.core.tr('未完成保存', 'Save incomplete'), 'is-failed'];
     if (row.id === activeProjectId) return [App.core.tr('当前项目', 'Current'), 'is-ready'];
     if (projectOpening.has(row.id)) return [App.core.tr('打开中', 'Opening'), 'is-running'];
     switch (row.phase){
@@ -660,7 +735,7 @@
     case 'done': return [App.core.tr('待预览', 'Ready to review'), 'is-ready'];
     case 'failed': return [App.core.tr('识别失败', 'Failed'), 'is-failed'];
     case 'canceled': return [App.core.tr('已取消', 'Canceled'), ''];
-    default: return [App.core.tr('已保存', 'Saved'), 'is-ready'];
+    default: return [App.core.tr('已保存到本机', 'Saved on this device'), 'is-ready'];
     }
   }
   function projectDetails(row){
@@ -685,7 +760,7 @@
       ? button('rerun', App.core.tr('重新复核', 'Run review again')) : '';
     const reviewReady = review?.state === 'match' || (review?.state === 'differ' && !projectReviewApplied(row));
     const sourceReady = Boolean(row.baseline?.state?.sourceValidation);
-    const reviewButton = row.phase === 'saved' && row.jobId && (reviewReady || sourceReady)
+    const reviewButton = row.phase === 'saved' && (sourceReady || row.archivedDrawingReview || row.jobId && reviewReady)
       ? button('review', reviewReady ? App.core.tr('查看图纸复核', 'View drawing review')
         : App.core.tr('查看原图校验', 'View source validation')) : '';
     const rename = button('rename', App.core.tr('重命名','Rename'));
@@ -1024,7 +1099,7 @@
         break;
       }
       case 'review': {
-        if (!row.jobId || !savedProject(row)) break;
+        if (!savedProject(row) || !row.jobId && !row.baseline?.state?.sourceValidation && !row.archivedDrawingReview) break;
         if (row.id !== activeProjectId){
           const result = await switchProject(row);
           if (!result.ok) break;
@@ -1040,6 +1115,7 @@
         App.importer.impOpenResult({plan, furniture, ceiling:hasCeiling ? projected : undefined, ceilingMeta:state?.ceilingMeta,
           mep:state?.mep, mepMeta:state?.mepMeta, sourceValidation:state?.sourceValidation}, null,
           {jobId:current.jobId, reviewState:projectReview(current)?.state, mode:'project', rowId:current.id,
+            archivedReview:current.jobId ? null : current.archivedDrawingReview || {},
             schemeId:activeSchemeId, sceneKey:activeSceneKey()});
         break;
       }
@@ -1169,14 +1245,15 @@
     App.assistant.renderInit();
     App.importer.impInit();
     App.core.applyStaticLang(); App.io.syncFullscreen();
+    renderSaveStatus();
     App.geom.buildDefs(); App.interact.buildLib(); App.draw2d.renderOpenings(); App.draw2d.renderDims();
     App.core.$('#tip').textContent = App.io.TIPS()['2d'];
     App.interact.fitView(); App.draw2d.renderAll();
     projectBoot = (async () => {
       await App.io.hydrateDefaultPlan();
       let recent, tab;
+      try { recent = JSON.parse(localStorage.getItem(projectActiveKey) || 'null'); } catch(e){}
       try {
-        recent = JSON.parse(localStorage.getItem(projectActiveKey) || 'null');
         const pointer = sessionStorage.getItem(projectActiveKey);
         try { tab = JSON.parse(pointer); } catch(e){ tab = {id:pointer}; }
       } catch(e){}
@@ -1184,7 +1261,10 @@
         const rows = await projectTransaction('readonly', store => store.getAll());
         rows.forEach(row => projectRows.set(row.id, row));
       } catch(e){ projectStorageIssue = true; }
-      const id = tab?.id || recent?.id || newProjectId();
+      const cache = App.store.initialSceneCache;
+      const latest = [...projectRows.values()].filter(row => savedProject(row) && !row.hidden)
+        .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0))[0];
+      const id = tab?.id || recent?.id || cache?.sceneKey?.split(':')[0] || latest?.id || newProjectId();
       const restored = projectRows.get(id);
       let row = savedProject(restored) ? migrateSavedProject(restored) : null;
       if (row){
@@ -1192,8 +1272,9 @@
         if (row.schemes.some(scheme => scheme.id === requested)) row = {...row, activeSchemeId:requested};
         const scheme = selectedScheme(row);
         const cachedScheme = recent?.schemeId || (restored.snapshot ? 'scheme-1' : '');
-        const fromCache = recent?.id === id && cachedScheme === scheme.id &&
-          recent.updatedAt > scheme.updatedAt && App.io.hasStoredPlan();
+        const fromCache = cache
+          ? cache.sceneKey === sceneKey(id, scheme.id) && cache.updatedAt > scheme.updatedAt
+          : !recent?.cacheVersion && recent?.id === id && cachedScheme === scheme.id && recent.updatedAt > scheme.updatedAt && App.io.hasStoredPlan();
         if (!fromCache && !loadProjectScene(scheme.snapshot).ok) row = null;
       }
       if (!row){
@@ -1215,7 +1296,7 @@
   Object.assign(App.projects, {
     projectEndpoint, projectRows, putProject, openNewProject, sceneSignature, renderProjects,
     projectImportSubmitted, openProjects, getActiveProject, switchScheme, createScheme, renameScheme,
-    deleteScheme, renameProject, flushActiveProject, openImportedProject, projectSchemesJSON, defaultSchemeName,
+    deleteScheme, renameProject, flushActiveProject, openImportedProject, projectSchemesJSON, defaultSchemeName, renderSaveStatus,
   });
   Object.defineProperties(App.projects, {
     activeProjectId: {get: () => activeProjectId},

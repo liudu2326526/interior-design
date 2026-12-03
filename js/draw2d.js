@@ -59,7 +59,7 @@
     const rooms = App.store.ROOMS;
     [...rooms.filter(room => room.outdoor), ...rooms.filter(room => !room.outdoor)].forEach(r => {
       const fill = r.outdoor ? '#d3e2c9' : App.geom.patURL(App.store.roomState(r.id).mat);
-      const title = App.core.esc(`${App.core.nm(App.store.roomState(r.id).name)} · ${App.geom.fmt(App.geom.roomArea(r))} m²`);
+      const title = App.core.esc(`${App.core.roomName(r.id)} · ${App.geom.fmt(App.geom.roomArea(r))} m²`);
       const surface = App.placement.isSurface(r) ? ' data-support-surface' : '';
       const shape = roomShape(r, `class="room" data-room="${App.core.esc(r.id)}"${surface} fill="${fill}"`);
       s += `<g role="img" aria-label="${title}"><title>${title}</title>${shape}</g>`;
@@ -94,12 +94,12 @@
     if (App.store.ui.mode === 'plan') return true;
     return App.ceilingFurniture.is(item) && App.ceilingEditor.context()?.tool === 'select';
   }
-  function renderFurn(){
-    const regular=[], mounted=[], items=App.store.state.furniture.filter(furnitureVisible);
+  function furnitureMarkup(items){
+    const regular=[], mounted=[];
     const supports=items.map((item,index)=>({item,index})).filter(({item})=>App.placement.isSurface(item));
     for (const [index,f] of items.entries()){
       const top = App.ceilingFurniture.is(f);
-      const name = App.core.nm(f.name);
+      const name = App.core.furnitureName(f);
       const fs = Math.max(80, Math.min(170, Math.min(f.w,f.d)*.2));
       const angle = f.rot * Math.PI / 180;
       const span = Math.min(f.w / Math.abs(Math.cos(angle)), f.d / Math.abs(Math.sin(angle)));
@@ -126,7 +126,6 @@
         regular.push({id:f.id,markup,order,hostId:f.placement?.surface === 'top' ? f.placement.hostId : undefined});
       }
     }
-    const floor=App.core.$('#gFurn'),ceiling=App.core.$('#gMountedFurniture');
     // Keep the plan's draw order, with supported objects above their host.
     regular.sort((a,b)=>a.order-b.order);
     const pending = new Set(regular), byId = new Map(regular.map(item=>[item.id,item])), ordered = [];
@@ -137,9 +136,18 @@
       ordered.push(item.markup);
     }
     regular.forEach(draw);
-    floor.innerHTML=ordered.join('');
-    ceiling.innerHTML=mounted.join('');
+    return {floor:ordered.join(''), mounted:mounted.join('')};
+  }
+
+  function renderFurn(){
+    const {floor,mounted} = furnitureMarkup(App.store.state.furniture.filter(furnitureVisible));
+    App.core.$('#gFurn').innerHTML = floor;
+    App.core.$('#gMountedFurniture').innerHTML = mounted;
     mountedScale=App.store.view.s;
+  }
+  function floorFurnitureMarkup(){
+    const floorObjects = App.store.state.furniture.filter(item => !App.ceilingFurniture.is(item));
+    return furnitureMarkup(floorObjects).floor;
   }
 
   let mountedScale=0;
@@ -227,12 +235,16 @@
 
   function renderLabels(){
     const g = App.core.$('#gLabels');
-    g.setAttribute('display', App.store.ui.layers.labels ? 'inline' : 'none');
-    if (!App.store.ui.layers.labels) return;
+    const visible = App.store.ui.layers.labels;
+    g.setAttribute('display', visible ? 'inline' : 'none');
+    if (visible) g.innerHTML = labelsMarkup();
+  }
+
+  function labelsMarkup(){
     const occupied = [], halo = 'stroke="#fbf9f4" stroke-width="40" paint-order="stroke" stroke-linejoin="round"';
     const rooms = App.store.ROOMS.filter(room => room.at)
       .sort((a,b) => Number(a.counted === false) - Number(b.counted === false));
-    g.innerHTML = rooms.map(room => {
+    return rooms.map(room => {
       const spans = App.dimensionGeometry.roomSpans(room, room.at);
       if (!spans) return '';
       const left = spans.x[0].value + 25, right = spans.x[1].value - 25;
@@ -251,7 +263,7 @@
         return `<text x="${x}" y="${at}" font-size="${fs}" font-weight="${weight}" text-anchor="middle"
           dominant-baseline="central" fill="${color}" ${halo}>${App.core.esc(measured.text)}</text>`;
       };
-      const name = line(App.core.nm(App.store.roomState(room.id).name), y, size, 600, '#2b2824');
+      const name = line(App.core.roomName(room.id), y, size, 600, '#2b2824');
       if (!name) return '';
       const area = line(`${App.geom.fmt(App.geom.roomArea(room))} m²`, y+size/2+130, 175, 400, '#7d7366');
       return `<g data-room-label="${App.core.esc(room.id)}" aria-hidden="true">${name}${area}</g>`;
@@ -266,38 +278,67 @@
   }
 
   function renderMeasure(){
+    const layer = App.core.$('#gMeasure');
+    const focused = layer.contains(document.activeElement) ? document.activeElement.dataset.measureIndex : undefined;
+    const {sel, tool, mode} = App.store.ui;
+    const editable = !App.io.is3D() && mode === 'plan' && ['select','measure'].includes(tool);
     const k = 1/App.store.view.s, fs = 12*k;
-    const one = (a,b,tmp) => {
+    const one = (a,b,index) => {
       const L = Math.hypot(b.x-a.x, b.y-a.y); if (L < 1) return '';
       let ang = Math.atan2(b.y-a.y, b.x-a.x)*180/Math.PI; if (ang > 90 || ang < -90) ang += 180;
       const mx = (a.x+b.x)/2, my = (a.y+b.y)/2, nx = -(b.y-a.y)/L*5*k, ny = (b.x-a.x)/L*5*k;
-      const col = tmp ? '#2f5d62' : '#b5653a', S = `stroke="${col}" stroke-width="1.5" vector-effect="non-scaling-stroke"`;
-      return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" ${S}/>
+      const selected = editable && index != null && sel?.kind === 'measure' && sel.id === index;
+      const canEdit = editable && index != null;
+      const col = index == null || selected ? '#2f5d62' : '#a4542c';
+      const S = `stroke="${col}" stroke-width="${selected ? 2.5 : 1.5}" vector-effect="non-scaling-stroke"`;
+      const label = App.core.esc(App.core.tr(`测量线 ${index+1}，${Math.round(L)} 毫米。选择后可调整或删除`,
+        `Measure ${index+1}, ${Math.round(L)} millimetres. Select to move or delete`));
+      const interactive = canEdit ? ` data-measure-index="${index}" role="button" aria-label="${label}" aria-pressed="${selected}" tabindex="0"` : '';
+      const hit = canEdit ? `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" cursor="move" pointer-events="stroke"
+        stroke="transparent" stroke-width="${App.core.COARSE ? 24 : 16}" vector-effect="non-scaling-stroke"/>` : '';
+      const handles = selected ? Object.entries({a,b}).map(([end,p]) =>
+        `<circle data-measure-end="${end}" cx="${p.x}" cy="${p.y}" r="${(App.core.COARSE ? 14 : 9)*k}" fill="transparent" cursor="move" pointer-events="all"/>
+         <circle cx="${p.x}" cy="${p.y}" r="${4.5*k}" fill="white" ${S} pointer-events="none"/>`).join('') : '';
+      return `<g${interactive}>${hit}<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" ${S}/>
       <line x1="${a.x-nx}" y1="${a.y-ny}" x2="${a.x+nx}" y2="${a.y+ny}" ${S}/><line x1="${b.x-nx}" y1="${b.y-ny}" x2="${b.x+nx}" y2="${b.y+ny}" ${S}/>
       <text x="${mx}" y="${my-5*k}" font-size="${fs}" text-anchor="middle" fill="${col}" font-weight="600" transform="rotate(${ang} ${mx} ${my})"
-        stroke="#fff" stroke-width="${3.5*k}" paint-order="stroke">${Math.round(L)} mm</text>`;
+        stroke="#fff" stroke-width="${3.5*k}" paint-order="stroke"${canEdit ? ' pointer-events="auto" cursor="move"' : ''}>${Math.round(L)} mm</text>${handles}</g>`;
     };
-    let s = App.store.state.measures.map(m => one(m.a,m.b)).join('');
-    if (App.store.ui.mA && App.store.ui.mCur) s += one(App.store.ui.mA, App.store.ui.mCur, true);
+    let s = App.store.state.measures.map((m,i) => one(m.a,m.b,i)).join('');
+    if (App.store.ui.mA && App.store.ui.mCur) s += one(App.store.ui.mA, App.store.ui.mCur);
     if (App.store.ui.mA) s += `<circle cx="${App.store.ui.mA.x}" cy="${App.store.ui.mA.y}" r="${3*k}" fill="#2f5d62"/>`;
-    App.core.$('#gMeasure').innerHTML = s;
+    layer.innerHTML = s;
+    if (focused !== undefined) layer.querySelector(`[data-measure-index="${focused}"]`)?.focus({preventScroll:true});
   }
 
   function renderSel(){
     const k = 1/App.store.view.s; let s = '';
     let mountedSelection = false;
-    if (App.store.ui.sel?.kind === 'furn'){
+    App.interact.syncMultiSelect();
+    if (App.interact.layoutSelect() && App.store.ui.sel?.kind === 'furnGroup'){
+      const p = 5*k;
+      s += App.interact.groupedItems().filter(furnitureSelectionVisible).map(item => {
+        const conflicts = App.interact.layoutCollisions(item), warning = conflicts.wall || conflicts.items.length > 0;
+        const color = warning ? '#9c3630' : '#246167';
+        const label = App.core.esc(warning ? App.core.tr('可能压墙或重叠','May cross a wall or overlap') : App.core.tr('已选家具','Selected furniture'));
+        return `<rect data-layout-selection data-layout-warning="${warning}" transform="translate(${item.cx} ${item.cy}) rotate(${item.rot})"
+          x="${-item.w/2-p}" y="${-item.d/2-p}" width="${item.w+2*p}" height="${item.d+2*p}" fill="${warning ? '#9c36301a' : 'none'}"
+          stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-dasharray="5 3" pointer-events="none"><title>${label}</title></rect>`;
+      }).join('');
+    } else if (App.store.ui.sel?.kind === 'furn'){
       const f = App.store.getF(App.store.ui.sel.id);
       if (furnitureSelectionVisible(f)){
         mountedSelection = App.ceilingFurniture.is(f);
+        const conflicts = App.interact.layoutSelect() && App.interact.layoutCollisions(f);
+        const warning = Boolean(conflicts && (conflicts.wall || conflicts.items.length));
         // 触屏上手柄更大、离家具更远，并各带一圈透明的大热区
-        const p = 5*k, A = 'stroke="#b5653a" vector-effect="non-scaling-stroke"', hs = App.core.COARSE ? 1.7 : 1, ro = (App.core.COARSE ? 40 : 26)*k, hit = (App.core.COARSE ? 24 : 11)*k;
+        const p = 5*k, A = `stroke="${warning ? '#9c3630' : '#b5653a'}" vector-effect="non-scaling-stroke"`, hs = App.core.COARSE ? 1.7 : 1, ro = (App.core.COARSE ? 40 : 26)*k, hit = (App.core.COARSE ? 24 : 11)*k;
         const cornerX = f.w/2+p, cornerY = f.d/2+p;
         // Keep the larger resize target off small ceiling symbols so their centres still drag the item.
         const resizeOffset = mountedSelection ? hit - p : 0;
         const sx = cornerX+resizeOffset, sy = cornerY+resizeOffset;
-        s += `<g transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})">
-        <rect x="${-f.w/2-p}" y="${-f.d/2-p}" width="${f.w+2*p}" height="${f.d+2*p}" fill="none" ${A} stroke-width="1.5" stroke-dasharray="5 3" pointer-events="none"/>
+        s += `<g data-layout-warning="${warning}" transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})">
+        <rect x="${-f.w/2-p}" y="${-f.d/2-p}" width="${f.w+2*p}" height="${f.d+2*p}" fill="${warning ? '#9c36301a' : 'none'}" ${A} stroke-width="${warning ? 2.5 : 1.5}" stroke-dasharray="5 3" pointer-events="none"/>
         <line x1="0" y1="${-f.d/2-p}" x2="0" y2="${-f.d/2-ro}" ${A} stroke-width="1" pointer-events="none"/>
         <circle data-handle="rot" cx="0" cy="${-f.d/2-ro}" r="${hit}" fill="transparent"/>
         <circle data-handle="rot" cx="0" cy="${-f.d/2-ro}" r="${6*hs*k}" fill="#fff" ${A} stroke-width="1.5"><title>${App.core.tr('拖动旋转（Shift 自由角度）','Drag to rotate (Shift for free angle)')}</title></circle>
@@ -382,6 +423,6 @@
   Object.assign(App.draw2d, {
     curveBandPath, roomShape, wallShape, furnitureShape, furnitureVisible, furnitureSelectionVisible,
     renderFurn, resizeMountedSymbols, renderOpenings, renderDims,
-    renderMeasure, renderSel, renderAll, fitLabel, wallPaint, openingsMarkup,
+    renderMeasure, renderSel, renderAll, fitLabel, wallPaint, openingsMarkup, floorFurnitureMarkup, labelsMarkup,
   });
 })();

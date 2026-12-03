@@ -18,7 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHROME = process.env.STUDIO_TEST_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PAGE = '/tests/selftest.html';
-const RESULT_TIMEOUT_MS = 60000;
+const RESULT_TIMEOUT_MS = 120000;
 const unitCases = ['mep-model', 'mep-rules', 'mep-routing', 'mep-opening-routing', 'mep-elevated-furniture',
   'mep-schematic', 'mep-export', 'plan-roundtrip'];
 

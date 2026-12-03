@@ -185,6 +185,7 @@
     if (parts && !parts.length) return null;
     const item = {
       id: String(f.id || uid()), type, name: String(f.name || type), cx, cy, w, d,
+      ...(f.nameCustomized === true ? {nameCustomized:true} : {}),
       rot: wrapRotation(+f.rot),
       color: /^#[0-9a-f]{3,8}$/i.test(f.color || '') ? f.color : (App.ceilingFurniture?.is({type}) ? App.ceilingFurniture.defaults(type).color : typeColor(type)),
       ...(parts ? {parts} : {}),
@@ -193,7 +194,7 @@
     const ceilingModel = model?.ceilingMount === type;
     if (model && (model.type === type || model.legacyType === type || ceilingModel)){
       item.modelId = model.id;
-      if (model.legacyNames?.includes(item.name)) item.name = model.name;
+      if (!item.nameCustomized && model.legacyNames?.includes(item.name)) item.name = model.name;
     }
     if (App.ceilingFurniture?.is(item)){
       item.ceiling = App.ceilingFurniture.normalizeMount(f);

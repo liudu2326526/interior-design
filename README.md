@@ -22,10 +22,10 @@ npm start                    # 同上
 ```
 
 - 需要 Node 20+，`package.json` 设置了 `"type":"module"`。
-- 页面通过 CDN importmap 加载 three.js r160，**首次打开 3D 需要联网**。
-- 也可以直接用浏览器打开项目目录中的 `index.html`（`file://`）。2D / 3D 编辑照常，AI 功能降级（见下）。
+- 首次切换到 3D 才加载项目内的 Three.js r160。通过本地服务打开时，2D / 3D 编辑可以离线使用。直接打开 `index.html`（`file://`）可离线使用 2D，直接查看 3D 需要联网从 CDN 加载。
 - AI 功能需要本机装有 [codex CLI](https://github.com/openai/codex)（≥ 0.158.0）并已 `codex login`；
   找不到时可设置 `CODEX_PATH` 指向可执行文件。
+- 「文件 → 打印平面图 / 保存 PDF」可输出包含平面图、主要尺寸、房间面积与地面材料估算的单页 A4。
 - 「文件 → 导出户型平面 DWG」需要 Node 服务和 GNU LibreDWG 的 `dxf2dwg`。macOS 可运行 `brew install libredwg`，也可用 `STUDIO_DXF2DWG_PATH` 指定转换器的绝对路径。公网通过已登录的编辑器使用。天花设计可用设计 JSON 或当前顶面视图 PNG 导出。
 - 原生 DWG 导入可用同一软件的 `dwgread` 读取曲线，必要时用 `STUDIO_DWGREAD_PATH` 设置绝对路径。DXF 中的圆弧和折线弧段直接读取，图片中的连续圆角候选辅助识别和复核。
 
@@ -37,6 +37,7 @@ npm start                    # 同上
 - 公网网关额外设置 `STUDIO_PUBLIC_ACCESS_KEY_FILE`，指向独立随机生成的登录密钥文件，也可以用 `STUDIO_PUBLIC_ACCESS_KEY_HASH_FILE` 读取高熵登录密钥的 SHA-256 十六进制摘要。密钥文件权限设为 `0600`。
 - 浏览器分别保存本机域名和公网域名的方案。需要在另一端打开时，通过项目 JSON 导出和导入。
 - 固定域名可设置 `STUDIO_PUBLIC_URL` 为完整 HTTPS 地址，例如 `https://aitobee.muskapis.com/interior-design/`。将 [Nginx 片段](deploy/nginx-interior-design.conf) 加入对应 HTTPS 站点，保留原始域名和路径，把请求转给同机的 4174 网关。Linux 的 systemd 服务定义在 `deploy/`。
+- 对外发布时，按 [Nginx 片段](deploy/nginx-interior-design.conf) 的版本注释在现有 HTTPS 站点启用 HTTP/2，运行 `nginx -t` 后再重载。网关保留 HTML、登录及 API 的 `no-store`，只给公共静态文件使用缓存和 gzip。带查询版本号的脚本缓存 5 分钟，未版本化的资产使用 ETag 重校验。Three.js 指纹目录以及此前发布生成的只追加、不覆盖的静态脚本别名长缓存。发布后用 `curl --http2 --compressed -I` 分别检查 HTTPS HTML、带版本脚本和指纹文件。
 - 如 Codex 环境使用 API 密钥，效果图可以通过服务端配置注入 `image_gen`。设置 `STUDIO_RENDER_IMAGE_CONFIG_FILE` 指向私有 JSON，内容为固定 HTTPS API 基址 `baseUrl`、图像模型名 `model` 和本机 Codex API 密钥文件路径 `authFile`。图像工具只供效果图回合调用，使用该次请求的参考截图。有些兼容网关返回临时图片链接，可设置 `allowPublicResultUrls: true`，应用会验证公开地址和 PNG 内容。
 
 ## 目录

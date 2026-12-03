@@ -30,6 +30,7 @@ import { verifyImportCollaboration } from './lib/codex/import-collaboration.mjs'
 import { sourceCandidateVersion, unavailableSourceReport, validateSourceReport } from './lib/codex/source-validation.mjs';
 import { buildDrawingMep } from './lib/drawing-mep.mjs';
 import { buildMepDraft } from './lib/drawing-mep-draft.mjs';
+import { publicStudioAsset, sendStudioAsset } from './lib/studio-static-assets.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PROJECTS = path.join(ROOT, 'projects');
@@ -2278,6 +2279,8 @@ async function serveStatic(req, res, pathname) {
     return sendText(res, 404, 'Not found', 'text/plain; charset=utf-8');
   }
 
+  const asset = publicStudioAsset('/' + relative, req.url?.split('?')[1]);
+  if (asset) return sendStudioAsset(req, res, await fsp.readFile(file), asset);
   const ext = path.extname(file).toLowerCase();
   res.writeHead(200, {
     'Content-Type': contentType(file),

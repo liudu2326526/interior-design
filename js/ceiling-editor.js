@@ -31,7 +31,7 @@
   const collection = (data,kind) => data[groups[kind]] || [];
   const selectedObject = (data=roomData()) => selected && collection(data, selected.kind).find(item=>item.id===selected.id);
   const uid = () => App.geom.uid();
-  const roomName = r => App.core.nm(App.store.roomState(r.id).name);
+  const roomName = r => App.core.roomName(r.id);
   const isInside = (point,poly) => App.assistant.pointInPoly(point[0],point[1],poly);
   const roomAt = point => rooms().find(r=>isInside(point,r.poly));
   function reconcile(){
@@ -387,7 +387,7 @@
     for(const [kind,key] of Object.entries(groups)){
       for(const item of d[key]){
         total++;
-        html+=`<button type="button" class="btn chip ${selected?.kind===kind&&selected.id===item.id?'on':''}" data-ceil-select="${kind}" data-id="${esc(item.id)}">${esc(kind==='fixture' ? App.core.nm(App.store.getF(item.id)?.name||title(item.type)) : item.name||title(item.type))}</button>`;
+        html+=`<button type="button" class="btn chip ${selected?.kind===kind&&selected.id===item.id?'on':''}" data-ceil-select="${kind}" data-id="${esc(item.id)}">${esc(kind==='fixture' ? App.core.furnitureName(App.store.getF(item.id)) || title(item.type) : item.name||title(item.type))}</button>`;
       }
     }
     if(!total)html+=`<p class="ceiling-note">${tr('从左侧添加吊顶造型，或从家具库拖入灯具与顶装设备。','Add a ceiling shape or drag a ceiling fixture from the furniture library.')}</p>`;

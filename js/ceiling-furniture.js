@@ -121,6 +121,7 @@
     const sameAsset = previous?.type===type && previous.modelId===modelId;
     return App.geom.normalizeFurn({
       id,type,name:(sameAsset && previous.name) || asset?.name || profile.name,cx:x,cy:y,
+      ...(sameAsset && previous.nameCustomized ? {nameCustomized:true} : {}),
       w:length??asset?.w??profile.w,d:width??asset?.d??profile.d,
       rot:rotation??0,color:color??previous?.color??asset?.color??profile.color,ceiling:{roomId,...metadata},
       ...(model.modeledFixture(fixture) ? {modelId,bodyHeight} : {}),

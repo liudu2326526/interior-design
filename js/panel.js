@@ -7,6 +7,21 @@
   const flooringCost = (area, price) => area * price * 1.05;
   const formatYuan = cost => `¥${Math.round(cost).toLocaleString()}`;
   const formatFloorPrice = price => `¥${price}/m²`;
+  const flooringScope = () => App.core.tr('含 5% 损耗，不含人工、辅料和踢脚线。',
+    'Includes 5% waste. Labor, auxiliary materials, and baseboards are excluded.');
+
+  function flooringEstimate(){
+    const byMaterial = new Map();
+    for (const room of App.store.ROOMS){
+      const key = App.store.roomState(room.id).mat;
+      byMaterial.set(key, (byMaterial.get(key) || 0) + App.geom.roomArea(room));
+    }
+    const rows = [...byMaterial].map(([key, area]) => {
+      const {name, price, sw} = App.plan.matInfo(key);
+      return {key, name, price, sw, area, subtotal:flooringCost(area, price)};
+    });
+    return {rows, total:rows.reduce((sum, row) => sum + row.subtotal, 0)};
+  }
 
   // Keep the card layout with its renderer so a cached editor page can load a newer panel safely.
   const floorCardStyles = document.createElement('style');
@@ -23,6 +38,18 @@
     #panel .floor-price-slot{position:relative;z-index:1;display:block;height:13px;color:var(--muted);font-size:10px;line-height:13px;pointer-events:none}
     #panel .floor-price{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:inherit;pointer-events:auto}
     #panel .floor-price:hover{text-decoration:underline}
+    #panel .flooring-estimate th{text-align:start;font-weight:600}
+    #panel .flooring-estimate :is(th,td).r{text-align:end;white-space:nowrap}
+    #panel .flooring-estimate .floor-price-slot{height:20px;font-size:inherit;line-height:20px}
+    #panel .flooring-estimate .floor-price{margin-inline-start:auto;text-decoration:underline;text-underline-offset:2px}
+    #panel .flooring-estimate .floor-price-editor input{height:20px}
+    #panel .room-table-button{width:100%;border:0;background:none;color:var(--ink);padding:0;text-align:start;font:inherit;cursor:pointer}
+    #panel .room-table-button:hover{text-decoration:underline}
+    #panel .room-table-button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+    .lib #toggle3dLibrary{display:block;width:calc(100% - 20px);margin:8px 10px;text-align:start;border:1px solid var(--line)}
+    .lib #toggle3dLibrary::before{content:"";display:inline-block;width:5px;height:5px;border-inline-end:1px solid currentColor;border-bottom:1px solid currentColor;margin:0 8px 2px 2px;transform:rotate(-45deg)}
+    .lib #toggle3dLibrary[aria-expanded="true"]::before{transform:rotate(45deg)}
+    body.m3d #lib:not(.show-in-3d),body.mep-edit #toggle3dLibrary{display:none}
     #panel .floor-price-editor{position:absolute;inset-inline:0;top:0;display:flex;align-items:center;gap:3px;white-space:nowrap;font:inherit;pointer-events:auto}
     #panel .floor-price-editor span{font:inherit}
     #panel .floor-price-editor input{flex:1;min-width:0;height:13px;padding:0 2px;border:1px solid var(--line);border-radius:3px;background:#fff;font:inherit;appearance:textfield}
@@ -43,6 +70,11 @@
     const p = App.core.$('#panel');
     if (App.ceilingEditor?.active() && App.store.ui.ceilingPreview){ App.ceilingEditor.renderPanel(); return; }
     if (App.wallDesign?.panel(p,App.store.ui.sel)) return;
+    if (App.interact.multiActive()){ renderGroupPanel(p); return; }
+    if (!App.io.is3D() && App.store.ui.mode === 'plan' && App.store.ui.sel?.kind === 'measure'){
+      renderMeasurePanel(p,App.store.ui.sel.id);
+      return;
+    }
     if (App.store.ui.sel?.kind === 'furn'){ const f = App.store.getF(App.store.ui.sel.id); if (f){ p.innerHTML = furnPanel(f); bindFurnPanel(f); return; } }
     if (App.ceilingEditor?.active()){ App.ceilingEditor.renderPanel(); return; }
     if (App.store.ui.sel?.kind === 'window'){
@@ -52,6 +84,73 @@
     if (App.store.ui.sel?.kind === 'room'){ const r = App.plan.roomDef(App.store.ui.sel.id); if (r){ p.innerHTML = roomPanel(r); bindRoomPanel(); return; } }
     if (App.store.ui.sel?.kind === 'wall'){ const w = App.plan.wallOf(App.store.ui.sel.id); if (w){ p.innerHTML = wallPanel(App.store.ui.sel.id); bindWallPanel(App.store.ui.sel.id); return; } }
     p.innerHTML = overviewPanel(); bindOverview();
+  }
+
+  function renderGroupPanel(panel){
+    const {tr,esc} = App.core;
+    const chosen = App.interact.groupedItems(), ids = new Set(chosen.map(item => item.id));
+    const items = App.store.state.furniture.filter(App.interact.groupableItem).map(item =>
+      `<label><input type="checkbox" data-group-item="${esc(item.id)}"${ids.has(item.id) ? ' checked' : ''}> ${esc(App.core.furnitureName?.(item) ?? item.name)}</label>`).join('');
+    const disabled = chosen.length ? '' : ' disabled';
+    const warnings = chosen.filter(item => {
+      const issues = App.interact.layoutCollisions(item);
+      return issues.wall || issues.items.length;
+    }).length;
+    panel.innerHTML = `<section><h3 id="groupPanelTitle">${tr('多选家具','Select multiple items')}</h3>
+      <p class="muted" role="status">${tr(`已选 ${chosen.length} 件家具`,`${chosen.length} items selected`)}
+      ${warnings ? ' · ' + tr(`${warnings} 件可能压墙或重叠`,`${warnings} may cross a wall or overlap`) : ''}</p>
+      <div class="layout-multi-items" role="group" aria-labelledby="groupPanelTitle">${items || tr('还没有可移动的家具','No movable furniture yet')}</div>
+      <form id="groupMoveForm"><div class="form">
+        <label>${tr('水平移动','Move horizontally')} (mm)<input name="dx" type="number" step="any" value="0"${disabled}></label>
+        <label>${tr('垂直移动','Move vertically')} (mm)<input name="dy" type="number" step="any" value="0"${disabled}></label></div>
+        <div class="actions"><button class="btn" type="submit"${disabled}>${tr('一起移动','Move selected')}</button>
+        <button class="btn danger" type="button" id="groupDelete"${disabled}>${tr('删除所选','Delete selected')}</button>
+        <button class="btn" type="button" id="groupDone">${tr('结束多选','Finish multi-select')}</button></div></form>
+      </section>`;
+    panel.querySelectorAll('[data-group-item]').forEach(box => box.onchange = () => {
+      const {groupItem} = box.dataset;
+      App.interact.toggleGroupedItem(groupItem);
+      [...panel.querySelectorAll('[data-group-item]')].find(row => row.dataset.groupItem === groupItem)?.focus({preventScroll:true});
+    });
+    const move = panel.querySelector('#groupMoveForm');
+    move.onsubmit = event => {
+      event.preventDefault();
+      App.interact.nudgeGroup(move.elements.dx.valueAsNumber,move.elements.dy.valueAsNumber);
+      panel.querySelector('#groupMoveForm button[type=submit]')?.focus({preventScroll:true});
+    };
+    panel.querySelector('#groupDelete').onclick = App.interact.deleteSel;
+    panel.querySelector('#groupDone').onclick = () => App.interact.setMultiSelect(false);
+  }
+
+  function renderMeasurePanel(panel,index){
+    const measure = App.store.state.measures[index];
+    if (!measure) return;
+    const {tr} = App.core;
+    const length = Math.round(Math.hypot(measure.a.x-measure.b.x,measure.a.y-measure.b.y));
+    const fields = Object.entries({a:measure.a,b:measure.b}).flatMap(([point,{x,y}]) => {
+      const label = point === 'a' ? tr('起点','Start') : tr('终点','End');
+      return [['x',x,tr('横坐标','X')],['y',y,tr('纵坐标','Y')]].map(([axis,value,title]) =>
+        `<label>${label} ${title} (mm)<input name="${point}${axis}" type="number" step="any" required value="${value}"></label>`);
+    }).join('');
+    panel.innerHTML = `<section><h3>${tr('测量线','Measurement')} · ${length} mm</h3>
+      <p class="muted">${tr('拖动线身可整体移动，拖动圆点可调整起点或终点。','Drag the line to move it. Drag a dot to adjust an endpoint.')}</p>
+      <form id="measureEditForm"><div class="form">${fields}</div>
+      <div class="actions"><button class="btn" type="submit">${tr('更新测量线','Update measurement')}</button>
+      <button class="btn danger" type="button" id="measureDelete">${tr('删除这条线','Delete this line')}</button>
+      <button class="btn" type="button" id="measureDone">${tr('完成','Done')}</button></div>
+      <p role="status" id="measureStatus"></p></form></section>`;
+    const form = panel.querySelector('#measureEditForm');
+    form.onsubmit = event => {
+      event.preventDefault();
+      const {ax,ay,bx,by} = form.elements;
+      if (App.interact.updateMeasure(index,{a:{x:ax.valueAsNumber,y:ay.valueAsNumber},b:{x:bx.valueAsNumber,y:by.valueAsNumber}})){
+        panel.querySelector('#measureEditForm button[type=submit]')?.focus({preventScroll:true});
+      } else {
+        form.querySelector('#measureStatus').textContent = tr('起点和终点至少相距 1 mm。','The endpoints must be at least 1 mm apart.');
+      }
+    };
+    panel.querySelector('#measureDelete').onclick = App.interact.deleteSel;
+    panel.querySelector('#measureDone').onclick = () => App.interact.select(null);
   }
 
   function wallPanel(id){
@@ -76,15 +175,20 @@
   function overviewPanel(){
     const rows = App.store.ROOMS.map(r => {
       const st = App.store.roomState(r.id), m = App.plan.matInfo(st.mat);
-      return `<tr class="click" data-room="${App.core.esc(r.id)}"><td><span class="sw" style="background:${m.sw}"></span>${App.core.esc(App.core.nm(st.name))}${r.counted===false?' <span class="muted">*</span>':''}</td>
-      <td class="r">${App.geom.fmt(App.geom.roomArea(r))} m²</td></tr>`;
+      const id = App.core.esc(r.id), name = App.core.esc(App.core.roomName(r, st));
+      return `<tr class="click" data-room="${id}"><td><button class="room-table-button" type="button" aria-describedby="room-area-${id}">
+        <span class="sw" style="background:${m.sw}" aria-hidden="true"></span>${name}${r.counted===false?' <span class="muted">*</span>':''}</button></td>
+      <td class="r" id="room-area-${id}">${App.geom.fmt(App.geom.roomArea(r))} m²</td></tr>`;
     }).join('');
     const tot = App.store.ROOMS.filter(r => r.counted !== false).reduce((a,r) => a + App.geom.roomArea(r), 0);
-    const byMat = {};
-    App.store.ROOMS.forEach(r => { const m = App.store.roomState(r.id).mat; byMat[m] = (byMat[m]||0) + App.geom.roomArea(r); });
-    let cost = 0;
-    const matRows = Object.entries(byMat).map(([m,a]) => { const info = App.plan.matInfo(m), c = flooringCost(a, info.price); cost += c;
-      return `<tr><td><span class="sw" style="background:${info.sw}"></span>${App.core.esc(App.core.nm(info.name))}</td><td class="r">${App.geom.fmt(a,1)} m²</td><td class="r">${formatYuan(c)}</td></tr>`; }).join('');
+    const {rows:materials, total:cost} = flooringEstimate();
+    const {tr,esc,nm} = App.core;
+    const matRows = materials.map(({key, name, price, area, subtotal, sw}) => `<tr>
+      <td><span class="sw" style="background:${sw}" aria-hidden="true"></span>${esc(nm(name))}</td>
+      <td class="r">${App.geom.fmt(area,1)} m²</td>
+      <td class="r"><span class="floor-price-slot"><button type="button" class="floor-price" data-edit-mat-price="${esc(key)}"
+        aria-label="${esc(floorPriceLabel(nm(name), price))}">${formatFloorPrice(price)}</button></span></td>
+      <td class="r" data-floor-subtotal>${formatYuan(subtotal)}</td></tr>`).join('');
     const dem = App.store.state.demolished.map(App.plan.wallOf).filter(Boolean);
     const demLen = dem.reduce((a,w) => a + App.geom.wallLength(w), 0) / 1000;
     const components = App.geom.componentCount(App.store.state.furniture);
@@ -93,68 +197,92 @@
     <table>${rows}</table>
     <div class="total"><span>${App.core.tr('套内使用面积','Net floor area')}</span><b>${App.geom.fmt(tot)} m²</b></div>
     <div class="muted" style="font-size:11px;margin-top:4px">${App.core.tr('带 * 的区域不计入套内使用面积，面积按墙体内净尺寸计算。','Areas marked * are excluded from the net interior area. Room areas use inner wall dimensions.')}</div></section>
-  <section><h3>${App.core.tr('地面材料估算','Flooring Estimate')} <small>${App.core.tr('含 5% 损耗','incl. 5% waste')}</small></h3>
-    <table>${matRows}</table>
-    <div class="total"><span>${App.core.tr('地面材料合计','Flooring total')}</span><b>${formatYuan(cost)}</b></div></section>
+  <section><h3>${tr('地面材料估算','Flooring Materials Estimate')} <small>${tr('点击单价可修改','Select a unit price to edit')}</small></h3>
+    <table class="flooring-estimate"><thead><tr><th scope="col">${tr('材料','Material')}</th><th scope="col" class="r">${tr('净面积','Net area')}</th>
+      <th scope="col" class="r">${tr('单价','Unit price')}</th><th scope="col" class="r">${tr('小计','Subtotal')}</th></tr></thead><tbody>${matRows}</tbody></table>
+    <div class="total"><span>${tr('地面材料合计','Flooring materials total')}</span><b data-floor-total aria-live="polite">${formatYuan(cost)}</b></div>
+    <p class="muted" style="font-size:12px;margin:6px 0 0">${flooringScope()}</p></section>
   <section><h3>${App.core.tr('方案统计','Plan Stats')}</h3>
     <div class="stats"><div><small>${App.core.tr('家具数量','Furniture')}</small><span class="big">${App.store.state.furniture.length - components}</span></div>
       ${components ? `<div><small>${App.core.tr('构件数量','Components')}</small><span class="big">${components}</span></div>` : ''}
       <div><small>${App.core.tr('拆除墙体','Walls removed')}</small><span class="big">${App.geom.fmt(demLen,1)}</span> m</div></div>
-    <div class="actions"><button class="btn" id="clearMeasure">${App.core.tr('清除测量','Clear measures')} (${App.store.state.measures.length})</button>
-      <button class="btn danger" id="clearFurn">${App.core.tr('清空布置','Clear layout')}</button></div></section>
-  ${App.core.COARSE ? App.core.tr(`<section><h3>触屏操作</h3><div class="kbd">
+    <div class="actions"><button class="btn" id="clearMeasure">${App.core.tr('清除测量','Clear measures')} (${App.store.state.measures.length})</button></div></section>
+  ${App.core.COARSE ? App.core.tr(`<details class="quick-controls"><summary>触屏操作</summary><div class="kbd">
     <kbd>单指拖动</kbd><span>空白处平移画面</span><kbd>双指</kbd><span>捏合缩放、拖动平移</span>
     <kbd>家具库</kbd><span>点一下放到画面中央，或按住向右拖到指定位置</span>
     <kbd>点家具</kbd><span>选中后拖动移动；拖顶部圆点旋转、右下方块改尺寸</span>
     <kbd>工具条</kbd><span>选中后底部可旋转 / 复制 / 删除</span>
     <kbd>测量</kbd><span>按住拖出一条线，或依次点两点</span>
     <kbd>3D 漫游</kbd><span>左下摇杆移动，拖动屏幕转向，点按附近的门扇</span>
-  </div></section>`, `<section><h3>Touch Controls</h3><div class="kbd">
+  </div></details>`, `<details class="quick-controls"><summary>Touch Controls</summary><div class="kbd">
     <kbd>1-finger drag</kbd><span>Pan on empty space</span><kbd>2 fingers</kbd><span>Pinch to zoom, drag to pan</span>
     <kbd>Library</kbd><span>Tap to place at center, or hold and drag right to a spot</span>
     <kbd>Tap item</kbd><span>Drag to move; top dot rotates, bottom-right square resizes</span>
     <kbd>Toolbar</kbd><span>Bottom bar can rotate / duplicate / delete</span>
     <kbd>Measure</kbd><span>Hold and drag a line, or tap two points</span>
     <kbd>3D walk</kbd><span>Joystick moves, drag to look, tap a nearby door leaf</span>
-  </div></section>`) : ''}
-  ${App.core.tr(`<section><h3>键盘快捷键</h3><div class="kbd">
+  </div></details>`) : ''}
+  ${App.core.tr(`<details class="quick-controls keyboard"><summary>键盘快捷键</summary><div class="kbd">
     <kbd>拖拽</kbd><span>左侧家具拖入平面图</span><kbd>V</kbd><span>选择 / 移动</span><kbd>M</kbd><span>测量（Shift 水平/垂直）</span>
     <kbd>X</kbd><span>拆改非承重墙（黑色为承重墙）</span><kbd>R</kbd><span>旋转 90°（Shift 反向）</span><kbd>方向键</kbd><span>微调 10mm（Shift 100mm）</span>
     <kbd>⌘/Ctrl D</kbd><span>复制</span><kbd>Delete</kbd><span>删除</span><kbd>⌘/Ctrl Z</kbd><span>撤销</span><kbd>T</kbd><span>切换 2D / 3D</span><kbd>F</kbd><span>适应窗口</span><kbd>Esc</kbd><span>取消选择</span>
-  </div></section>`, `<section><h3>Keyboard Shortcuts</h3><div class="kbd">
+  </div></details>`, `<details class="quick-controls keyboard"><summary>Keyboard Shortcuts</summary><div class="kbd">
     <kbd>Drag</kbd><span>Drag furniture onto the plan</span><kbd>V</kbd><span>Select / move</span><kbd>M</kbd><span>Measure (Shift: horizontal/vertical)</span>
     <kbd>X</kbd><span>Demolish non-bearing walls (black = bearing)</span><kbd>R</kbd><span>Rotate 90° (Shift reverses)</span><kbd>Arrows</kbd><span>Nudge 10mm (Shift 100mm)</span>
     <kbd>⌘/Ctrl D</kbd><span>Duplicate</span><kbd>Delete</kbd><span>Delete</span><kbd>⌘/Ctrl Z</kbd><span>Undo</span><kbd>T</kbd><span>Toggle 2D / 3D</span><kbd>F</kbd><span>Fit to window</span><kbd>Esc</kbd><span>Deselect</span>
-  </div></section>`)}`;
+  </div></details>`)}`;
   }
   function bindOverview(){
-    document.querySelectorAll('#panel tr[data-room]').forEach(tr => tr.onclick = () => {
-      const id = tr.dataset.room;
+    document.querySelectorAll('#panel tr[data-room]').forEach(row => row.onclick = () => {
+      const id = row.dataset.room;
+      const restoreFocus = row.contains(document.activeElement);
       App.interact.select({kind:'room', id});
+      if (restoreFocus) App.core.$('#roomPropertiesTitle')?.focus({preventScroll:true});
       if (!App.io.is3D()) return;
       // 已在室内时点总览里的房间 = 平滑飞到那个房间，而不是飞到鸟瞰机位（裁切会错位）
       if (App.view3d?.roomViewing?.()) App.view3d.enterRoom(id);
       else App.view3d.flyToRoom(id);
     });
     App.core.$('#clearMeasure').onclick = () => App.store.state.measures.length && App.store.mutate(() => App.store.state.measures = []);
-    App.core.$('#clearFurn').onclick = clearLayout;
+    document.querySelectorAll('#panel .flooring-estimate [data-edit-mat-price]').forEach(button => {
+      const key = button.dataset.editMatPrice, subtotal = button.closest('tr').querySelector('[data-floor-subtotal]');
+      button.onclick = () => editFloorPrice(button, () => {
+        const summary = flooringEstimate();
+        subtotal.textContent = formatYuan(summary.rows.find(row => row.key === key).subtotal);
+        App.core.$('[data-floor-total]').textContent = formatYuan(summary.total);
+      });
+    });
   }
 
   // 底部浮动工具条：触屏没有键盘，旋转 / 复制 / 删除都放在这里
   function renderFab(){
-    const fab = App.core.$('#fab'), f = App.store.ui.sel?.kind === 'furn' && App.store.getF(App.store.ui.sel.id), r = App.store.ui.sel?.kind === 'room' && App.plan.roomDef(App.store.ui.sel.id);
+    const {sel,mode} = App.store.ui, {tr} = App.core, fab = App.core.$('#fab');
+    const f = sel?.kind === 'furn' && App.store.getF(sel.id), r = sel?.kind === 'room' && App.plan.roomDef(sel.id);
     fab.classList.toggle('has-ceiling-item',App.ceilingFurniture.is(f) && !App.store.ui.ceilingPreview);
-    const windowSelected = App.store.ui.sel?.kind === 'window';
-    if (!f && !r && !windowSelected){ fab.classList.remove('show'); return; }
-    fab.innerHTML = f
-      ? `<span class="name">${App.core.esc(App.core.nm(f.name))}</span><button class="btn" data-a="rotL">↺</button><button class="btn" data-a="rotR">↻ ${App.core.tr('旋转','Rotate')}</button>
+    const windowSelected = sel?.kind === 'window';
+    const multi = App.interact.multiActive();
+    const measure = !App.io.is3D() && mode === 'plan' && sel?.kind === 'measure' && App.store.state.measures[sel.id];
+    if (!f && !r && !windowSelected && !multi && !measure){ fab.classList.remove('show'); return; }
+    const chosen = multi ? App.interact.groupedItems().length : 0;
+    if (multi || measure){
+      const name = multi ? tr(`已选 ${chosen} 件`,`${chosen} selected`)
+        : tr('测量线','Measurement') + ' · ' + Math.round(Math.hypot(measure.a.x-measure.b.x,measure.a.y-measure.b.y)) + ' mm';
+      fab.innerHTML = `<span class="name">${name}</span>
+        <button class="btn narrow-only" data-a="prop">${multi ? tr('选择家具','Select items') : tr('编辑测量线','Edit measurement')}</button>
+        <button class="btn danger" data-a="del"${multi && !chosen ? ' disabled' : ''}>${multi ? tr('删除所选','Delete selected') : tr('删除这条线','Delete this line')}</button>
+        <button class="btn" data-a="done">${tr('完成','Done')}</button>`;
+    } else if (f){
+      fab.innerHTML = `<span class="name">${App.core.esc(App.core.furnitureName(f))}</span><button class="btn" data-a="rotL" aria-label="${tr('逆时针旋转 90°','Rotate counter-clockwise by 90 degrees')}">↺</button><button class="btn" data-a="rotR">↻ ${App.core.tr('旋转','Rotate')}</button>
        <button class="btn" data-a="dup">${App.core.tr('复制','Duplicate')}</button><button class="btn danger" data-a="del">${App.core.tr('删除','Delete')}</button><span class="sep"></span>
-       <button class="btn narrow-only" data-a="prop">${App.core.tr('属性','Properties')}</button><button class="btn" data-a="done">${App.core.tr('完成','Done')}</button>`
-      : `<span class="name">${windowSelected ? App.core.tr('窗','Window') : App.core.esc(App.core.nm(App.store.roomState(r.id).name))}</span><button class="btn narrow-only" data-a="prop">${windowSelected ? App.core.tr('窗属性','Window properties') : App.core.tr('房间属性','Room properties')}</button><button class="btn" data-a="done">${App.core.tr('完成','Done')}</button>`;
+       <button class="btn narrow-only" data-a="prop">${App.core.tr('属性','Properties')}</button><button class="btn" data-a="done">${App.core.tr('完成','Done')}</button>`;
+    } else {
+      fab.innerHTML = `<span class="name">${windowSelected ? App.core.tr('窗','Window') : App.core.esc(App.core.roomName(r.id))}</span><button class="btn narrow-only" data-a="prop">${windowSelected ? App.core.tr('窗属性','Window properties') : App.core.tr('房间属性','Room properties')}</button><button class="btn" data-a="done">${App.core.tr('完成','Done')}</button>`;
+    }
     fab.classList.add('show');
     fab.querySelectorAll('[data-a]').forEach(b => b.onclick = () => ({
       rotL:() => App.interact.rotateSel(-90), rotR:() => App.interact.rotateSel(90), dup:App.interact.duplicateSel, del:App.interact.deleteSel,
-      prop:() => drawer('panel', true), done:() => { App.interact.select(null); closeDrawers(); },
+      prop:() => drawer('panel', true),
+      done:() => { if (multi) App.interact.setMultiSelect(false); else App.interact.select(null); closeDrawers(); },
     })[b.dataset.a]());
   }
 
@@ -288,8 +416,8 @@
     const shotHtml = latest
       ? `<button class="roomshot" id="roomThumb" title="${App.core.esc(App.core.tr('点击放大','Click to enlarge'))}"><img src="${App.core.esc(App.core.renderAssetUrl(latest.url))}" alt=""><span>${App.core.esc(App.assistant.rRecTitle(latest))}</span></button>`
       : `<div class="muted" style="font-size:12px">${App.core.tr('进入房间后可在顶部标题条生成房间效果图','Enter the room, then generate a room render from the top bar')}</div>`;
-    return `<section><h3>${App.core.tr('房间','Room')}</h3>
-    <div class="form"><label class="full">${App.core.tr('名称','Name')}<input id="rName" value="${App.core.esc(App.core.nm(st.name))}"></label></div>
+    return `<section><h3 id="roomPropertiesTitle" tabindex="-1">${App.core.tr('房间','Room')}</h3>
+    <div class="form"><label class="full">${App.core.tr('名称','Name')}<input id="rName" value="${App.core.esc(st.name)}"></label></div>
     <div class="stats" style="margin-top:10px">
       <div><small>${App.core.tr('使用面积','Floor area')}</small><span class="big">${App.geom.fmt(a)}</span> m²</div>
       <div><small>${App.core.tr('周长','Perimeter')}</small><span class="big">${App.geom.fmt(App.geom.roomPerimeter(r),1)}</span> m</div>
@@ -298,19 +426,20 @@
     <div class="muted">${App.core.tr(`墙面面积（原顶高 ${height} m，未扣门窗）约 ${App.geom.fmt(App.geom.roomPerimeter(r)*height,1)} m²`, `Wall area (${height} m base ceiling, openings not deducted) ≈ ${App.geom.fmt(App.geom.roomPerimeter(r)*height,1)} m²`)}</div>
     <div class="actions"><button class="btn primary" id="enterRoomBtn">${App.core.tr('进入房间','Enter room')}</button></div></section>
   <section><h3>${tr('地面材料','Flooring')} <small>${tr('点击价格修改','Click a price to edit')}</small></h3><div class="mats">${mats}</div>
-    <div class="total"><span>${tr('材料估价','Estimated cost')}</span><b data-room-floor-estimate aria-live="polite">${formatYuan(flooringCost(a, info.price))}</b></div></section>
+    <div class="total"><span>${tr('地面材料估价','Estimated flooring materials')}</span><b data-room-floor-estimate aria-live="polite">${formatYuan(flooringCost(a, info.price))}</b></div>
+    <p class="muted" style="font-size:12px;margin:6px 0 0">${flooringScope()}</p></section>
   ${App.windowHeight?.panel({kind:'room',id:r.id}) || ''}
   ${ceilingRoomSection(r)}
   <section><h3>${App.core.tr('房间效果图','Room render')} ${latest ? `<small>${App.core.tr('最近一张','Latest')}</small>` : ''}</h3>${shotHtml}</section>
   <section><h3>${App.geom.componentCount(inside) ? App.core.tr('房间内家具和构件','Furniture and components in room') : App.core.tr('房间内家具','Furniture in room')} <small>${App.core.tr(`${inside.length} 件`, `${inside.length} items`)}</small></h3>
-    <table>${inside.map(f => `<tr class="click" data-fid="${App.core.esc(f.id)}"><td>${App.core.esc(App.core.nm(f.name))}</td><td class="r muted">${f.w}×${f.d}</td></tr>`).join('') || `<tr><td class="muted">${App.core.tr('暂无','None')}</td></tr>`}</table>
+    <table>${inside.map(f => `<tr class="click" data-fid="${App.core.esc(f.id)}"><td>${App.core.esc(App.core.furnitureName(f))}</td><td class="r muted">${f.w}×${f.d}</td></tr>`).join('') || `<tr><td class="muted">${App.core.tr('暂无','None')}</td></tr>`}</table>
     <div class="actions"><button class="btn" id="back">${App.core.tr('← 返回总览','← Back to overview')}</button></div></section>`;
   }
   function floorPriceLabel(name, price){
     return App.core.tr(`修改${name}单价，当前${price}元每平方米`, `Edit ${name} unit price, currently ${price} CNY per square metre`);
   }
 
-  function editFloorPrice(button, room, estimate){
+  function editFloorPrice(button, updateEstimate){
     const {tr,nm} = App.core, key = button.dataset.editMatPrice;
     const material = App.store.MATS[key], name = nm(material.name);
     const editor = document.createElement('span');
@@ -332,9 +461,7 @@
           const before = App.store.snap();
           material.price = cents / 100;
           App.store.commit(before);
-          if (App.store.roomState(room.id).mat === key){
-            estimate.textContent = formatYuan(flooringCost(App.geom.roomArea(room), material.price));
-          }
+          updateEstimate(material.price);
         }
       }
       button.textContent = formatFloorPrice(material.price);
@@ -359,15 +486,32 @@
     const room = App.plan.roomDef(id);
     bindCeilingRoom(room);
     App.windowHeight?.bind({kind:'room',id});
-    App.core.$('#rName').onchange = e => App.store.mutate(() => App.store.roomState(id).name = e.target.value.trim() || App.store.roomState(id).name);
+    App.core.$('#rName').onchange = e => {
+      const state = App.store.roomState(id), name = e.target.value.trim();
+      if (!name || name === state.name){ e.target.value = state.name; return; }
+      App.store.mutate(() => { state.name = name; state.nameCustomized = true; });
+    };
     document.querySelectorAll('#panel [data-mat]').forEach(b => b.onclick = () => App.store.mutate(() => App.store.roomState(id).mat = App.plan.matKey(b.dataset.mat)));
     const estimate = App.core.$('[data-room-floor-estimate]');
-    document.querySelectorAll('#panel [data-edit-mat-price]').forEach(button =>
-      button.onclick = () => editFloorPrice(button, room, estimate));
+    document.querySelectorAll('#panel [data-edit-mat-price]').forEach(button => {
+      const key = button.dataset.editMatPrice;
+      button.onclick = () => editFloorPrice(button, price => {
+        if (App.store.roomState(id).mat === key){
+          estimate.textContent = formatYuan(flooringCost(App.geom.roomArea(room), price));
+        }
+      });
+    });
     document.querySelectorAll('#panel tr[data-fid]').forEach(tr => tr.onclick = () => App.interact.select({kind:'furn', id:tr.dataset.fid}));
     if (App.core.$('#enterRoomBtn')) App.core.$('#enterRoomBtn').onclick = () => { closeDrawers(); App.io.studioEnterRoom(id); };
     if (App.core.$('#roomThumb')) App.core.$('#roomThumb').onclick = () => { const rec = App.assistant.roomLatestRender(id); if (rec) App.assistant.openLightbox(rec.url, App.assistant.rRecTitle(rec), rec); };
-    App.core.$('#back').onclick = () => App.interact.select(null);
+    App.core.$('#back').onclick = () => {
+      const restoreFocus = document.activeElement === App.core.$('#back');
+      App.interact.select(null);
+      if (restoreFocus){
+        [...document.querySelectorAll('#panel [data-room]')].find(row => row.dataset.room === id)
+          ?.querySelector('.room-table-button')?.focus({preventScroll:true});
+      }
+    };
   }
 
   function mountingPanel(f){
@@ -381,7 +525,7 @@
     const light=['downlight','spot','pendant','linear','track'].includes(fixture.type);
     const model = App.openFurnitureModels?.get(f.modelId);
     const modelHeight = model?.ceilingMount === f.type ? f.bodyHeight : null;
-    return `<section><h3>${tr('顶面安装','Ceiling mounting')} <small>${esc(App.core.nm(App.store.roomState(room.id).name))}</small></h3>
+    return `<section><h3>${tr('顶面安装','Ceiling mounting')} <small>${esc(App.core.roomName(room.id))}</small></h3>
       <div class="form"><label class="full">${tr('安装面','Mounting surface')}<select id="fMountZone"><option value="">${tr('随所在顶面','Automatic at this position')}</option>${options}</select></label>
         ${modelHeight ? `<label>${tr('模型高度','Model height')} (mm)<input id="fModelBodyHeight" type="number" min="1" max="${height-(fixture.hang ?? 0)}" step="any" value="${modelHeight}"></label>` : ''}
         ${fixture.type==='pendant'?`<label>${modelHeight ? tr('额外吊长','Extra suspension drop') : tr('吊长','Pendant drop')} (mm)<input id="fHang" type="number" min="0" max="${height-(modelHeight || 1)}" step="any" value="${fixture.hang??Math.min(480,height*.35)}"></label>`:''}
@@ -411,7 +555,7 @@
     return `<section><h3>${component ? App.core.tr('构件属性','Component') : App.core.tr('家具属性','Furniture')}</h3>
     <div class="form">
       ${App.furniturePlacementUI?.overlapSelector(f) || ''}
-      <label class="full">${App.core.tr('名称','Name')}<input id="fName" value="${App.core.esc(App.core.nm(f.name))}"></label>
+      <label class="full">${App.core.tr('名称','Name')}<input id="fName" value="${App.core.esc(f.name)}"></label>
       <label>${App.core.tr('宽','Width')} (mm)<input type="number" id="fW" value="${f.w}" min="${mounted?1:50}" step="${mounted?'any':10}"></label>
       <label>${App.core.tr('深','Depth')} (mm)<input type="number" id="fD" value="${f.d}" min="${mounted?1:50}" step="${mounted?'any':10}"></label>
       ${App.furniturePlacementUI?.heightFields(f) || ''}
@@ -470,7 +614,11 @@
         upd(g=>fn(g,input.valueAsNumber),move);
       };
     };
-    App.core.$('#fName').onchange = e => upd(g => g.name = e.target.value.trim() || g.name);
+    App.core.$('#fName').onchange = e => {
+      const name = e.target.value.trim();
+      if (!name || name === f.name){ e.target.value = f.name; return; }
+      upd(g => { g.name = name; g.nameCustomized = true; });
+    };
     num('#fW',(g,v)=>g.w=mounted?v:Math.max(50,Math.round(v)));
     num('#fD',(g,v)=>g.d=mounted?v:Math.max(50,Math.round(v)));
     num('#fX',(g,v)=>{if(mounted)g.cx=v;else App.placement.move(g,v,g.cy);},true);
@@ -498,7 +646,16 @@
     App.core.$('#back').onclick = () => App.interact.select(null);
   }
 
+  const libraryToggle = App.core.$('#toggle3dLibrary');
+  if (libraryToggle){
+    libraryToggle.onclick = () => {
+      const open = libraryToggle.getAttribute('aria-expanded') !== 'true';
+      libraryToggle.setAttribute('aria-expanded', String(open));
+      App.core.$('#lib').classList.toggle('show-in-3d', open);
+    };
+  }
+
   Object.assign(App.panel, {
-    renderPanel, clearLayout, drawer, syncPaneBtns, closeDrawers, ceilingRoomSection, bindCeilingRoom,
+    flooringEstimate, renderPanel, clearLayout, drawer, syncPaneBtns, closeDrawers, ceilingRoomSection, bindCeilingRoom,
   });
 })();

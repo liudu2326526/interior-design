@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const App = globalThis.App;
-  const {esc, nm} = App.core;
+  const {esc, roomName, furnitureName} = App.core;
   const validBounds = value => value && [value.x, value.y, value.w, value.h].every(Number.isFinite) &&
     value.w > 0 && value.h > 0;
 
@@ -66,7 +66,7 @@
       const finish = typeof roomProps?.mat === 'string' && Object.hasOwn(plan.materials, roomProps.mat) ? roomProps.mat : room.mat;
       const mat = plan.materials[finish]?.sw || '#e5e0d6';
       const fill = room.outdoor ? '#d3e2c9' : mat;
-      const name = esc(nm(typeof roomProps?.name === 'string' && roomProps.name ? roomProps.name : room.name));
+      const name = esc(roomName(room, roomProps));
       const title = `${name} · ${App.geom.fmt(App.geom.roomArea(room))} m²`;
       const shape = App.draw2d.roomShape(room,
         `fill="${esc(fill)}" stroke="#d5cbbf" stroke-width=".55" vector-effect="non-scaling-stroke"`);
@@ -77,7 +77,7 @@
       const spans = App.dimensionGeometry.roomSpans(room, room.at);
       if (!spans) return '';
       const roomProps = roomStyle(room);
-      const name = nm(typeof roomProps?.name === 'string' && roomProps.name ? roomProps.name : room.name);
+      const name = roomName(room, roomProps);
       const width = spans.x[1].value - spans.x[0].value - 90;
       const height = spans.y[1].value - spans.y[0].value - 90;
       const size = Math.min(320, Math.max(200, Math.max(plan.bounds.w, plan.bounds.h) * .013), height);
@@ -101,9 +101,9 @@
       .filter(item => item && !App.ceilingFurniture.is(item));
     const order = ({type}) => type === 'rug' ? 0 : type === 'component' ? 1 : 2;
     return furniture.sort((a, b) => order(a) - order(b)).map(item => {
-      const {cx, cy, rot, id, name} = item;
+      const {cx, cy, rot, id} = item;
       const shape = App.draw2d.furnitureShape(item);
-      return `<g data-furniture="${esc(id)}" transform="translate(${cx} ${cy}) rotate(${rot})"><title>${esc(nm(name))}</title>${shape}</g>`;
+      return `<g data-furniture="${esc(id)}" transform="translate(${cx} ${cy}) rotate(${rot})"><title>${esc(furnitureName(item))}</title>${shape}</g>`;
     }).join('');
   }
 

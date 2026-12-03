@@ -42,7 +42,36 @@
     '蒸烤箱高柜':'Oven Tower', '烘干机':'Dryer', '空气净化器':'Air Purifier', '长书桌':'Long Desk', '办公椅':'Office Chair',
     '大书架':'Large Bookshelf', '立式钢琴':'Upright Piano', '跑步机':'Treadmill', '阅读椅':'Reading Chair', '茶桌':'Tea Table', '休闲椅':'Lounge Chair',
   };
-  const nm = s => LANG === 'en' ? (NAMES_EN[s] ?? App.openFurnitureModels?.englishName(s) ?? s) : LANG === 'zht' ? s2t(s) : s;
+  const nm = s => LANG === 'en' ? (Object.hasOwn(NAMES_EN, s) ? NAMES_EN[s] : App.openFurnitureModels?.englishName(s) ?? s) : LANG === 'zht' ? s2t(s) : s;
+
+  // Labels from the catalog and sample plan can be translated. Keep editable and imported names as written.
+  function roomName(roomOrId, roomProps){
+    const inCurrentPlan = typeof roomOrId === 'string';
+    const room = inCurrentPlan ? App.plan.roomDef(roomOrId) : roomOrId;
+    const props = inCurrentPlan ? App.store.roomState(roomOrId) : roomProps;
+    const name = props?.name || room?.name || (inCurrentPlan ? roomOrId : '');
+    if (props?.nameCustomized || name !== room?.name) return name;
+    const number = /^房间 (\d+)$/.exec(name)?.[1];
+    if (number) return tr(`房间 ${number}`, `Room ${number}`);
+    return Object.hasOwn(NAMES_EN, name) ? nm(name) : name;
+  }
+
+  let catalogNames;
+  function furnitureName(item){
+    const name = item?.name || '';
+    if (item?.nameCustomized || !name) return name;
+    const model = App.openFurnitureModels?.get(item.modelId);
+    if (model?.name === name) return tr(name, model.en || name);
+    const library = globalThis.InteriorFurnitureCatalog;
+    if (!catalogNames && library){
+      catalogNames = new Map(library.LIB.flatMap(category =>
+        category.items.map(([type, chinese, , , , options]) => [type + '\0' + chinese, options?.en])));
+    }
+    const title = catalogNames?.get(item.type + '\0' + name);
+    if (title) return tr(name, title);
+    if (library?.typeNames[item.type] === name) return nm(name);
+    return name;
+  }
   // 静态文案：元素上写 data-en / data-en-title，中文原文首次切换时存进 dataset
   function applyStaticLang(){
     document.documentElement.lang = {zh:'zh-CN', zht:'zh-TW', en:'en'}[LANG];
@@ -111,7 +140,7 @@
   function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 1800); }
 
   Object.assign(App.core, {
-    LANG_KEY, tr, PUBLIC_ACCESS, studioPath, renderAssetUrl, nm, applyStaticLang, projectScope,
+    LANG_KEY, tr, PUBLIC_ACCESS, studioPath, renderAssetUrl, nm, roomName, furnitureName, applyStaticLang, projectScope,
     deepCopy, numOr, PX_MM, COARSE, TAP, narrow, $, svg, esc, toast, setToolbarOptions, closeToolbarPopovers,
   });
   Object.defineProperties(App.core, {

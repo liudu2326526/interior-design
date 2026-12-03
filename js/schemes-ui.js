@@ -16,6 +16,13 @@
   const sources = $('#schemeSourceChoices');
   const nameField = $('#schemeName');
   const confirm = $('#schemeConfirm');
+  const backup = document.createElement('button');
+  backup.id = 'schemeBackup';
+  backup.className = 'btn';
+  backup.type = 'button';
+  backup.hidden = true;
+  confirm.before(backup);
+  backup.onclick = () => $('#exportProj').click();
   const formError = $('#schemeFormError');
   const compareDialog = $('#schemeCompareDialog');
   const compareOut = $('#schemeCompareOut');
@@ -101,8 +108,11 @@
         ? tr('沿用项目保存的底稿。', 'Start with the saved project baseline.')
         : tr('沿用项目的初始户型。', 'Start with the initial plan.');
     $('#schemeCopyHint').textContent = tr('沿用「' + scheme.name + '」的当前设计。', 'Start with the current design in “' + scheme.name + '”.');
-    $('#schemeDeleteNote').textContent = tr('确认删除「' + scheme.name + '」？', 'Delete “' + scheme.name + '”?');
+    $('#schemeDeleteNote').textContent = tr('删除「' + scheme.name + '」后无法撤销。可先导出完整项目备份。',
+      'Deleting “' + scheme.name + '” cannot be undone. You can export a full project backup first.');
     $('#schemeDeleteNote').hidden = !remove;
+    backup.hidden = !remove;
+    backup.textContent = tr('先导出备份', 'Export backup first');
     sources.hidden = !create;
     form.elements.schemeSource.value = 'baseline';
     $('#schemeNameField').hidden = remove;
@@ -154,7 +164,7 @@
         return;
       }
     }
-    const closeButtons = [confirm, $('#schemeCancel'), $('#schemeEditClose')];
+    const closeButtons = [confirm, backup, $('#schemeCancel'), $('#schemeEditClose')];
     closeButtons.forEach(button => { button.disabled = true; });
     formError.textContent = '';
     let ok = false;

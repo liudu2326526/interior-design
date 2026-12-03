@@ -27,20 +27,47 @@
     return new Blob([arr], {type:mime});
   }
 
+  function paintMepDraftBadge(context){
+    const {width,height} = context.canvas;
+    const text = App.core.tr('水电草案 · 含未保存建议', 'MEP draft · Includes unsaved proposals');
+    const fontSize = Math.max(14, Math.min(50, Math.round(Math.min(width,height) / 65)));
+    const pad = fontSize * .55;
+    context.save();
+    context.font = `600 ${fontSize}px -apple-system, "PingFang SC", system-ui, sans-serif`;
+    context.textBaseline = 'middle';
+    const badgeWidth = context.measureText(text).width + pad * 2;
+    const badgeHeight = fontSize * 1.6;
+    const y = height - pad - badgeHeight;
+    context.fillStyle = '#4d3626';
+    context.fillRect(pad, y, badgeWidth, badgeHeight);
+    context.fillStyle = '#fff9f2';
+    context.fillText(text, pad * 2, y + badgeHeight / 2);
+    context.restore();
+  }
+
   // 2D 平面图快照：克隆 SVG 离屏画到 canvas；clean 时去掉房间名 / 测量 / 尺寸 / 选中框
   function planSnapshotURL(opts = {}){
     const scale = Math.max(.25, Math.min(6, App.core.numOr(opts.scale, 1)));
     const clean = !!opts.clean;
+    const preserveView = !!opts.preserveView;
     return new Promise(resolve => {
       try {
         // 长宽比极端（超出 1:6）或画布像素超过浏览器上限时压低倍率，避免 toDataURL 返回空串
-        const b = App.store.BOUNDS, ratio = Math.max(.05, b.h/b.w);
+        const b = preserveView ? App.dimensions.frameBounds() : App.store.BOUNDS;
+        const ratio = Math.max(.05, b.h/b.w);
         const MAXPX = 24e6, k = Math.min(1, Math.sqrt(MAXPX / (3200*scale * (3200*scale*ratio))));
         const W = Math.round(3200*scale*k), H = Math.max(1, Math.round(W*ratio));
         const clone = App.core.svg.cloneNode(true);
         clone.setAttribute('viewBox', `${b.x} ${b.y} ${b.w} ${b.h}`);
         clone.setAttribute('width', W); clone.setAttribute('height', H);
         const q = s => clone.querySelector(s);
+        if (preserveView){
+          const dimensionStyle = document.createElementNS(clone.namespaceURI, 'style');
+          dimensionStyle.textContent = App.dimensions.standaloneStyles;
+          clone.prepend(dimensionStyle);
+        }
+        const includesDraft = preserveView && (q('#gMep [data-mep-candidate]') ||
+          App.store.ui.mepPreview && q('#gMep')?.childElementCount > 0);
         if (q('#gSel')) q('#gSel').innerHTML = '';
         if (clean) ['#gLabels', '#gMeasure', '#gDims', '#gSel'].forEach(s => { const el = q(s); if (el) el.innerHTML = ''; });
         if (q('#gGrid')) q('#gGrid').innerHTML = `<rect x="${b.x-8000}" y="${b.y-8000}" width="${b.w+16000}" height="${b.h+16000}" fill="${App.store.ui.layers.grid && !clean ? 'url(#grid)' : 'transparent'}"/>`;
@@ -49,9 +76,15 @@
         clone.insertBefore(bg, clone.querySelector('#gGrid'));
         const img = new Image();
         img.onload = () => {
-          const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-          cv.getContext('2d').drawImage(img, 0, 0, W, H);
-          resolve(cv.toDataURL('image/png'));
+          try {
+            const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+            const context = cv.getContext('2d');
+            context.drawImage(img, 0, 0, W, H);
+            if (includesDraft) paintMepDraftBadge(context);
+            resolve(cv.toDataURL('image/png'));
+          } catch {
+            resolve(null);
+          }
         };
         img.onerror = () => resolve(null);
         img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(clone));
@@ -71,9 +104,13 @@
     const ceiling = App.ceilingEditor?.active() || App.ceilingEditor?.overlayVisible();
     const label = scene ? tr('3D 场景', '3D view') : ceiling ? tr('顶面视图', 'Ceiling view') : tr('户型平面', 'Floor plan');
     const name = projectFileName(label, 'png');
-    const url = await studioShot({scale:scene ? 2 : 1, clean:scene});
-    if (!url) return toast(tr('图片导出失败。', 'Could not export the image.'));
-    download(name, dataURLBlob(url));
+    try {
+      const url = await studioShot({scale:scene ? 2 : 1, preserveView:true});
+      if (!url || url === 'data:,') throw new Error('Empty snapshot');
+      download(name, dataURLBlob(url));
+    } catch {
+      toast(tr('图片导出失败。', 'Could not export the image.'));
+    }
   }
 
   const dwgButton = App.core.$('#exportDwg');
@@ -122,8 +159,11 @@
 
   /* ======================= 2D / 3D 切换 ======================= */
   let viewMode = '2d', requestedView = '2d', viewTransition = null, ceilingReturn = null;
+  let interruptEngineWait = null;
   const is3D = () => viewMode === '3d';
-  const viewButtons = [...document.querySelectorAll('#viewSeg [data-view]')];
+  const viewSeg = App.core.$('#viewSeg');
+  const viewLoadStatus = App.core.$('#viewLoadStatus');
+  const viewButtons = [...viewSeg.querySelectorAll('[data-view]')];
   const workspaceButtons = {plan:App.core.$('#layoutMode'), ceiling:App.core.$('#ceilingMode'), mep:App.core.$('#mepMode')};
   function setWorkspaceMode(workspace){
     App.store.ui.mode = workspace;
@@ -135,6 +175,27 @@
   }
   function syncViewButtons(){
     for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.view === viewMode));
+    App.core.svg.setAttribute('aria-hidden', String(is3D()));
+    App.core.$('#view3d').setAttribute('aria-hidden', String(!is3D()));
+  }
+  function syncViewLoading(){
+    const waiting = requestedView === '3d' && !App.view3d;
+    viewSeg.setAttribute('aria-busy', String(waiting));
+    if (viewLoadStatus) viewLoadStatus.textContent = waiting
+      ? App.core.tr('正在加载 3D…', 'Loading 3D…') : '';
+  }
+  async function waitForViewEngine(){
+    let timer;
+    const stopped = new Promise((resolve, reject) => {
+      interruptEngineWait = () => resolve(false);
+      timer = setTimeout(() => reject(new Error('3D engine request timed out')), 18000);
+    });
+    try {
+      return await Promise.race([App.loadView3d(), stopped]);
+    } finally {
+      clearTimeout(timer);
+      interruptEngineWait = null;
+    }
   }
   function closeToolbarMenus(){
     App.core.closeToolbarPopovers();
@@ -147,6 +208,24 @@
        '3d':App.core.tr('3D 场景与平面方案实时同步 · 右侧面板修改会立即生效 · T 返回 2D', '3D stays in sync with the plan · panel edits apply instantly · T for 2D')};
   async function transitionView(m){
     closeToolbarMenus();
+    if (m === '3d' && !App.view3d){
+      const sceneKey = App.projects.activeSceneKey;
+      try {
+        if (!await waitForViewEngine() || requestedView !== m) return;
+        if (sceneKey !== App.projects.activeSceneKey){ requestedView = '2d'; return; }
+      } catch (error){
+        if (requestedView === m){
+          requestedView = '2d';
+          App.core.toast(App.core.tr('3D 加载失败。可以继续编辑平面，联网后再点 3D 试一次。',
+            '3D could not load. Keep working in 2D and try 3D again when you are online.'));
+          console.warn('Could not load the 3D engine', error);
+        }
+        return;
+      } finally {
+        syncViewLoading();
+      }
+    }
+    document.body.classList.add('busy');
     viewMode = m;
     syncViewButtons();
     try {
@@ -158,12 +237,15 @@
         await App.view3d.enter();
       }
       else { App.ceilingShowcase?.close(false); document.body.classList.remove('m3d'); await App.view3d.exit(); App.interact.applyView(); }
-    } catch (e) {
-      // WebGL 不可用（旧设备、无 GPU 环境）时退回 2D，避免停在半个状态
-      document.body.classList.remove('m3d'); viewMode = '2d';
-      if (requestedView === m) requestedView = viewMode;
+    } catch (error) {
+      document.body.classList.remove('m3d');
+      viewMode = requestedView = '2d';
+      try { App.view3d?.abandonView?.(); }
+      catch (cleanupError){ console.warn('Could not release the 3D scene', cleanupError); }
       App.interact.applyView();
-      App.core.toast(App.core.tr('3D 场景无法启动（当前浏览器不支持 WebGL）', '3D could not start (WebGL is not available here)'));
+      App.core.toast(App.core.tr('3D 场景无法运行，已返回平面编辑。请检查浏览器的 WebGL 支持。',
+        '3D could not run. You can keep working in 2D. Check your browser’s WebGL support.'));
+      console.warn('Could not display the 3D scene', error);
     }
     if (viewMode === '2d' && ceilingReturn){
       const {sceneKey, selection} = ceilingReturn;
@@ -180,7 +262,6 @@
     App.assistant.renderViewSync();
   }
   async function settleView(){
-    document.body.classList.add('busy');
     try {
       while (viewMode !== requestedView) await transitionView(requestedView);
     } finally {
@@ -190,8 +271,9 @@
   }
   function setView(m){
     if (requestedView === m) return viewTransition;
-    if (!App.view3d) return App.core.toast(App.core.tr('3D 引擎仍在加载或加载失败（需要联网加载 three.js）', '3D engine is still loading or failed to load (three.js needs a network connection)'));
     requestedView = m;
+    if (m === '2d') interruptEngineWait?.();
+    syncViewLoading();
     viewTransition ||= settleView();
     return viewTransition;
   }
@@ -231,7 +313,7 @@
   syncViewButtons();
   setWorkspaceMode('plan');
 
-  document.querySelectorAll('#tools .btn').forEach(b => b.onclick = () => App.interact.setTool(b.dataset.tool));
+  document.querySelectorAll('#tools [data-tool]').forEach(b => b.onclick = () => App.interact.setTool(b.dataset.tool));
   document.querySelectorAll('#layers [data-layer]').forEach(b => b.onclick = () => {
     const k = b.dataset.layer; App.store.ui.layers[k] = !App.store.ui.layers[k]; b.classList.toggle('on', App.store.ui.layers[k]);
     if (k === 'dims'){
@@ -243,7 +325,7 @@
   App.core.$('#zoomIn').onclick = () => App.interact.zoomCenter(1.25);
   App.core.$('#zoomOut').onclick = () => App.interact.zoomCenter(.8);
   App.core.$('#fit').onclick = App.interact.fitView;
-  App.core.$('#s60').onclick = () => { App.interact.setRatio(60); App.core.toast(App.core.tr('已按 1:60 显示（与原始户型图同比例）', 'Showing at 1:60 (same scale as the original plan)')); };
+  App.core.$('#s60').onclick = () => { App.interact.setRatio(60); App.core.toast(App.core.tr('屏幕显示比例约为 1:60', 'Approximate display scale 1:60')); };
   App.core.$('#s100').onclick = () => App.interact.setRatio(100);
   App.core.$('#undo').onclick = App.store.undo; App.core.$('#redo').onclick = App.store.redo;
   App.core.$('#clearAll').onclick = event => {
@@ -282,6 +364,7 @@
   matchMedia('(max-width:1100px)').addEventListener('change', () => App.panel.drawer(null));
   App.panel.drawer(null);                                  // 恢复上次的面板收起状态
   App.core.$('#exportPng').onclick = exportPNG;
+  App.core.$('#exportPrint')?.addEventListener('click', () => App.printReport.print());
   // 完整项目备份包含确认底稿、所有设计方案和上次打开的方案。
   App.core.$('#exportProj').onclick = () => {
     const doc = App.projects.projectSchemesJSON();
@@ -310,14 +393,21 @@
     try { await loadSamplePlan(); }
     finally { button.disabled = false; }
   };
-  // 横竖屏切换、表头换行等都会改变画布尺寸；尺寸从 0 恢复（如首次布局）时重新适应窗口
-  // 其余尺寸变化（收起 / 展开面板等）保持画面中心不动
-  let lastW = 0, lastH = 0;
+  // 手机布局切换时重新框住图纸，普通面板开合只保持画面中心。
+  let lastW = 0, lastH = 0, lastPhone = null;
+  const phoneViewport = matchMedia('(max-width:480px)');
   new ResizeObserver(() => {
-    const w = App.core.svg.clientWidth, h = App.core.svg.clientHeight; if (!w) return;
-    if (!lastW) App.interact.fitView();
-    else { App.store.view.x0 -= (w - lastW)/2/App.store.view.s; App.store.view.y0 -= (h - lastH)/2/App.store.view.s; App.interact.applyView(); }
-    lastW = w; lastH = h;
+    const w = App.core.svg.clientWidth, h = App.core.svg.clientHeight;
+    if (!w || !h) return;
+    const phone = phoneViewport.matches;
+    if (!lastW || phone !== lastPhone || phone && Math.abs(w - lastW) > 72){
+      App.interact.fitView();
+    } else {
+      App.store.view.x0 -= (w - lastW)/2/App.store.view.s;
+      App.store.view.y0 -= (h - lastH)/2/App.store.view.s;
+      App.interact.applyView();
+    }
+    lastW = w; lastH = h; lastPhone = phone;
   }).observe(App.core.svg);
 
   function setLang(l){
@@ -330,6 +420,7 @@
     App.importer.impRelang();
     App.tour.tourRelang();
     App.projects.renderProjects();
+    App.projects.renderSaveStatus();
     App.schemesUI?.render();
     App.view3d?.relang();
   }
@@ -541,27 +632,70 @@
     }
   }
 
+  function validateProjectSnapshot(source, {legacy = false} = {}){
+    const {tr} = App.core;
+    const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const result = App.plan.sanitizePlan(source?.plan);
+    if (!result.ok || result.errors.length) throw new Error(result.errors[0] || tr('户型数据无效。', 'The floor plan is invalid.'));
+    if (source.state != null && !record(source.state))
+      throw new Error(tr('设计数据必须是 JSON 对象。', 'The design state must be a JSON object.'));
+    const state = {...source.state};
+    for (const key of ['furniture','renders','demolished','measures','dimensionMarks']){
+      if (state[key] !== undefined && !Array.isArray(state[key]))
+        throw new Error(tr(`${key} 必须是列表。`, `${key} must be an array.`));
+    }
+    for (const key of ['rooms','ceiling','walk','mep','mepMeta','sourceValidation']){
+      if (state[key] != null && !record(state[key])) throw new Error(tr(`${key} 必须是对象。`, `${key} must be an object.`));
+    }
+    const ids = new Set();
+    state.furniture = (state.furniture || []).map((item, index) => {
+      const fail = (zh, en) => { throw new Error(tr(`第 ${index + 1} 件家具 ${zh}`, `Furniture ${index + 1} ${en}`)); };
+      if (!record(item)) fail('应为对象。', 'must be an object.');
+      const usable = value => typeof value === 'number' && Number.isFinite(value) ||
+        legacy && typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value));
+      const coordinate = key => usable(item[key]) && Math.abs(Number(item[key])) <= 100_000_000;
+      for (const key of ['cx','cy','w','d']){
+        if (!coordinate(key) || (key === 'w' || key === 'd') && Number(item[key]) <= 0)
+          fail(`的 ${key} 缺失或超出有效范围。`, `has a missing or out-of-range ${key}.`);
+      }
+      if ((!legacy || item.rot !== undefined) && !usable(item.rot))
+        fail('的旋转角度 rot 无效。', 'has an invalid rotation (rot).');
+      const normalized = App.geom.normalizeFurn(item);
+      if (!normalized) fail('的模型或构件无效。', 'has an invalid model or component.');
+      if (ids.has(normalized.id)) fail('的 ID 重复。', 'has a duplicate ID.');
+      ids.add(normalized.id);
+      return normalized;
+    });
+    return {version:2, plan:result.plan, state};
+  }
+
   // 导入：完整项目 v3、单方案 v2，或只有家具的 125-C 旧文件。
   async function importProject(txt){
-    let o; try { o = JSON.parse(txt); } catch(e){ return App.core.toast(App.core.tr('文件格式不正确', 'Invalid file format')); }
+    const {tr,toast} = App.core;
+    let o; try { o = JSON.parse(txt); } catch(e){ return toast(tr('不是有效的 JSON 文件。', 'The file is not valid JSON.')); }
     if (o?.version === 3){
       if (await App.projects.openImportedProject(o)) App.core.toast(App.core.tr('已导入项目及其全部方案。', 'Imported the project and all its designs.'));
       return;
     }
+    if (o?.version !== undefined && ![1,2].includes(o.version))
+      return toast(tr('文件版本暂不支持。', 'This file version is not supported.'));
     let project, note;
-    if (o && o.plan){
-      const res = App.plan.sanitizePlan(o.plan);
-      if (!res.ok) return App.core.toast(App.core.tr('方案数据无效：' + res.errors[0], 'Invalid plan: ' + res.errors[0]));
+    if (o?.plan){
       // 效果图记录：项目文件里的顶层 renders 优先，其次 state.renders。
-      const inc = Array.isArray(o.renders) ? o.renders : (o.state && Array.isArray(o.state.renders) ? o.state.renders : null);
-      project = {plan:res.plan, state:{...o.state, renders:inc || []}};
+      const inc = o.renders ?? o.state?.renders;
+      try {
+        project = validateProjectSnapshot(o, {legacy:o.version !== 2});
+        if (inc !== undefined && !Array.isArray(inc)) throw new Error(tr('效果图记录必须是列表。', 'Render records must be an array.'));
+        project.state.renders = inc || [];
+      } catch(error){ return toast(error.message); }
       note = inc || o.state?.walk
         ? App.core.tr('已从项目 JSON 创建新项目。', 'Created a new project from project JSON.')
         : App.core.tr('已从设计 JSON 创建新项目。', 'Created a new project from design JSON.');
-    } else if (o && Array.isArray(o.furniture)){
+    } else if (o?.version !== 2 && Array.isArray(o?.furniture)){
       // 旧文件只有家具（来自 125-C 站点）：优先套用 125-C 示例户型，取不到再退回空壳
       const sample = await loadPlanFile('data/125c-plan.json');
-      project = {plan:sample || App.plan.sanitizePlan(App.plan.FALLBACK_PLAN).plan, state:{...o, renders:[]}};
+      try { project = validateProjectSnapshot({plan:sample || App.plan.FALLBACK_PLAN, state:{...o,renders:[]}}, {legacy:true}); }
+      catch(error){ return toast(error.message); }
       note = sample
         ? App.core.tr('旧版文件（仅家具）已按 125-C 示例户型导入', 'Legacy file (furniture only) imported onto the 125-C example plan')
         : App.core.tr('旧版文件（仅家具）已导入到空壳户型', 'Legacy file (furniture only) imported onto the empty plan');
@@ -583,7 +717,7 @@
   }
 
   // 未存过方案时载入 data/empty-plan.json（只在用户还没有任何改动时执行）
-  const hasStoredPlan = () => { try { return !!localStorage.getItem(App.store.PLAN_KEY); } catch(e){ return false; } };
+  const hasStoredPlan = () => App.store.hasStoredPlan();
   async function hydrateDefaultPlan(){
     if (hasStoredPlan()) return;
     const plan = await loadPlanFile('data/empty-plan.json');
@@ -1050,7 +1184,9 @@
       if (!def) return null;
       if (typeof op.mat === 'string' && !App.store.MATS[op.mat]) return null;
       const st = App.store.roomState(id);
-      if (typeof op.name === 'string' && op.name.trim()) st.name = op.name.trim();
+      if (typeof op.name === 'string' && op.name.trim() && op.name.trim() !== st.name){
+        st.name = op.name.trim(); st.nameCustomized = true;
+      }
       if (typeof op.mat === 'string') st.mat = op.mat;
       return true;
     },
@@ -1133,8 +1269,9 @@
   };
 
   Object.assign(App.io, {
-    download, dataURLBlob, is3D, TIPS, setView, toggleView, setWorkspaceMode, studioEnterRoom, toggleFullscreen, syncFullscreen,
+    download, dataURLBlob, paintMepDraftBadge, is3D, TIPS, setView, toggleView, setWorkspaceMode, studioEnterRoom, toggleFullscreen, syncFullscreen,
     hasMepChanges, mepChangesForOps,
     drawingFurniture, drawingCeilingMeta, snapshotFromRecognition, applyPlan, loadPlanFile, hasStoredPlan, hydrateDefaultPlan, refit, studio,
+    validateProjectSnapshot,
   });
 })();

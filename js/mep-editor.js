@@ -39,6 +39,7 @@
   let pane = 'props', sceneKey = null, tool = null, dragPreview = null;
   let proposal = null, points = [], selectedVertex = null, manualSystem = 'power', manualStart = null;
   let autoPreviewRevision = null;
+  let previewInspection = null, proposalReturnPage = null;
   let connectionDrag = null, suppressConnectionClick = null;
 
   const state = () => App.store.state;
@@ -116,6 +117,7 @@
     sceneKey = current;
     clearTool();
     proposal = null;
+    resetProposalInspection();
     autoPreviewRevision = null;
     panelPage = null;
     selectedVertex = null;
@@ -148,6 +150,7 @@
     if (!active()) return;
     App.io.setWorkspaceMode('plan');
     clearTool();
+    resetProposalInspection();
     if (selection()?.kind.startsWith('mep-')) App.store.ui.sel = null;
     App.view3d?.setMepCircuit(null);
     App.assistant.chatPane(pane === 'mep-checks' ? 'props' : pane);
@@ -207,11 +210,13 @@
     const toggles = [
       ['power', systemLabel('power')], ['lighting', systemLabel('lighting')], ['weak', systemLabel('weak')],
       ['water', systemLabel('water')], ['drain', systemLabel('drain')], ['gas', systemLabel('gas')],
-      ['runs', tr('管线', 'Runs')], ['findings', tr('校核点', 'Findings')],
+      ['runs', tr('管线', 'Runs')],
     ];
+    if (in2d() && !isDraft()) toggles.push(['findings', tr('校核点', 'Findings')]);
     $('#mepFilters').innerHTML = toggles.map(([system, label]) =>
       '<label><input type="checkbox" data-mep-filter="' + system + '"' + checked(filters[system]) + '>' +
-      (system === 'runs' || system === 'findings' ? '' : swatch(system === 'water' ? 'supplyCold' : system)) + esc(label) + '</label>').join('');
+      (system === 'runs' || system === 'findings' ? '' : swatch(system === 'water' ? 'supplyCold' : system)) + esc(label) + '</label>').join('') +
+      (!in2d() ? note(tr('校核点在 2D 平面显示。', 'Finding markers are shown on the 2D plan.')) : '');
   }
 
   function catalogItem(kind,item,enabled,isConnection = false){
@@ -335,7 +340,9 @@
       reasons.map(reason=>'<li>' + esc(reason) + '</li>').join('') + '</ul></details>' : '';
     return '<div class="mep-card"><strong role="status">' + esc(text) + '</strong>' +
       (systems.length ? '<div class="mep-route-legend">' + systems.map(value=>'<span>'+value+'</span>').join('') + '</div>' : '') +
-      estimateNote + circuitNote + actions(nextAction + addConnections + button(tr('取消','Cancel'), 'discard-proposal')) + reasonList + '</div>';
+      estimateNote + circuitNote + actions(nextAction + addConnections +
+        (generatedCount ? button(tr('查看候选详情','Inspect proposed routes'),'open-proposal') : '') +
+        button(tr('取消','Cancel'), 'discard-proposal')) + reasonList + '</div>';
   }
 
   function renderRouteStatus(){
@@ -348,8 +355,10 @@
     const saved=mep().runs.length;
     const text=saved ? tr('当前方案已保存 ' + saved + ' 段管线。',saved + ' saved runs in this design.') :
       tr('当前方案尚未保存管线。', 'This design has no saved runs.');
+    const prerequisite = !proposal && hasPlan() && !mep().devices.length
+      ? note(tr('先在 2D 放置水电点位，再生成管线。','Place MEP devices in 2D before generating routes.')) : '';
     const reveal=!filters.runs && (saved || routePreview()) ? button(tr('显示管线','Show runs'),'show-runs') : '';
-    status.innerHTML='<h4>'+esc(tr('管线','Runs'))+'</h4>' + (!proposal ? note(text) : '') +
+    status.innerHTML='<h4>'+esc(tr('管线','Runs'))+'</h4>' + (!proposal ? note(text) : '') + prerequisite +
       proposalActions() + actions(button(tr('生成管线','Generate runs'),'route','id="mepGenerateRoutes" ' + (disabled ? 'disabled' : ''),
         saved || proposal ? '' : 'primary') + reveal);
   }
@@ -402,10 +411,11 @@
     return '<rect x="-5" y="-4.5" width="10" height="9" rx="1.5"/><path d="M-2-1v2m4-2v2M0 1.3v1.2"/>';
   }
 
-  function deviceMarkup(item, scale, preview){
+  function deviceMarkup(item, scale, preview, candidate = false){
     if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) return '';
     const system = item.system;
-    const selected = selection()?.kind === 'mep-device' && selection()?.id === item.id;
+    const selected = selection()?.kind === 'mep-device' && selection()?.id === item.id ||
+      candidate && previewInspection?.type === 'device' && previewInspection.id === item.id;
     const circuit = selection()?.kind === 'mep-circuit' ? selection().id : null;
     const tint = color(system);
     const text = deviceLabel(item) + ' · ' + displayHeight(item.elevation || 0);
@@ -414,7 +424,9 @@
     const transform = 'translate(' + item.x + ' ' + item.y + ') scale(' + (1 / scale) + ')';
     return '<g data-mep-device="' + esc(item.id) + '" transform="' + transform +
       '" opacity="' + (circuit && item.circuitId !== circuit ? '.25' : preview ? '.67' : '1') +
-      '" aria-label="' + esc(text) + '"' + (preview ? ' pointer-events="none"' : '') + '><title>' + esc(text) + '</title>' +
+      '" aria-label="' + esc(text) + '"' +
+      (candidate ? ' data-mep-candidate="true"' : preview ? ' pointer-events="none"' : '') +
+      '><title>' + esc(text) + '</title>' +
       '<circle r="' + (selected ? 10 : 8) + '" fill="' + (selected ? '#ffe4c9' : 'transparent') + '" stroke="' +
       (selected ? tint : 'none') + '"/><g ' + style + ' transform="rotate(' + (item.rot || 0) + ')">' +
       (scale < .03 ? '<circle r="2.5" fill="' + tint + '"/>' : symbol(catalog.devices[item.kind]?.icon)) + '</g>' +
@@ -424,11 +436,12 @@
         esc(selected ? text : displayHeight(item.elevation || 0)) + '</text>' : '');
   }
 
-  function runMarkup(run, scale, preview){
+  function runMarkup(run, scale, preview, candidate = false){
     const selected = selection()?.kind === 'mep-run' && selection()?.id === run.id;
     const circuit = selection()?.kind === 'mep-circuit' ? selection().id : null;
-    const highlighted = selected || circuit && (run.circuitId === circuit || run.conductors?.some(line => line.circuitId === circuit));
-    const opacity = preview ? .65 : circuit && !highlighted ? .25 : 1;
+    const highlighted = selected || candidate && previewInspection?.type === 'run' && previewInspection.id === run.id ||
+      circuit && (run.circuitId === circuit || run.conductors?.some(line => line.circuitId === circuit));
+    const opacity = preview && !highlighted ? .65 : circuit && !highlighted ? .25 : 1;
     const tint = color(run.system);
     const nodes = run.nodes.map((point, index) =>
       dragPreview?.runId === run.id && dragPreview.index === index ? dragPreview : point);
@@ -446,7 +459,8 @@
         '" stroke-width="1.4" vector-effect="non-scaling-stroke"' +
         (editable ? ' data-mep-vertex="' + index + '"' : '') + '/>';
     }).join('');
-    return '<g data-mep-run="' + esc(run.id) + '" opacity="' + opacity + '"' + (preview ? ' pointer-events="none"' : '') +
+    return '<g data-mep-run="' + esc(run.id) + '" opacity="' + opacity + '"' +
+      (candidate ? ' data-mep-candidate="true"' : preview ? ' pointer-events="none"' : '') +
       ' aria-label="' + label + '"><title>' + label + '</title><polyline points="' + vertices + '" ' + common +
       ' stroke="transparent" stroke-width="14"/><polyline points="' + vertices + '" ' + common + ' stroke="' + tint +
       '" stroke-width="' + (highlighted ? 3.8 : 2.15) + '"' + dash + '/>' + glyphs + '</g>';
@@ -496,6 +510,7 @@
       ? model.projectedDevices({...data,devices:draftCircuits.devices}, snapshot.plan, snapshot.state)
       : model.projectedDevices(data,snapshot.plan,snapshot.state);
     const candidateIds = new Set(candidate?.value.generatedRunIds ?? []);
+    const estimatedDevices = new Set(candidate?.estimatedDeviceIds);
     const runs = candidate?.value.runs ?? data.runs;
     const overlay = [];
     if (changedBase){
@@ -518,11 +533,12 @@
     }
     if (filters.runs){
       overlay.push(...runs.filter(run => filters[runSystem(run.system)]).map(run =>
-        runMarkup(run,scale,Boolean(preview || candidateIds.has(run.id)))));
+        runMarkup(run,scale,Boolean(preview || candidateIds.has(run.id)),candidateIds.has(run.id))));
     }
     overlay.push(...devices.filter(device => filters[runSystem(device.system)]).map(device => {
       if (dragPreview?.deviceId === device.id) device = {...device,...dragPreview};
-      return deviceMarkup(device,scale,Boolean(preview || candidate && !deviceById(device.id)));
+      const estimated = estimatedDevices.has(device.id);
+      return deviceMarkup(device,scale,Boolean(preview || estimated),estimated);
     }));
     if (edit && filters.findings && !preview){
       findings().forEach((item, index) => {
@@ -557,7 +573,7 @@
 
   function readPointLabel(device){
     const {room,wallKey,doorDistance} = pointLocation(device);
-    const roomName = room ? App.store.roomState(room.id).name : '';
+    const roomName = room ? App.core.roomName?.(room.id) ?? App.store.roomState(room.id).name : '';
     const anchor = device.placement;
     const along = wallKey && Number.isFinite(anchor.along) ? tr('距墙段起点 ' + mm(anchor.along) + ' mm', mm(anchor.along) + ' mm along wall') : '';
     const door = doorDistance != null ? tr('距最近门洞约 ' + mm(doorDistance) + ' mm', 'Approx. ' + mm(doorDistance) + ' mm to nearest doorway') : '';
@@ -739,11 +755,93 @@
   function roomProperties(room){
     const reported = model.roomType(room);
     const inferred = typeof reported === 'string' ? reported : reported?.type;
-    return '<h3>' + esc(App.store.roomState(room.id).name) + '</h3>' +
+    return '<h3>' + esc(App.core.roomName?.(room.id) ?? App.store.roomState(room.id).name) + '</h3>' +
       section(tr('房间类型','Room type'), fields(field(tr('指定用途','Room use'),
         selectField('id="mepRoomType"' + (isDraft() ? ' disabled' : ''),
           [['',tr('自动判断','Infer room type')], ...Object.entries(typeLabels).map(([key,labels])=>[key,tr(...labels)])],
           room.type || ''),true)) + (room.type ? '' : note(tr('当前推断：','Current inference: ') + (typeLabels[inferred] ? tr(...typeLabels[inferred]) : '—'))));
+  }
+
+  function proposalItems(draft){
+    if (!draft) return [];
+    const proposedRuns = new Set(draft.value.generatedRunIds);
+    const estimatedDevices = new Set(draft.estimatedDeviceIds);
+    const runs = draft.value.runs.filter(run => proposedRuns.has(run.id));
+    const estimated = model.projectedDevices(draft.previewMep,draft.previewPlan,state())
+      .filter(device => estimatedDevices.has(device.id));
+    return [
+      ...runs.map((run,index) => ({type:'run',id:run.id,key:'run:'+run.id,item:run,
+        label:systemLabel(run.system) + ' · ' + tr('管段 ', 'Run ') + (index+1)})),
+      ...estimated.map(device => ({type:'device',id:device.id,key:'device:'+device.id,item:device,
+        label:tr('估算点位 · ', 'Estimated point · ') + deviceLabel(device)})),
+    ];
+  }
+
+  function resetProposalInspection(){
+    if (panelPage === 'proposal') panelPage = proposalReturnPage;
+    proposalReturnPage = null;
+    previewInspection = null;
+    App.view3d?.setMepProposalHighlight?.(null);
+  }
+
+  function openProposalInspector(requested = null, refocus = true){
+    const draft = routePreview();
+    if (!draft) return;
+    const items = proposalItems(draft);
+    const selected = items.find(item => item.type === requested?.type && item.id === requested?.id) ?? items[0];
+    if (!selected) return;
+    if (panelPage !== 'proposal') proposalReturnPage = panelPage === 'output' ? 'output' : null;
+    panelPage = 'proposal';
+    previewInspection = selected;
+    App.store.ui.sel = null;
+    App.view3d?.setMepCircuit(null);
+    App.view3d?.setMepProposalHighlight?.(selected);
+    App.draw2d.renderSel();
+    App.assistant.chatPane('props');
+    App.panel.drawer('panel',true);
+    renderInspector();
+    renderOverlay();
+    if (refocus) $('#mepProposalItem')?.focus();
+  }
+
+  function proposalInspector(){
+    const draft = routePreview();
+    const items = proposalItems(draft);
+    const selected = items.find(item => item.key === previewInspection?.key) ?? items[0];
+    const mark = '<h3>' + esc(tr('候选管线详情','Proposed routes')) + '</h3>';
+    if (!selected) return mark + note(tr('当前没有候选管线。','There are no proposed runs.'));
+    const {type,item} = selected;
+    let details;
+    if (type === 'run'){
+      const pointName = (end, fallback) => {
+        const device = draft.previewMep.devices.find(entry => entry.id === end?.deviceId);
+        if (device) return deviceLabel(device);
+        if (end?.runId || end?.nodeId) return tr('管线接点','Pipe junction');
+        return fallback;
+      };
+      const from=pointName(item.from,tr('段首','Start of run'));
+      const to=pointName(item.to,tr('段尾','End of run'));
+      details = note(from + ' → ' + to) +
+        note(tr('长度 ', 'Length ') + mm(App.mepNetwork.runLength(item)/1000) + ' m · Ø' + mm(item.diameter) + ' mm') +
+        note(tr('起止标高 ', 'Start and end elevation ') + displayHeight(item.nodes[0].z) + ' → ' + displayHeight(item.nodes.at(-1).z) + ' mm');
+    } else {
+      const room = draft.previewPlan.rooms.find(room => room.id === item.roomId);
+      const terminals = model.ports(item).map(port => {
+        const medium = port.medium === 'cold' ? tr('冷水','Cold water') : tr('热水','Hot water');
+        const height = model.portPosition(item,port.id)?.z;
+        return '<li>' + esc(medium + (Number.isFinite(height) ? ' · ' + displayHeight(height) + ' mm' : '')) + '</li>';
+      }).join('');
+      details = note((room ? (App.core.roomName?.(room.id) ?? room.name) + ' · ' : '') + displayHeight(item.elevation) + ' mm') +
+        (terminals ? '<ul class="mep-note">' + terminals + '</ul>' : '') +
+        note(item.note || tr('该点位依据图上洁具和供水点估算，需现场核对。',
+          'This point is estimated from the modeled fixture and water supply and requires field verification.'));
+    }
+    return mark + note(tr('以下为未保存的只读预览，应用建议后才会写入当前方案。',
+      'This read-only preview is unsaved. Apply the proposal to add it to the current design.')) +
+      fields(field(tr('检查管段或点位','Inspect a run or point'),selectField('id="mepProposalItem"',
+        items.map(entry => [entry.key,entry.label]),selected.key),true)) +
+      '<div class="mep-card">' + details + '</div>' +
+      actions(button(tr('应用建议','Apply proposal'),'apply-proposal','','primary'));
   }
 
   function outputOptions(){
@@ -751,7 +849,19 @@
     const materials = sums?.materials ?? [];
     const ready = App.mepRules?.readiness(mep(), plan(), state());
     const canDownload = canExport() && !isDraft();
+    const pendingRoutes = routePreview()?.value.generatedRunIds.length ?? 0;
+    const pendingCircuits = proposedCircuits()?.circuits.length ?? 0;
+    const comparison = pendingRoutes || pendingCircuits ? '<div class="mep-card" data-severity="warn">' +
+      '<strong>' + esc(tr('画布上的候选方案尚未计入','Visible proposals are excluded')) + '</strong>' +
+      note(tr('未计入 ' + pendingRoutes + ' 段候选管线、' + pendingCircuits + ' 个候选回路。应用建议后才会更新出图与材料表。',
+        pendingRoutes + ' proposed runs and ' + pendingCircuits + ' proposed circuits are excluded until you apply the proposal.')) +
+      actions(pendingRoutes ? button(tr('查看候选详情','Inspect proposed routes'),'open-proposal') :
+        button(tr('查看候选回路','Review proposed circuits'),'focus-proposed-circuits')) + '</div>' : '';
     return '<h3>' + tr('出图与材料表','Drawings and materials') + '</h3>' +
+      note(tr('出图和工程量均使用当前方案已保存的数据。','Drawings and quantities use saved data for the current design.')) +
+      comparison +
+      (App.core.PUBLIC_ACCESS === 'guest'
+        ? note(tr('登录后可下载 CAD 图纸和预览图纸 PNG。','Sign in to download CAD drawings and preview sheet PNGs.')) : '') +
       '<form id="mepOutputForm">' +
       section(tr('图纸','Drawing sheets'),'<div class="mep-list">' + Object.entries(sheetTitles).map(([key,name]) =>
         '<label class="mep-check-label"><input type="checkbox" name="sheet" value="' + key + '"' +
@@ -764,8 +874,9 @@
         button(tr('下载 DWG','Download DWG'),'export-sheet','data-format="dwg" ' + (!canDownload ? 'disabled' : '')) +
         button(tr('预览图纸 PNG','PNG sheet previews'),'export-sheet','data-format="preview" ' + (!canDownload ? 'disabled' : ''))) +
       '</form>' + '<div id="mepOutputFeedback" role="status"></div><div id="mepPreviews"></div>' +
-      section(tr('工程量','Quantities'),note(tr('设备 ', 'Devices ') + mep().devices.length + ' · ' +
-        tr('回路 ', 'Circuits ') + mep().circuits.length + ' · ' + tr('材料 ', 'Material groups ') + materials.length) +
+      section(tr('已保存方案工程量','Saved design quantities'),note(tr('设备 ', 'Devices ') + mep().devices.length + ' · ' +
+        tr('回路 ', 'Circuits ') + mep().circuits.length + ' · ' + tr('管段 ', 'Runs ') + mep().runs.length + ' · ' +
+        tr('材料 ', 'Material groups ') + materials.length) +
         (materials.length ? '<div class="mep-list">' + materials.slice(0,40).map(row =>
           '<div class="mep-card">' + esc(row.name ?? row.label ?? row.key) + ' · ' +
           esc(row.quantity ?? row.qty ?? row.lengthM ?? row.length ?? '') + ' ' + esc(row.unit ?? '') + '</div>').join('') + '</div>' : '') +
@@ -811,6 +922,7 @@
     const room = current?.kind === 'room' && plan().rooms.find(room => room.id === current.id);
     let content;
     if (panelPage === 'output') content = outputOptions();
+    else if (panelPage === 'proposal') content = proposalInspector();
     else if (panelPage === 'site') content = siteOptions();
     else if (device) content = deviceProperties(raw,device);
     else if (run) content = runProperties(run);
@@ -819,12 +931,17 @@
     else {
       const devices = allDevices();
       content = '<h3>' + tr('点位表','Device schedule') + '</h3>' +
-        (devices.length ? '<div class="mep-list">' + devices.map(item => listItem(
-          deviceLabel(item) + (pointLocation(item).room ? ' · '+pointLocation(item).room.name : ''),
-          displayHeight(item.elevation || 0),'mep-device',item.id)).join('') + '</div>' :
+        (devices.length ? '<div class="mep-list">' + devices.map(item => {
+          const room = pointLocation(item).room;
+          const roomName = room && (App.core.roomName?.(room.id) ?? App.store.roomState(room.id).name);
+          return listItem(deviceLabel(item) + (roomName ? ' · '+roomName : ''),
+            displayHeight(item.elevation || 0),'mep-device',item.id);
+        }).join('') + '</div>' :
           note(tr('从左侧选择设备，在平面图放置。','Select a device on the left and place it on the plan.')));
     }
-    $('#mepInspector').innerHTML = (panelPage ? actions(button(tr('返回点位','Back to devices'),'close-page')) : '') + content;
+    const fromOutput = panelPage === 'proposal' && proposalReturnPage === 'output';
+    const returnLabel = fromOutput ? tr('返回出图与材料表','Back to drawings and materials') : tr('返回点位','Back to devices');
+    $('#mepInspector').innerHTML = (panelPage ? actions(button(returnLabel,'close-page')) : '') + content;
   }
 
 
@@ -866,6 +983,7 @@
   function mutate(change){
     if (isDraft()) return false;
     proposal = null;
+    resetProposalInspection();
     try {
       App.store.mutate(() => change(mep()));
       return true;
@@ -1107,7 +1225,7 @@
     const usedIds = new Set(value.runs.flatMap(run=>[run.from?.deviceId,run.to?.deviceId]).filter(id=>devicePatches.has(id)));
     const devices = withEstimate(usedIds);
     const previewMep = {...routeMep,devices,runs:value.runs,nodes:value.nodes,pending:value.pending};
-    return {kind,revision,before,value,circuitDraft,previewPlan,previewMep,estimatedCount:usedIds.size};
+    return {kind,revision,before,value,circuitDraft,previewPlan,previewMep,estimatedCount:usedIds.size,estimatedDeviceIds:[...usedIds]};
   }
 
   function autoPreviewDrawingRoutes(){
@@ -1124,6 +1242,7 @@
   function generate(kind){
     if (!hasPlan() || isDraft() || !App.mepNetwork) return;
     try {
+      resetProposalInspection();
       proposal = calculateProposal(kind);
       if (kind === 'routes'){
         autoPreviewRevision=proposal.revision;
@@ -1161,6 +1280,7 @@
 
   function discardProposal(){
     proposal = null;
+    resetProposalInspection();
     const selected = selection();
     if (selected?.kind === 'mep-circuit' && !circuitById(selected.id)){
       App.store.ui.sel = null;
@@ -1227,8 +1347,10 @@
     const vertex=target.closest('[data-mep-vertex]');
     const issue=target.closest('[data-mep-finding]');
     const handle = vertex ? Number(vertex.dataset.mepVertex) : null;
+    const inspection = !tool && (d?.dataset.mepCandidate ? {type:'device',id:d.dataset.mepDevice} :
+      r?.dataset.mepCandidate ? {type:'run',id:r.dataset.mepRun} : null);
     const drag={kind:'mep',sx:event.clientX,sy:event.clientY,position,moved:false,tool,
-      deviceId:d?.dataset.mepDevice,runId:r?.dataset.mepRun,vertex:handle,
+      deviceId:d?.dataset.mepDevice,runId:r?.dataset.mepRun,vertex:handle,inspection,
       issue:issue ? Number(issue.dataset.mepFinding) : null};
     if (!tool && !d && !r && !issue){
       // Use the floor-plan pan gesture even in MEP mode without selecting furniture.
@@ -1243,7 +1365,7 @@
   function movePointer(drag,position,far){
     drag.position=position;
     drag.moved ||= far;
-    if (!drag.moved || drag.tool || isDraft()) return;
+    if (!drag.moved || drag.tool || drag.inspection || isDraft()) return;
     if (drag.deviceId && !deviceById(drag.deviceId)?.furnitureId){
       const dot=world({x:position.x-drag.offset.x,y:position.y-drag.offset.y});
       dragPreview={...dot,deviceId:drag.deviceId};
@@ -1258,15 +1380,21 @@
     const dragEnd=dragPreview;
     dragPreview=null;
     if (cancel || !active() || !in2d() || isDraft()) { renderOverlay(); return; }
-    const {deviceId,runId,vertex,tool:action,position,issue}=drag;
+    const {deviceId,runId,vertex,tool:action,position,issue,inspection}=drag;
+    if (inspection){
+      if (!drag.moved) openProposalInspector(inspection);
+      return;
+    }
     if (action === 'manual' && !drag.moved){ appendManualPoint(position,deviceId); return; }
     if (catalog.devices[action] && !drag.moved){ placeAt(action,position.x,position.y); return; }
     if (issue !== null){ focusFinding(issue); return; }
     if (deviceId){
+      resetProposalInspection();
       panelPage=null;
       if (dragEnd?.deviceId===deviceId) moveDevice(deviceId,dragEnd.x,dragEnd.y);
       else select('mep-device',deviceId,null,App.core.narrow());
     } else if (runId){
+      resetProposalInspection();
       panelPage=null;
       const run=runById(runId);
       if (dragEnd?.runId===runId && run && vertex!==null) updateRun(run,item=>{
@@ -1327,6 +1455,7 @@
   function enterInstruction(action){
     const next=tool===action ? null : action;
     proposal=null;
+    resetProposalInspection();
     clearTool();
     tool=next;
     App.panel.closeDrawers();
@@ -1415,9 +1544,12 @@
     return '"' + safe.replaceAll('"','""') + '"';
   };
   const csv = rows => '\ufeff' + rows.map(row=>row.map(csvValue).join(',')).join('\r\n');
-  const fileName=(label,extension)=>
-    (App.projects.getActiveProject?.()?.name || plan().name || 'design').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'-') +
-    ' · ' + label + '.' + extension;
+  function fileName(label,extension){
+    const project = App.projects.getActiveProject?.();
+    const scheme = project?.schemes?.find(item => item.id === App.projects.activeSchemeId)?.name;
+    const base = [project?.name || plan().name || 'design',scheme].filter(Boolean).join(' · ');
+    return base.replace(/[<>:"/\\|?*\u0000-\u001f]/g,'-') + ' · ' + label + '.' + extension;
+  }
 
   function exportPointList(){
     const rows = [[tr('点位编号','ID'),tr('名称','Name'),tr('系统','System'),tr('宿主与定位','Host and location'),
@@ -1532,7 +1664,12 @@
       if (canPlace()) enterInstruction(mepKind);
       return;
     }
-    if (mepSelect){ panelPage=null; select(mepSelect,mepId,null,App.core.narrow()); return; }
+    if (mepSelect){
+      resetProposalInspection();
+      panelPage=null;
+      select(mepSelect,mepId,null,App.core.narrow());
+      return;
+    }
     if (!mepAction) return;
     const {run,circuit}=selectedPropertyData();
     switch(mepAction){
@@ -1545,17 +1682,27 @@
       case 'manual': enterInstruction('manual'); break;
       case 'finish-run': finishRun(); break;
       case 'cancel-tool': clearTool();render();break;
+      case 'open-proposal': openProposalInspector();break;
+      case 'focus-proposed-circuits':
+        App.panel.drawer('lib',true);
+        $('#mepCircuitList').querySelector('button')?.focus();
+        break;
       case 'apply-proposal': applyProposal();break;
       case 'discard-proposal': discardProposal();render();break;
       case 'open-connections': openConnections();break;
       case 'open-output':
       case 'open-site':
+        resetProposalInspection();
         panelPage=mepAction==='open-output'?'output':'site';
         App.assistant.chatPane('props');
         App.panel.drawer('panel',true);
         renderInspector();
         break;
-      case 'close-page': panelPage=null;renderInspector();break;
+      case 'close-page':
+        if (panelPage === 'proposal') resetProposalInspection();
+        else panelPage=null;
+        renderInspector();
+        break;
       case 'export-points': exportSheet('dxf');break;
       case 'export-sheet': exportSheet(target.dataset.format,target.closest('form'));break;
       case 'export-csv': exportPointList();break;
@@ -1613,6 +1760,11 @@
   function onInspectorChange(event){
     const field=event.target;
     if (isDraft() || !field.reportValidity()) return;
+    if (field.id === 'mepProposalItem'){
+      const item = proposalItems(routePreview()).find(row => row.key === field.value);
+      if (item) openProposalInspector(item);
+      return;
+    }
     const {device,circuit,run}=selectedPropertyData();
     const entryValue=field.type==='checkbox' ? field.checked :
       field.type==='number' && field.value!=='' ? field.valueAsNumber : field.value;
@@ -1705,9 +1857,8 @@
       else App.view3d?.setLayerVisible('mepRuns',field.checked);
       return;
     }
-    filters[system]=field.checked;
-    if (system!=='findings') App.view3d?.setMepSystem(system,field.checked);
-    renderOverlay();
+    if (system !== 'findings' && App.view3d) App.view3d.setMepSystem(system,field.checked);
+    else sync3DSystem(system,field.checked);
   });
 
   function sync3DSystem(system,visible){
@@ -1722,5 +1873,6 @@
   }
 
   App.mepEditor={active,enterWorkspace,open,close,render,renderOverlay,renderInspector,syncPane,showChecks,routePreview,
-    startPointer,movePointer,endPointer,key,placeAt,moveDevice,select,sync3DSystem,runsVisible:()=>filters.runs};
+    startPointer,movePointer,endPointer,key,placeAt,moveDevice,select,sync3DSystem,runsVisible:()=>filters.runs,
+    systemVisible:system=>filters[system] ?? true};
 })();

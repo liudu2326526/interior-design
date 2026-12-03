@@ -866,14 +866,14 @@
   const rStyleLabel = zh => { const s = R_STYLES.find(x => x[0] === zh); return s ? App.core.tr(s[0], s[1]) : String(zh || ''); };
   const rCamLabel = (key, corner, roomId) => {
     if (key === 'room'){
-      return App.core.tr('房间内景', 'Room interior') + (roomId && App.plan.roomDef(roomId) ? ' · ' + App.core.nm(App.store.roomState(roomId).name) : '');
+      return App.core.tr('房间内景', 'Room interior') + (roomId && App.plan.roomDef(roomId) ? ' · ' + App.core.roomName(roomId) : '');
     }
     const base = R_CAMS.find(c => c[0] === key);
     let s = base ? App.core.tr(base[1], base[2]) : String(key || '');
     if (key === 'corner'){
       const c = R_CORNER_NAMES[(corner || 0) & 3];
       s += ' · ' + App.core.tr(c[0], c[1]);
-      if (roomId && App.plan.roomDef(roomId)) s += ' · ' + App.core.nm(App.store.roomState(roomId).name);
+      if (roomId && App.plan.roomDef(roomId)) s += ' · ' + App.core.roomName(roomId);
     }
     return s;
   };
@@ -932,7 +932,7 @@
     if (id){
       const s = document.createElement('span');
       s.className = 'muted';
-      s.textContent = App.core.tr('房间：', 'Room: ') + App.core.nm(App.store.roomState(id).name);
+      s.textContent = App.core.tr('房间：', 'Room: ') + App.core.roomName(id);
       box.appendChild(s);
     }
     R_CORNER_NAMES.forEach(([zh, en], i) => {

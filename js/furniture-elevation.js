@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const App=globalThis.App;
-  const {tr,esc,nm}=App.core;
+  const {tr,esc,furnitureName,roomName}=App.core;
   const finite=Number.isFinite;
   const number=n=>String(Number(n.toFixed(1)));
   const radians=a=>(a || 0)*Math.PI/180;
@@ -62,12 +62,12 @@
     const angle=radians(f.rot), project=(x,y)=>(x-f.cx)*Math.cos(angle)+(y-f.cy)*Math.sin(angle);
     if (host.poly){
       const xs=host.poly.map(([x,y])=>project(x,y));
-      return {id:host.id,name:App.store.state.rooms[host.id]?.name || host.name,
+      return {id:host.id,name:roomName(host.id),
         left:Math.min(...xs),right:Math.max(...xs),base:0,top:App.windowHeight.bayValues(host).sillHeight};
     }
     const a=radians(host.rot)-angle, center=project(host.cx,host.cy);
     const half=(Math.abs(Math.cos(a))*host.w+Math.abs(Math.sin(a))*host.d)/2;
-    return {id:host.id,name:host.name,left:center-half,right:center+half,...App.placement.elevation(host)};
+    return {id:host.id,name:furnitureName(host),left:center-half,right:center+half,...App.placement.elevation(host)};
   }
 
   function componentParts(f,m){
@@ -83,7 +83,7 @@
 
   // Every silhouette, dimension and datum uses the same scale on both axes.
   function render(f){
-    const m=measure(f), name=nm(f.name);
+    const m=measure(f), name=furnitureName(f);
     const heading=tr('正面图','Front elevation');
     const start='<figure id="furnitureElevation" style="margin:14px 0 4px;padding:10px;border:1px solid var(--line);border-radius:8px;background:#fcfaf7">';
     if (!finite(m.base)) return start+'<figcaption>'+esc(name)+' · '+tr('安装面待确认','Mounting surface unconfirmed')+'</figcaption></figure>';
@@ -110,7 +110,7 @@
       drawing+=level('finish',tr('吊顶完成面','Soffit'),m.finishedCeiling,'#548078','3 2');
 
     if (host){
-      const hostName=nm(host.name);
+      const hostName=host.name;
       drawing+='<g data-elevation-item="'+esc(host.id)+'" stroke="#a6937d"><title>'+esc(hostName)+'</title>'+
         rect(host.left,host.base,host.right,host.top,'#e2d7c7')+'</g>';
       annotations.push({at:y((host.base+host.top)/2),from:x(host.right),label:hostName,color:'#7f6950'});
@@ -181,7 +181,7 @@
       const gap=bodyBottom-host.top;
       const relation=f.placement?.kind==='surface' ? tr('台面放置','On surface') :
         f.placement?.kind==='wall' ? tr('壁挂','Wall-mounted') : tr('独立电视','Independent TV');
-      note='<div data-clearance="'+gap+'">'+relation+' · '+esc(nm(host.name))+' · '+
+      note='<div data-clearance="'+gap+'">'+relation+' · '+esc(host.name)+' · '+
         (gap<0 ? tr('与屏幕穿插 ','Screen overlap ') : tr('屏幕下沿距台面 ','Screen to surface '))+number(Math.abs(gap))+' mm</div>';
     }
     const detail=tr('底部离地 ','Bottom ')+number(m.base)+' mm · '+tr('顶部标高 ','Top ')+number(m.top)+' mm';

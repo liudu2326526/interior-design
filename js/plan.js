@@ -188,7 +188,7 @@
       ids.add(id);
       const room = {
         id,
-        name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : App.core.tr('房间', 'Room') + ' ' + (rooms.length + 1),
+        name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : '房间 ' + (rooms.length + 1),
         poly,
         mat: pickMat(typeof r.mat === 'string' ? r.mat : DEFAULT_ROOM_MAT),
       };

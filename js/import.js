@@ -15,6 +15,28 @@
     roomLayer:'floor', reviewLayer:'floor', reviewVariant:'fixed', reviewBase:null, reviewApplied:false, reviewTimer:0,
     reviewRerun:true, reviewGen:0, reviewLastActiveAt:0};
   const impEls = {};
+  let dialogOpener = null, imageOpener = null, appWasInert = false;
+
+  function canFocus(element){
+    return element instanceof HTMLElement && !element.disabled && !element.closest('[inert]') &&
+      element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible';
+  }
+
+  function restoreFocus(element, fallback){
+    (canFocus(element) ? element : fallback)?.focus({preventScroll:true});
+  }
+
+  function limitTab(event, dialog){
+    const controls = [...dialog.querySelectorAll('button, input, select, textarea, a[href], summary, [tabindex]')]
+      .filter(element => element.tabIndex >= 0 && canFocus(element));
+    const nextEdge = event.shiftKey ? controls.at(-1) : controls[0];
+    const lastEdge = event.shiftKey ? controls[0] : controls.at(-1);
+    const active = document.activeElement;
+    if (controls.includes(active) && active !== lastEdge) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    (nextEdge || dialog).focus();
+  }
 
   const impSize = n => n >= 1048576 ? (n/1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n/1024) + ' KB' : n + ' B';
   const impProjectReview = () => Boolean(impState.result && impState.reviewMode === 'project' && typeof impState.onApply !== 'function');
@@ -38,10 +60,17 @@
   }
 
   function impShowDialog(view){
+    if (!impEls.wrap.classList.contains('on')){
+      dialogOpener = document.activeElement;
+      const editor = document.querySelector('.app');
+      appWasInert = editor.inert;
+      editor.inert = true;
+    }
     impShow(view);
     impEls.wrap.classList.add('on');
     impEls.wrap.setAttribute('aria-hidden', 'false');
     impRelang();
+    (view === 'pick' ? impEls.drop : impEls.close).focus({preventScroll:true});
   }
 
   function impErrShow(msg){
@@ -118,13 +147,18 @@
   }
 
   function impClose(){
-    if (impState.applying || impState.submission?.jobId) return;
+    if (!impEls.wrap.classList.contains('on') || impState.applying || impState.submission?.jobId) return;
     if (impState.submission) impAbort();
-    impViewClose();
+    impViewClose(false);
     impState.files = []; impState.result = impState.onApply = impState.retryId = null;
     impReviewReset();
     impEls.wrap.classList.remove('on');
     impEls.wrap.setAttribute('aria-hidden', 'true');
+    document.querySelector('.app').inert = appWasInert;
+    const visibleMenu = document.querySelector('#fileActions')?.closest('details')?.querySelector('summary');
+    const fallback = canFocus(visibleMenu) && dialogOpener?.closest('#fileActions') ? visibleMenu : App.core.$('#projectToggle');
+    restoreFocus(dialogOpener, fallback);
+    dialogOpener = null;
   }
 
   function impAbort(){
@@ -264,6 +298,7 @@
     impState.onApply = onApply;
     impState.review = null;
     impState.reviewJobId = typeof meta.jobId === 'string' ? meta.jobId : null;
+    impState.reviewArchive = meta.archivedReview || null;
     impState.reviewState = typeof meta.reviewState === 'string' ? meta.reviewState : null;
     impState.reviewMode = meta.mode === 'project' ? 'project' : 'preview';
     impState.reviewRowId = typeof meta.rowId === 'string' ? meta.rowId : null;
@@ -294,7 +329,7 @@
 
   function impReviewReset(){
     impReviewStop();
-    impState.review = null; impState.reviewJobId = null; impState.reviewState = null;
+    impState.review = null; impState.reviewJobId = null; impState.reviewState = null; impState.reviewArchive = null;
     impState.reviewMode = 'preview'; impState.reviewRowId = impState.reviewSceneKey = null;
     impState.reviewVariant = 'fixed'; impState.reviewBase = null; impState.reviewApplied = false;
     impState.reviewRerun = true; impState.reviewLastActiveAt = 0;
@@ -819,7 +854,9 @@
   function impViewOpen(){
     if (!impState.result) return;
     const els = impViewEls();
-    if (!els.wrap) return;
+    if (!els.wrap || impView.open) return;
+    imageOpener = document.activeElement;
+    impEls.wrap.inert = true;
     impView.open = true;
     els.wrap.classList.add('on');
     els.wrap.setAttribute('aria-hidden', 'false');
@@ -828,7 +865,8 @@
     App.core.$('#impViewClose')?.focus?.({preventScroll:true});
   }
 
-  function impViewClose(){
+  function impViewClose(returnFocus = true){
+    if (!impView.open) return;
     const els = impViewEls();
     impView.open = false;
     impView.pointers.clear();
@@ -837,6 +875,9 @@
     els.wrap.classList.remove('on');
     els.wrap.setAttribute('aria-hidden', 'true');
     els.wrap.querySelector('#impViewStage')?.classList.remove('grabbing');
+    impEls.wrap.inert = false;
+    if (returnFocus !== false) restoreFocus(imageOpener, impEls.close);
+    imageOpener = null;
   }
 
   function impRenderWindowChecks(){
@@ -1177,6 +1218,16 @@
     if (waiting){
       head.classList.add('imp-review-pending');
       head.textContent = pendingText();
+    } else if (impState.reviewArchive){
+      const {state, count} = impState.reviewArchive;
+      head.textContent = state === 'differ' && count > 0
+        ? tr(`备份保留的原图校验 · 复核留下 ${count} 项待核`, `Archived source validation · ${count} existing review findings`)
+        : tr('备份保留的原图校验', 'Archived source validation');
+      const archiveNote = document.createElement('p');
+      archiveNote.className = 'imp-review-summary';
+      archiveNote.textContent = tr('备份包含底稿和原图校验摘要。上传文件和识别任务需在原项目中查看。',
+        'This backup includes the baseline and source-validation summary. Open the original project to see uploaded drawings and past tasks.');
+      head.append(archiveNote);
     } else if (unavailable){
       head.textContent = tr('复核报告暂不可用，当前显示项目底稿', 'Review unavailable. Showing the project baseline.');
     } else if (now === 'match'){
@@ -1331,11 +1382,11 @@
 
   function impRenderRoomReview(data){
     const {plan, ceiling} = data, furniture = impFloorFurniture(data);
-    const {tr, esc, nm} = App.core;
+    const {tr, esc, roomName, furnitureName} = App.core;
     const select = App.core.$('#impRoomReview'), drawing = App.core.$('#impRoomDrawing');
     const controls = App.core.$('#impRoomLayer'), details = App.core.$('#impRoomCeiling');
     const previous = select.value;
-    select.replaceChildren(...plan.rooms.map(room => new Option(nm(room.name), room.id)));
+    select.replaceChildren(...plan.rooms.map(room => new Option(roomName(room), room.id)));
     if (plan.rooms.some(room => room.id === previous)) select.value = previous;
     App.core.$('#impRoomReviewLabel').textContent = tr('查看房间布置', 'Inspect the room layout');
     controls.hidden = !ceiling;
@@ -1354,7 +1405,7 @@
         return;
       }
       const layout = furniture.filter(f => App.assistant.pointInPoly(f.cx, f.cy, outline)).map(App.geom.normalizeFurn).filter(Boolean);
-      const paint = f => `<g transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})"><title>${esc(nm(f.name))}</title>${App.draw2d.furnitureShape(f)}</g>`;
+      const paint = f => `<g transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})"><title>${esc(furnitureName(f))}</title>${App.draw2d.furnitureShape(f)}</g>`;
       drawing.innerHTML = floor + layout.filter(f => f.type === 'rug').map(paint).join('') +
         layout.filter(f => f.type !== 'rug').map(paint).join('');
     };
@@ -1395,7 +1446,7 @@
     impEls.rooms.innerHTML = '';
     p.rooms.forEach(r => {
       const li = document.createElement('li');
-      const nmEl = document.createElement('span'); nmEl.textContent = App.core.nm(r.name);
+      const nmEl = document.createElement('span'); nmEl.textContent = App.core.roomName(r);
       const ar = document.createElement('small'); ar.textContent = App.geom.fmt(App.geom.roomArea(r)) + ' m²';
       li.append(nmEl, ar);
       impEls.rooms.appendChild(li);
@@ -1498,7 +1549,6 @@
     impEls.cancelApply.onclick = impClose;
     impEls.close.onclick = impClose;
     impEls.apply.onclick = impApplyPlan;
-    document.addEventListener('keydown', e => { if (e.key === 'Escape' && impEls.wrap.classList.contains('on')) impClose(); });
     // 复核大图：关闭 / 缩放控件 / 滚轮 / 拖动 / 双指 / 双击适应
     const viewStage = App.core.$('#impViewStage');
     App.core.$('#impViewClose').onclick = impViewClose;
@@ -1543,9 +1593,20 @@
     viewStage.addEventListener('dblclick', () => impViewFit());
     addEventListener('resize', () => { if (impView.open) impViewFit(); });
     document.addEventListener('keydown', e => {
+      if (!impEls.wrap.classList.contains('on')) return;
+      if (e.key === 'Tab'){
+        limitTab(e, App.core.$(impView.open ? '#impView' : '#impDlg'));
+        return;
+      }
+      if (e.key === 'Escape'){
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (impView.open) impViewClose();
+        else impClose();
+        return;
+      }
       if (!impView.open) return;
-      if (e.key === 'Escape'){ e.preventDefault(); e.stopImmediatePropagation(); impViewClose(); }
-      else if (e.key === '+' || e.key === '='){ e.preventDefault(); impViewZoomCenter(1.2); }
+      if (e.key === '+' || e.key === '='){ e.preventDefault(); impViewZoomCenter(1.2); }
       else if (e.key === '-' || e.key === '_'){ e.preventDefault(); impViewZoomCenter(1 / 1.2); }
       else if (e.key === '0'){ e.preventDefault(); impViewFit(); }
     }, true);
