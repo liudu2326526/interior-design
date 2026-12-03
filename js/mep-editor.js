@@ -114,6 +114,7 @@
 
   function initializeMode(){
     App.io.setWorkspaceMode('mep');
+    if (App.store.ui.sel?.kind === 'furn') App.store.ui.sel = null;
     App.interact.setTool('select');
     App.assistant.chatPane('props');
     if (App.core.narrow()) App.panel.drawer('lib', true);
@@ -168,8 +169,11 @@
       $('#tip').textContent = in2d()
         ? tr('选择设备后点击放置 · 拖动点位调整 · 滚轮缩放 · T 查看 3D',
           'Choose a device and place it · drag to reposition · scroll to zoom · T for 3D')
-        : tr('打开「管线」并调节透明度查看路径 · 按系统筛选 · T 返回平面编辑',
-          'Show pipes and adjust transparency to inspect routing · filter by system · T returns to plan editing');
+        : mep().runs.length
+          ? tr('在「图层」打开「管线」并调节透明度查看路径 · T 返回平面编辑',
+            'Show runs in Layers and adjust transparency to inspect routing · T returns to plan editing')
+          : tr('当前方案尚无管线 · 点击「生成管线」进入平面预览',
+            'No runs in this design yet · Generate runs to preview them on the plan');
       $('#mepDeviceSearch').placeholder = tr('搜索水电设备','Search MEP devices');
       $('#mepDeviceSearch').setAttribute('aria-label', $('#mepDeviceSearch').placeholder);
       App.importer.renderMepSource($('#mepDraftSource'), mep(), state().mepMeta, true);
@@ -211,23 +215,39 @@
   function proposalActions(){
     if (!proposal) return '';
     const p = proposal.value;
-    const text = proposal.kind === 'circuits'
+    const routes = proposal.kind === 'routes';
+    const generatedCount = p.generatedRunIds?.length ?? 0;
+    const empty = routes && !generatedCount;
+    const reasons = [...new Set((p.findings || []).map(item => item.message || item.title).filter(Boolean))];
+    const missingCircuits = empty && !mep().circuits.length &&
+      allDevices().some(device => ['power','lighting','weak'].includes(device.system) && !['panel','weakPanel'].includes(device.kind));
+    if (missingCircuits) reasons.unshift(tr('电气点位尚未分配回路。请先查看回路建议。',
+      'Electrical points have no circuits yet. Review circuit suggestions first.'));
+    const text = !routes
       ? tr('建议 ' + p.circuits.length + ' 个回路，当前 ' + mep().circuits.length + ' 个。点选可查看每个回路的成员和依据。',
         p.circuits.length + ' proposed circuits, ' + mep().circuits.length + ' current. Select a circuit to review its devices and rationale.')
-      : tr('建议 ' + p.runs.length + ' 段管线，当前 ' + mep().runs.length + ' 段。虚线显示预览。',
-        p.runs.length + ' proposed runs, ' + mep().runs.length + ' current. Dashed lines show the preview.');
+      : empty
+        ? tr('这次未生成新的管段。', 'No new runs were generated.')
+        : tr('生成 ' + generatedCount + ' 段候选管线，应用后共 ' + p.runs.length + ' 段。平面图用虚线显示候选管段。',
+          generatedCount + ' proposed runs, ' + p.runs.length + ' total after applying. Proposed runs are dashed on the plan.');
+    let nextAction = empty
+      ? (reasons.length || !mep().runs.length ? button(tr('查看现场条件','View site conditions'), 'open-site', '', 'primary') : '')
+      : button(tr('应用建议','Apply proposal'), 'apply-proposal', 'id="mepApplyProposal"', 'primary');
+    if (missingCircuits) nextAction = button(tr('查看回路建议','View circuit suggestions'), 'suggest', '', 'primary');
     return '<div class="mep-card" role="status">' + note(text) +
-      ((p.findings?.length ?? 0) ? note(p.findings.map(item => item.message || item.title).filter(Boolean).slice(0,4).join(' · ')) : '') +
-      actions(button(tr('应用建议','Apply proposal'), 'apply-proposal', 'id="mepApplyProposal"', 'primary') +
-        button(tr('取消','Cancel'), 'discard-proposal')) + '</div>';
+      (reasons.length ? '<ul class="mep-note">' + reasons.map(reason=>'<li>' + esc(reason) + '</li>').join('') + '</ul>' : '') +
+      actions(nextAction + button(tr('取消','Cancel'), 'discard-proposal')) + '</div>';
   }
 
   function renderCommands(){
     const readonly = isDraft() || App.view3d?.walking();
     const manualDisabled = !in2d() || readonly;
     const manualActive = tool === 'manual';
+    const routeHelp = !readonly && !mep().runs.length && mep().devices.length && proposal?.kind !== 'routes';
     $('#mepCommands').innerHTML = '<h4>' + tr('设计操作','Design actions') + '</h4>' +
       (hasPlan() ? '' : note(tr('先导入户型或打开示例，才能放置设备。', 'Import a plan or open the sample to place devices.'))) +
+      (routeHelp ? note(tr('当前还没有保存管线。点击「生成管线」预览可连的管段。配电箱、给水入口和排水立管按现场位置补录。',
+        'No runs are saved. Generate runs to preview possible routes. Add the panel, water inlet and drain stack based on their on-site locations.')) : '') +
       actions(button(tr('回路建议','Suggest circuits'), 'suggest', 'id="mepSuggestCircuits" ' + (readonly ? 'disabled' : '')) +
         button(tr('生成管线','Generate runs'), 'route', 'id="mepGenerateRoutes" ' + (readonly ? 'disabled' : '')) +
         button(tr(...manualLabel), 'manual', 'id="mepDrawRun" ' + (manualDisabled ? 'disabled' : ''), manualActive ? 'on' : '')) +
@@ -362,7 +382,8 @@
     const devices = proposal?.kind === 'circuits' && !preview
       ? model.projectedDevices({...data,devices:proposal.value.devices}, snapshot.plan, snapshot.state)
       : model.projectedDevices(data,snapshot.plan,snapshot.state);
-    const runs = proposal?.kind === 'routes' && !preview ? proposal.value.runs : data.runs;
+    const candidateIds = new Set(proposal?.kind === 'routes' && !preview ? proposal.value.generatedRunIds : []);
+    const runs = candidateIds.size ? proposal.value.runs : data.runs;
     const overlay = [];
     if (changedBase){
       for (const room of snapshot.plan.rooms){
@@ -384,7 +405,7 @@
     }
     if (filters.runs){
       overlay.push(...runs.filter(run => filters[runSystem(run.system)]).map(run =>
-        runMarkup(run,scale,Boolean(preview || proposal?.kind === 'routes'))));
+        runMarkup(run,scale,Boolean(preview || candidateIds.has(run.id)))));
     }
     overlay.push(...devices.filter(device => filters[runSystem(device.system)]).map(device => {
       if (dragPreview?.deviceId === device.id) device = {...device,...dragPreview};
@@ -954,13 +975,19 @@
       toast(tr('已确认该管段的路径。','Run geometry reviewed.'));
   }
 
-  function generate(kind){
+  async function generate(kind){
     if (!hasPlan() || isDraft()) return;
     const network = App.mepNetwork;
     if (!network) return;
-    const before = App.store.snap();
     try {
+      if (kind === 'routes' && !in2d()){
+        const scene = App.projects.activeSceneKey;
+        await App.io.setView('2d');
+        if (!in2d() || !active() || scene !== App.projects.activeSceneKey || isDraft()) return;
+      }
+      const before = App.store.snap();
       const value = kind === 'circuits' ? network.suggestCircuits(mep(),plan(),state()) : network.generateRoutes(mep(),plan(),state());
+      if (value.generatedRunIds?.length) filters.runs = true;
       proposal = {kind,before,value};
       clearTool();
       render();
@@ -970,6 +997,7 @@
   function applyProposal(){
     const p = proposal;
     if (!p || p.before !== App.store.snap() || isDraft()) return;
+    if (p.kind === 'routes' && !p.value.generatedRunIds.length) return;
     mutate(data => {
       if (p.kind === 'circuits'){
         data.devices=p.value.devices;

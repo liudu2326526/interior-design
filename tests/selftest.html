@@ -1529,6 +1529,83 @@ async function main(){
     return '混合编辑整批拒绝，预览无写入，点位移动、撤销、重做、存储往返通过';
   });
 
+  await check('workspace.specialistFurnitureAndLighting', async () => {
+    const w = win(), S = studio(), doc = w.document;
+    const {store,io,ceilingEditor,mepEditor,view3d} = w.App;
+    assert(view3d?.lightingDiagnostics, '3D 照明模块未加载');
+    const before = store.snap(), layersOn = store.ui.layers.furn;
+    const undo = [...store.undoStack], redo = [...store.redoStack];
+    const click = selector => doc.querySelector(selector).click();
+    const selector = id => '#plan [data-fid="' + id + '"]';
+    const plan = dimensionFixture(S.getPlan());
+    try {
+      store.ui.layers.furn = true;
+      assert(S.applyPlan(plan, {freshState:true,clearFurniture:true,furniture:[
+        {type:'sofa',cx:1300,cy:3200,w:1550,d:750,rot:0},
+        {type:'component',name:'楼梯构件',cx:4300,cy:1150,w:600,d:500,rot:0,
+          parts:[{shape:'box',x:0,z:0,w:1,d:1,y:0,h:600}]},
+        {type:'downlight',cx:1500,cy:1900,w:90,d:90,rot:0,ceiling:{roomId:'west'}},
+      ]}).ok, '视图测试底图未载入');
+      const [ordinary, stairs, lamp] = ['sofa','component','downlight']
+        .map(type => S.getState().furniture.find(item => item.type === type)?.id);
+      assert(ordinary && stairs && lamp, '视图测试家具未成功导入');
+      const result = S.applyOps([{op:'editScene',changes:[{
+        action:'add',path:['state','mep','runs','-'],value:{
+          id:'visibility-pipe',kind:'pipeCold',system:'supplyCold',diameter:20,source:'user',pending:true,
+          nodes:[{x:800,y:1200,z:2000},{x:1400,y:1200,z:2000}],
+        },
+      }]}]);
+      assert(result.applied === 1, '视图测试管段未添加');
+      const unchanged = JSON.stringify(S.projectJSON());
+      const shown = ids => ids.every(id => doc.querySelector(selector(id)));
+      assert(shown([ordinary,stairs,lamp]), '布局没有显示已有家具、构件及顶装灯');
+
+      click('#layers [data-layer="furn"]');
+      await ceilingEditor.open('west');
+      assert(shown([stairs,lamp]) && !shown([ordinary]), '天花 2D 隐藏了构件/顶装灯，或仍显示普通家具');
+      await io.setView('3d');
+      let views = view3d.xrayDiagnostics();
+      assert(views.visibleFurniture.includes(stairs) && !views.visibleFurniture.includes(ordinary) &&
+        views.visibleMountedFixtures.includes(lamp), '天花 3D 可见性与 2D 不一致');
+      click('#toggles3d [data-t="night"]');
+      assert(view3d.lightingDiagnostics().assigned.some(site => site.fixtureId === lamp && site.intensity > 0),
+        '隐藏普通家具后，夜景未分配天花灯具光源');
+      click('#toggles3d [data-t="night"]');
+      await io.setView('2d');
+
+      await mepEditor.open();
+      assert(shown([stairs]) && !shown([ordinary]) && !shown([lamp]), '水电 2D 家具或顶装模型未正确过滤');
+      assert(doc.querySelector('#gMep [data-mep-device]'), '水电 2D 误隐藏了灯具关联点位');
+      click('#mepGenerateRoutes');
+      const routeStatus = doc.querySelector('#mepCommands [role="status"]');
+      assert(routeStatus?.querySelector('[data-mep-action="suggest"]') && !routeStatus.querySelector('#mepApplyProposal') &&
+        doc.querySelector('#gMep [data-mep-run="visibility-pipe"]'), '空管线预览未引导查看回路或隐藏了原管段');
+      click('#mepCommands [data-mep-action="discard-proposal"]');
+      await io.setView('3d');
+      views = view3d.xrayDiagnostics();
+      assert(views.visibleFurniture.includes(stairs) && !views.visibleFurniture.includes(ordinary) &&
+        views.visibleMountedFixtures.length === 0, '水电 3D 家具或顶装模型未正确过滤');
+      assert(views.groups.some(g => g.system === 'supplyCold' && g.runsVisible), '水电 3D 未显示已有给水管段');
+      await io.setView('2d');
+      mepEditor.close();
+      assert(!store.ui.layers.furn && !shown([ordinary]), '离开专项模式后改变了布局的家具显示偏好');
+      click('#layers [data-layer="furn"]');
+      assert(shown([ordinary,stairs,lamp]) && JSON.stringify(S.projectJSON()) === unchanged, '模式切换改变了布局或项目数据');
+    } finally {
+      if (view3d.lightingDiagnostics().night) click('#toggles3d [data-t="night"]');
+      if (S.is3D()) await io.setView('2d');
+      ceilingEditor.close();
+      mepEditor.close();
+      store.ui.layers.furn = layersOn;
+      store.restore(before);
+      store.ui.sel = null;
+      store.undoStack.splice(0,Infinity,...undo);
+      store.redoStack.splice(0,Infinity,...redo);
+      store.afterHistory();
+    }
+    return '专项视图过滤普通家具，保留建筑构件、天花光源与水电管段';
+  });
+
   await check('mep.transparencyAndModuleVisibility', async () => {
     const w = win(), S = studio(), doc = w.document;
     assert(await waitFor(() => w.App.view3d?.xrayDiagnostics, 9000), '3D 透视模块未加载');

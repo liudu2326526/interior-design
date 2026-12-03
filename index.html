@@ -896,7 +896,8 @@ aside.right.chattab{display:flex;flex-direction:column;overflow:hidden}
 }
 body.mep-edit #lib,body.mep-edit #lib3d,body.mep-edit #tools,body.mep-edit #fab,
 body.mep-edit #panel{display:none}
-body.mep-edit #gFurn{opacity:.42}
+body:is(.mep-edit,.ceiling-edit) #gFurn{pointer-events:none}
+body:is(.mep-edit,.ceiling-edit) #layers [data-layer="furn"]{display:none}
 body.mep-edit #gLabels{opacity:.72}
 body.mep-edit #gDims [data-dim-mark]{pointer-events:none}
 body.mep-draw #plan{cursor:crosshair}
@@ -946,7 +947,6 @@ body.ceiling-edit #ceilingLibrary{display:block}
 body.ceiling-edit #tools,body.ceiling-edit #fab,body.ceiling-edit #gSel{display:none}
 body.ceiling-edit #gSel.has-ceiling-item{display:inline}
 body.ceiling-edit #fab.has-ceiling-item{display:flex}
-body.ceiling-edit #gFurn{opacity:.25;pointer-events:none}
 body.ceiling-edit #gRooms{opacity:.44}
 body.ceiling-edit #gLabels{opacity:.7}
 body.ceiling-edit #gDims{pointer-events:none}
@@ -1688,10 +1688,10 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/open-furniture-catalog-data.js?v=10"></script>
 <script src="./js/open-furniture-models.js?v=5"></script>
 <script src="./js/furniture-height.js?v=2"></script>
-<script src="./js/geom.js?v=12"></script>
+<script src="./js/geom.js?v=13"></script>
 <script src="./js/custom-furniture.js?v=3"></script>
 <script src="./js/dimension-geometry.js"></script>
-<script src="./js/dimensions.js?v=4"></script>
+<script src="./js/dimensions.js?v=5"></script>
 <script src="./js/ceiling-model.js?v=7"></script>
 <script src="./js/ceiling-furniture.js?v=5"></script>
 <script src="./js/furniture-surface-rules.js?v=1"></script>
@@ -1701,16 +1701,16 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/mep-catalog.js"></script>
 <script src="./js/mep-placement.js?v=2"></script>
 <script src="./js/mep-model.js?v=2"></script>
-<script src="./js/mep-network.js?v=2"></script>
+<script src="./js/mep-network.js?v=3"></script>
 <script src="./js/mep-rules.js"></script>
 <script src="./js/store.js?v=10"></script>
 <script src="./js/dimension-calibration.js?v=6"></script>
-<script src="./js/draw2d.js?v=16"></script>
+<script src="./js/draw2d.js?v=17"></script>
 <script src="./js/furniture-elevation.js?v=1"></script>
 <script src="./js/furniture-placement-ui.js?v=4"></script>
 <script src="./js/wall-design.js?v=2"></script>
 <script src="./js/panel.js?v=20"></script>
-<script src="./js/interact.js?v=26"></script>
+<script src="./js/interact.js?v=27"></script>
 <script src="./js/ceiling-editor.js?v=11"></script>
 <script src="./js/io.js?v=19"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
@@ -1722,7 +1722,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/projects.js?v=17"></script>
 <script src="./js/tour.js?v=4"></script>
 <script src="./js/view3d-models.js?v=7"></script>
-<script src="./js/view3d.js?v=27"></script>
-<script src="./js/mep-editor.js?v=5"></script>
+<script src="./js/view3d.js?v=29"></script>
+<script src="./js/mep-editor.js?v=8"></script>
 </body>
 </html>

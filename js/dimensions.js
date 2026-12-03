@@ -266,9 +266,9 @@
         s += dimensionRow(axis, spans[axis], selected, gap, 'dim-selection', {text,
           caption:nm(App.store.roomState(sel.id).name) + ' · ' + tr('当前截面', 'Current section')});
       }
-    } else if (sel?.kind === 'furn' && App.store.ui.layers.furn){
+    } else if (sel?.kind === 'furn'){
       const item = App.store.getF(sel.id);
-      if (item){
+      if (App.draw2d.furnitureSelectionVisible(item)){
         const {hw, hh} = App.geom.aabb(item);
         const actual = format(item.w) + ' × ' + format(item.d) + ' mm';
         const rotated = Math.abs(item.rot % 90) > 1e-6;

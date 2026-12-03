@@ -81,12 +81,24 @@
       <svg x="${x}" y="${y}" width="${w}" height="${d}" viewBox="${-model.w/2} ${-model.d/2} ${model.w} ${model.d}"
         preserveAspectRatio="none" overflow="hidden">${symbol}</svg>`;
   }
+  function furnitureVisible(item){
+    if (!item) return false;
+    const {mode, layers, ceilingPreview} = App.store.ui;
+    if (App.ceilingFurniture.is(item)){
+      return !ceilingPreview && (mode === 'ceiling' || (mode === 'plan' && layers.furn));
+    }
+    return mode === 'plan' ? layers.furn : App.geom.isStructuralFurniture(item);
+  }
+  function furnitureSelectionVisible(item){
+    if (!furnitureVisible(item)) return false;
+    if (App.store.ui.mode === 'plan') return true;
+    return App.ceilingFurniture.is(item) && App.ceilingEditor.context()?.tool === 'select';
+  }
   function renderFurn(){
-    const regular=[], mounted=[], items=App.store.state.furniture;
+    const regular=[], mounted=[], items=App.store.state.furniture.filter(furnitureVisible);
     const supports=items.map((item,index)=>({item,index})).filter(({item})=>App.placement.isSurface(item));
     for (const [index,f] of items.entries()){
-      const top = App.ceilingFurniture?.is(f);
-      if (top && App.store.ui.ceilingPreview) continue;
+      const top = App.ceilingFurniture.is(f);
       const name = App.core.nm(f.name);
       const fs = Math.max(80, Math.min(170, Math.min(f.w,f.d)*.2));
       const angle = f.rot * Math.PI / 180;
@@ -114,7 +126,6 @@
         regular.push({id:f.id,markup,order,hostId:f.placement?.surface === 'top' ? f.placement.hostId : undefined});
       }
     }
-    const visible=App.store.ui.layers.furn?'inline':'none';
     const floor=App.core.$('#gFurn'),ceiling=App.core.$('#gMountedFurniture');
     // Keep the plan's draw order, with supported objects above their host.
     regular.sort((a,b)=>a.order-b.order);
@@ -126,8 +137,8 @@
       ordered.push(item.markup);
     }
     regular.forEach(draw);
-    floor.setAttribute('display',visible);floor.innerHTML=ordered.join('');
-    ceiling.setAttribute('display',visible);ceiling.innerHTML=mounted.join('');
+    floor.innerHTML=ordered.join('');
+    ceiling.innerHTML=mounted.join('');
     mountedScale=App.store.view.s;
   }
 
@@ -274,14 +285,16 @@
 
   function renderSel(){
     const k = 1/App.store.view.s; let s = '';
+    let mountedSelection = false;
     if (App.store.ui.sel?.kind === 'furn'){
       const f = App.store.getF(App.store.ui.sel.id);
-      if (f){
+      if (furnitureSelectionVisible(f)){
+        mountedSelection = App.ceilingFurniture.is(f);
         // 触屏上手柄更大、离家具更远，并各带一圈透明的大热区
         const p = 5*k, A = 'stroke="#b5653a" vector-effect="non-scaling-stroke"', hs = App.core.COARSE ? 1.7 : 1, ro = (App.core.COARSE ? 40 : 26)*k, hit = (App.core.COARSE ? 24 : 11)*k;
         const cornerX = f.w/2+p, cornerY = f.d/2+p;
         // Keep the larger resize target off small ceiling symbols so their centres still drag the item.
-        const resizeOffset = App.ceilingFurniture?.is(f) ? hit - p : 0;
+        const resizeOffset = mountedSelection ? hit - p : 0;
         const sx = cornerX+resizeOffset, sy = cornerY+resizeOffset;
         s += `<g transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})">
         <rect x="${-f.w/2-p}" y="${-f.d/2-p}" width="${f.w+2*p}" height="${f.d+2*p}" fill="none" ${A} stroke-width="1.5" stroke-dasharray="5 3" pointer-events="none"/>
@@ -307,10 +320,8 @@
       if (w) s += App.plan.wallFootprints(w, App.plan.wallOpeningRectangles(App.store.PLAN)).map(piece =>
         wallShape(piece, 'fill="none" stroke="#b5653a" stroke-width="2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke" pointer-events="none"')).join('');
     }
-    const selection=App.core.$('#gSel'), selected=App.store.ui.sel;
-    const showMounted=selected?.kind==='furn'&&App.ceilingFurniture?.is(App.store.getF(selected.id))&&
-      !App.store.ui.ceilingPreview && App.store.ui.layers.furn && (!App.ceilingEditor.active() || App.ceilingEditor.context()?.tool==='select');
-    selection.classList.toggle('has-ceiling-item',Boolean(showMounted));
+    const selection=App.core.$('#gSel');
+    selection.classList.toggle('has-ceiling-item',mountedSelection);
     selection.innerHTML = s;
     App.dimensions.renderSelection();
   }
@@ -369,7 +380,8 @@
   App.core.$('#brandEdit').onblur = () => endRename(true);
 
   Object.assign(App.draw2d, {
-    curveBandPath, roomShape, wallShape, furnitureShape, renderFurn, resizeMountedSymbols, renderOpenings, renderDims,
+    curveBandPath, roomShape, wallShape, furnitureShape, furnitureVisible, furnitureSelectionVisible,
+    renderFurn, resizeMountedSymbols, renderOpenings, renderDims,
     renderMeasure, renderSel, renderAll, fitLabel, wallPaint, openingsMarkup,
   });
 })();

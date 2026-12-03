@@ -636,10 +636,12 @@
   function generateRoutes(mep,plan,state={}){
     const devices=devicesIn(mep,plan,state);
     const byId=new Map(devices.map(d=>[d.id,d]));
-    const manual=(mep.runs || []).filter(r=>r.source==='user');
+    const evidence=state.mepMeta?.source==='drawing' && Array.isArray(state.mepMeta.evidence) ? state.mepMeta.evidence : [];
+    const drawingIds=new Set(evidence.map(item=>item?.objectId));
+    const retained=(mep.runs || []).filter(r=>r.source==='user'||drawingIds.has(r.id));
     const previousPending=new Map((mep.pending || []).filter(p=>p.id.startsWith('route-')).map(p=>[p.id,p]));
     const pending=new Map((mep.pending || []).filter(p=>!p.id.startsWith('route-')).map(p=>[p.id,p]));
-    const g=geometry(plan,state,{...mep,runs:[...manual]});
+    const g=geometry(plan,state,{...mep,runs:[...retained]});
     const paths=[],findings=[];
     function issue(message,{kind='site',code='I-ROUTE-PENDING',at,deviceIds=[],geometryKey='',permanent=false}={}){
       const p=at ? [Math.round(at.x),Math.round(at.y)] : undefined;
@@ -660,8 +662,8 @@
       if(!at || ![at.x,at.y,at.z].every(Number.isFinite)) return null;
       return {d,port,at,ref:{deviceId:d.id,portId:port.id},wall:d.placement?.kind==='wall'?d.placement.hostId:undefined};
     }
-    function coveredManual(from,to,system,circuitId){
-      const scoped=manual.filter(r=>r.system===system&&r.circuitId===circuitId&&!r.stale&&!r.pending);
+    function coveredRun(from,to,system,circuitId){
+      const scoped=retained.filter(r=>r.system===system&&r.circuitId===circuitId&&!r.stale&&!r.pending);
       if(!scoped.length) return false;
       const refKey=ref=>ref?.deviceId ? ref.deviceId+':'+(ref.portId || '') : ref?.nodeId;
       const first=refKey(from.ref),last=refKey(to.ref);
@@ -683,9 +685,9 @@
       }
       return false;
     }
-    function connect(from,to,{system,kind,mode,diameter,terminalDiameter,material,circuit,conductors=[],outerDiameter,signal}){
+    function connect(from,to,{system,kind,mode,diameter,terminalDiameter,material,circuit,conductors=[],outerDiameter,signal,pending:needsFeed=false}){
       if(!from||!to) return false;
-      if(coveredManual(from,to,system,circuit?.id)) return true;
+      if(coveredRun(from,to,system,circuit?.id)) return true;
       const deviceIds=[from.d.id,to.d.id];
       const args={plan,state,mep,geometry:g,system,mode,diameter:outerDiameter || diameter,nominalDiameter:diameter,
         fromWall:from.wall,toWall:to.wall};
@@ -706,7 +708,7 @@
         return false;
       }
       if(route.fallback) findings.push({code:'E-CEILING-VOID',severity:'warn',message:'吊顶条件不足，已生成替代走法供复核',objectIds:deviceIds,at:[to.at.x,to.at.y]});
-      let deferred=Boolean(from.d.pending||to.d.pending);
+      let deferred=Boolean(needsFeed||from.d.pending||to.d.pending);
       const geometryKey=route.nodes.map(pointKey).join('|');
       for(const candidate of route.pending){
         if(candidate.severity==='warn'){
@@ -756,9 +758,8 @@
       if(!root){
         issue(circuit.kind==='weak'?'缺少已定位的弱电箱':'缺少已定位的户内配电箱',
           {kind:'panel',at:members[0],deviceIds:memberIds,permanent:true});
-        continue;
-      }
-      if(panel.pending) issue('配电箱位置和接线端口待现场确认',{kind:'panel',at:root.at,deviceIds:[panel.id],permanent:true});
+        if(system!=='lighting') continue;
+      } else if(panel.pending) issue('配电箱位置和接线端口待现场确认',{kind:'panel',at:root.at,deviceIds:[panel.id],permanent:true});
       const common={system,kind:'conduit',mode:circuit.routeMode,diameter:circuit.conduit?.diameter || 20,
         outerDiameter:circuit.conduit?.outerDiameter,material:circuit.conduit?.material || 'PVC',circuit};
       if(system==='weak'){
@@ -769,6 +770,8 @@
         connectTree(root,members.map(terminalFor),{...common,conductors:wiring(circuit,['L','N','PE'])},circuit.origin==='user');
         continue;
       }
+      // 已指定的开关和灯具可以先预览局部走线。配电箱未定位时保留待核状态。
+      const controlRun=root ? common : {...common,pending:true};
       const switches=members.filter(d=>d.kind==='switch'), handled=new Set(), controlled=new Set();
       const feeds=[];
       for(const sw of switches){
@@ -792,10 +795,10 @@
           }
           handled.add(pair.id);
           const wires=wiring(circuit,['N','PE',['control','联络线一'],['control','联络线二']],sw.id);
-          connect(from,output,{...common,conductors:wires});
+          connect(from,output,{...controlRun,conductors:wires});
         }
         for(const d of lamps) controlled.add(d.id);
-        connectTree(output,lamps.map(terminalFor),{...common,conductors:wiring(circuit,['N','PE',['control','回线']],sw.id)});
+        connectTree(output,lamps.map(terminalFor),{...controlRun,conductors:wiring(circuit,['N','PE',['control','回线']],sw.id)});
       }
       const standalone=members.filter(d=>d.kind!=='switch'&&!controlled.has(d.id)).map(terminalFor);
       // Each switched group gets its feed without daisy-chaining through a
@@ -857,16 +860,17 @@
       connect(from,candidates[0],{system:'drain',kind:'pipeDrain',mode:'floor',
         material:'PVC-U',diameter:from.port.diameter || (d.kind==='toiletTrap'?110:50)});
     }
-    const manualIds=new Set(manual.map(r=>r.id));
-    const priorNodes=(mep.nodes || []).filter(n=>n.runIds?.some(id=>manualIds.has(id)))
-      .map(n=>({...n,runIds:n.runIds.filter(id=>manualIds.has(id))}));
-    const physical=makePhysicalRuns(paths,manual,priorNodes,(run,at,path)=>{
-      issue('候选路线与手工管段重合，请确认在手工段中的接入点和导线',{
+    const retainedIds=new Set(retained.map(r=>r.id));
+    const priorNodes=(mep.nodes || []).filter(n=>n.runIds?.some(id=>retainedIds.has(id)))
+      .map(n=>({...n,runIds:n.runIds.filter(id=>retainedIds.has(id))}));
+    const physical=makePhysicalRuns(paths,retained,priorNodes,(run,at,path)=>{
+      issue('候选路线与已有管段重合，请确认接入点和导线',{
         code:'I-ROUTE-MANUAL-RECHECK',at,deviceIds:[path.from.deviceId,path.to.deviceId].filter(Boolean),
         permanent:true,geometryKey:run.id,
       });
     });
-    return {...physical,pending:[...pending.values()],findings};
+    const generatedRunIds=physical.runs.slice(retained.length).map(run=>run.id);
+    return {...physical,generatedRunIds,pending:[...pending.values()],findings};
   }
 
   function validateRoute(run,plan,state={},mep={}){

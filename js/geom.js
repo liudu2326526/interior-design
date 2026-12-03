@@ -107,6 +107,11 @@
   const { FURNITURE_CATALOG, LIB, types, typeColor } = globalThis.InteriorFurnitureCatalog;
   const drawingItemTypes = new Set(types);
   const componentCount = items => items.filter(f => f.type === 'component').length;
+  function isStructuralFurniture(item){
+    if (item?.type === 'component') return true;
+    const model = App.openFurnitureModels?.get(item?.modelId);
+    return model?.kind === 'architecture' || model?.category === '建筑构件';
+  }
 
   let _n = 1;
   const uid = () => 'f' + Date.now().toString(36) + (_n++);
@@ -473,7 +478,7 @@
     normRect, normPoint, normPoly, polyCenter, arcGeometry, curvePoint, curveFraction, closestCurvePoint,
     curveDistance, curveBounds, curveOutline, curvedSpan, arcFields, isCurvedSpan, roomCurves,
     roomOutline, patURL, LIB, FURNITURE_CATALOG, catalogItemDetails, placeCatalogItem,
-    drawingItemTypes, componentCount, uid, F, normalizeComponentParts,
+    drawingItemTypes, componentCount, isStructuralFurniture, uid, F, normalizeComponentParts,
     tableTopType, tableTopShape, tableHeight, sofaCushions, sinkBasins, vanityBasins, roundTablePlaces,
     normalizeFurn, roomArea, roomPerimeter, bbox, aabb, fmt,
     norm, wallLength, snapRects, snapCurves, shade, buildDefs, componentSVG, furnSVG,

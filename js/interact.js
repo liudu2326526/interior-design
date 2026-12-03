@@ -146,6 +146,10 @@
     const cx = Math.round(x/10)*10, cy = Math.round(y/10)*10;
     let f = App.geom.placeCatalogItem(entry, cx, cy);
     if (!f) return null;
+    if (!mounted(f) && !App.io.is3D() && App.store.ui.mode !== 'plan' && !App.geom.isStructuralFurniture(f)){
+      App.core.toast(App.core.tr('切换到「布局」放置普通家具', 'Switch to Layout to place standard furniture.'));
+      return null;
+    }
     if (mounted(f)){
       if (!canPlaceCeilingItem()) return null;
       if (surface?.roomId) f.ceiling = {...f.ceiling, roomId:surface.roomId, ...(surface.zoneId ? {zoneId:surface.zoneId} : {})};
@@ -519,6 +523,9 @@
     if (mod && k === 'y'){ e.preventDefault(); App.store.redo(); return; }
     if (App.mepEditor?.active() && App.mepEditor.key(e)) return;
     if (App.ceilingEditor?.active() && App.ceilingEditor.key(e)) return;
+    const {mode, sel} = App.store.ui;
+    if (!App.io.is3D() && mode !== 'plan' && sel?.kind === 'furn' &&
+        !App.draw2d.furnitureSelectionVisible(App.store.getF(sel.id))) select(null);
     if (mod && k === 'd'){ e.preventDefault(); duplicateSel(); return; }
     if (mod) return;
     if (k === '[' || k === ']'){ App.panel.drawer(k === '[' ? 'lib' : 'panel'); return; }

@@ -35,6 +35,14 @@
   const SW = () => stage.clientWidth, SH = () => stage.clientHeight;
   const opt = {cut:2.8, furn:true, labels:true, night:false, hour:10, mode:'orbit', transparency:0,
     ceiling:null, mepDevices:false, mepRuns:false};
+  const layoutWorkspace = () => App.store.ui.mode === 'plan';
+  const ceilingWorkspace = () => App.store.ui.mode === 'ceiling';
+  const mepWorkspace = () => App.store.ui.mode === 'mep';
+  const ordinaryFurnitureVisible = () => layoutWorkspace() && opt.furn;
+  const mountedFurnitureVisible = () => ceilingWorkspace() || ordinaryFurnitureVisible();
+  let ceilingWorkspaceLayer = null;
+  const mepWorkspaceLayers = {mepDevices:true, mepRuns:true};
+  const mepLayerVisible = layer => (mepWorkspace() ? mepWorkspaceLayers : opt)[layer];
 
   let inited = false, active = false, raf = 0, anim = null, fly = null, wholeView = null;
   let renderer, labelRenderer, scene, camera, orbit, walkCtl, hemi, sun, ground, glassMat, wallMat, capMat, frameMat;
@@ -1047,7 +1055,7 @@
       });
     }
     const power=implicit ? 10 : ({spot:20,track:14,downlight:16,pendant:9,linear:8})[type];
-    const sites=positions.map(position=>({roomId:room.id,position,direction,color,fixture:!implicit,
+    const sites=positions.map(position=>({roomId:room.id,position,direction,color,fixtureId:fixture.id,fixtureType:type,implicit,
       power:level*power/(type==='linear'?positions.length:1),range:directed?9:7,angle:type==='downlight'?.67:.39}));
     lightSites.push(...sites);
     return sites;
@@ -1110,22 +1118,26 @@
     for(const edge of design.edges) ceilingEdge(group,def,design.zones,edge,h);
     if (design.fixtures.length){
       const fixtures=new THREE.Group();
-      fixtures.visible=opt.furn;group.userData.fixtures=fixtures;group.add(fixtures);
+      group.userData.fixtures=fixtures;group.add(fixtures);
       for(const f of design.fixtures) fixtureMesh(def,fixtures,f,M(ceilingModel.fixtureHeight(data,def,f)));
     }
     // Previously saved designs did not store lamps. Retain their implied room light until edited.
     if (!openAir && !bay && def.at && !Object.hasOwn(data?.rooms||{},def.id)){
-      fixtureMesh(def,group,{type:'downlight',width:440,x:def.at[0],y:def.at[1]},h,true);
+      const fixture = new THREE.Group();
+      group.userData.implicitFixture = fixture;
+      group.add(fixture);
+      fixtureMesh(def,fixture,{type:'downlight',width:440,x:def.at[0],y:def.at[1]},h,true);
     }
   }
-  function ceilingLayerVisible(){ return opt.ceiling ?? (opt.mode === 'walk' || Boolean(roomView.id)); }
+  const ceilingLayerChoice = () => ceilingWorkspace() ? ceilingWorkspaceLayer : opt.ceiling;
+  function ceilingLayerVisible(){ return ceilingLayerChoice() ?? (ceilingWorkspace() || opt.mode === 'walk' || Boolean(roomView.id)); }
 
   function updateCeilingVisibility(){
     const full=opt.cut===FULL_WALL_MODE && grow>.99;
     ceilingG.visible=full && (captureView || ceilingLayerVisible());
     lampG.visible=opt.night && grow>.99;
     if (!ceilingG.visible) return;
-    const wholeCeiling=!captureView && opt.ceiling===true && opt.mode==='orbit' && !roomView.id;
+    const wholeCeiling=!captureView && ceilingLayerVisible() && opt.mode==='orbit' && !roomView.id;
     const planOrigin=PC(), px=planOrigin.x+camera.position.x*1000, py=planOrigin.y+camera.position.z*1000;
     for(const group of ceilingG.children){
       const {room,footprint,height}=group.userData;
@@ -1155,11 +1167,13 @@
   }
 
   function activeLightSites(showFurniture){
-    return showFurniture ? lightSites.concat(furnitureLightSites) : lightSites.filter(site=>!site.fixture);
+    return showFurniture ? lightSites.concat(furnitureLightSites) : lightSites;
   }
-  function syncLightPool(){
-    const all=activeLightSites(opt.furn);
-    const spots=all.filter(s=>s.direction).length, points=all.length-spots;
+  function lightInRoom(site){
+    return !roomView.id || site.roomId===roomView.id || attachedBays.some(bay=>bay.id===site.roomId && bay.roomId===roomView.id);
+  }
+  function syncLightPool(sites=activeLightSites(ordinaryFurnitureVisible()).filter(lightInRoom)){
+    const spots=sites.filter(site=>site.direction).length, points=sites.length-spots;
     const budget=App.core.COARSE ? 6 : 8;
     const pointCount=Math.min(points,Math.max(Math.floor(budget/2),budget-spots));
     resizeLightPool(pointPool,pointCount,false);
@@ -1173,7 +1187,7 @@
     if (!force && (!lampG.visible || now-lastLightUpdate<160)) return;
     lastLightUpdate=now;
     const focus=opt.mode==='walk' || roomView.id ? camera.position : orbit.target;
-    const includeFurniture=opt.furn && furnGrow>.99;
+    const includeFurniture=ordinaryFurnitureVisible() && furnGrow>.99;
     const doorsMoving=doors.some(d=>Math.abs(Number(d.open)-d.progress)>.003);
     if (!force && !doorsMoving && lastLightRoom===roomView.id && includeFurniture===furnitureWasLit &&
         focus.distanceToSquared(lastLightPosition)<.015) return;
@@ -1181,7 +1195,8 @@
     furnitureWasLit=includeFurniture;
     if (lampG.visible) lastLightPosition.copy(focus);
     else lastLightPosition.set(Infinity,Infinity,Infinity);
-    const visible=lampG.visible ? activeLightSites(includeFurniture) : [];
+    const visible=lampG.visible ? activeLightSites(includeFurniture).filter(site=>site.power>0 && lightInRoom(site)) : [];
+    if (lampG.visible) syncLightPool(visible);
     let nearRoom=roomView.id;
     if (!nearRoom && opt.mode==='walk'){
       const origin=PC(), x=origin.x+focus.x*1000, y=origin.y+focus.z*1000;
@@ -1189,14 +1204,22 @@
     }
     const points=[], spots=[];
     for(const site of visible){
-      if (roomView.id && site.roomId!==roomView.id &&
-          !attachedBays.some(bay=>bay.id===site.roomId && bay.roomId===roomView.id)) continue;
       // Rank neighboring rooms behind the walker's room; within it keep nearby task lighting active.
       const score=site.position.distanceToSquared(focus)+(nearRoom && site.roomId!==nearRoom ? 64 : 0);
       (site.direction ? spots : points).push({site,score});
     }
     function assign(pool,list){
       list.sort((a,b)=>a.score-b.score);
+      if (opt.mode==='orbit' && !roomView.id){
+        // Give each nearby room a light before using spare slots on a second light there.
+        const served=new Set(), primary=[], additional=[];
+        for (const entry of list){
+          const {roomId} = entry.site;
+          if (!roomId || served.has(roomId)) additional.push(entry);
+          else { served.add(roomId); primary.push(entry); }
+        }
+        list=primary.concat(additional);
+      }
       pool.forEach((light,i)=>{
         const site=list[i]?.site;
         light.intensity=site?.power??0;
@@ -1212,6 +1235,17 @@
       });
     }
     assign(pointPool,points); assign(spotPool,spots);
+  }
+
+  function lightingDiagnostics(){
+    const describe = site => ({roomId:site.roomId, fixtureId:site.fixtureId, fixtureType:site.fixtureType,
+      implicit:Boolean(site.implicit), kind:site.direction ? 'spot' : 'point', intensity:site.power});
+    return {
+      night:opt.night,
+      sources:lightSites.map(describe),
+      assigned:[...pointPool,...spotPool].flatMap(light => light.userData.site
+        ? [{...describe(light.userData.site), shadow:light.castShadow}] : []),
+    };
   }
 
   function buildArch(){
@@ -1385,6 +1419,7 @@
     for (const f of App.store.state.furniture){
       if(isCeilingFurniture(f))continue;
       const group=buildFurniture(f,usedTops.has(f.id));
+      group.userData.component = App.geom.isStructuralFurniture(f);
       furnG.add(group);
       const asset = f.modelId && location.protocol !== 'file:' && App.openFurnitureModels?.get(f.modelId);
       if (asset) useSceneModel(asset,group,f,furnG,sceneModelIds);
@@ -1399,7 +1434,26 @@
       }
     }
     trimFurnitureModels();
-    furnG.visible = opt.furn; selKey = null; applyGrow();
+    selKey = null; applyGrow();
+  }
+
+  function syncFurnitureVisibility(){
+    const layout = layoutWorkspace();
+    furnG.visible = !layout || ordinaryFurnitureVisible();
+    for (const item of furnG.children) item.visible = layout || item.userData.component;
+    for (const room of ceilingG.children){
+      const {fixtures, implicitFixture} = room.userData;
+      if (fixtures) fixtures.visible = mountedFurnitureVisible();
+      if (implicitFixture) implicitFixture.visible = App.store.ui.mode !== 'mep';
+    }
+    const button = App.core.$('#toggles3d [data-t="furn"]');
+    button.hidden = !layout;
+    button.setAttribute('aria-pressed', String(ordinaryFurnitureVisible()));
+  }
+
+  function visibleFloorFurnitureRoots(){
+    if (!furnG.visible) return [];
+    return layoutWorkspace() ? [furnG] : furnG.children.filter(item => item.visible);
   }
 
   function buildLabels(){
@@ -1511,13 +1565,14 @@
   }
 
   function updateMepVisibility(){
+    const showDevices = mepLayerVisible('mepDevices'), showRuns = mepLayerVisible('mepRuns');
     const hasVisibleContent = [...mepGroups.values()].some(({devices,runs}) =>
-      opt.mepDevices && devices.children.length || opt.mepRuns && runs.children.length);
+      showDevices && devices.children.length || showRuns && runs.children.length);
     mepG.visible = !captureView && opt.mode === 'orbit' && hasVisibleContent;
     for (const [system, layer] of mepGroups){
       layer.root.visible = !mepSystemsOff.has(mepFilterKey(system));
-      layer.devices.visible = opt.mepDevices;
-      layer.runs.visible = opt.mepRuns;
+      layer.devices.visible = showDevices;
+      layer.runs.visible = showRuns;
     }
   }
 
@@ -1541,8 +1596,8 @@
     const fullWalls = opt.cut===FULL_WALL_MODE;
     for (const [id, pressed, enabled] of [
       ['#showCeiling',fullWalls && ceilingLayerVisible(),fullWalls],
-      ['#showMepDevices',orbitMode && opt.mepDevices,orbitMode],
-      ['#showMepRuns',orbitMode && hasRuns && opt.mepRuns,orbitMode && hasRuns],
+      ['#showMepDevices',orbitMode && mepLayerVisible('mepDevices'),orbitMode],
+      ['#showMepRuns',orbitMode && hasRuns && mepLayerVisible('mepRuns'),orbitMode && hasRuns],
     ]){
       const button = $(id);
       if (!button) continue;
@@ -1585,7 +1640,9 @@
   function setLayerVisible(layer,visible){
     if (!inited || !['ceiling','mepDevices','mepRuns'].includes(layer)) return false;
     if (layer !== 'ceiling' && opt.mode !== 'orbit') return false;
-    opt[layer] = Boolean(visible);
+    if (layer === 'ceiling' && ceilingWorkspace()) ceilingWorkspaceLayer = Boolean(visible);
+    else if (layer !== 'ceiling' && mepWorkspace()) mepWorkspaceLayers[layer] = Boolean(visible);
+    else opt[layer] = Boolean(visible);
     if (layer === 'ceiling') updateCeilingVisibility();
     else updateMepVisibility();
     syncLayerControls();
@@ -1625,6 +1682,7 @@
     const archChanged=force || a !== sigArch;
     if (archChanged){ sigArch = a; buildArch(); }
     if (force || f !== sigFurn){ sigFurn = f; buildFurn(); }
+    syncFurnitureVisibility();
     if (sourcesChanged){ syncLightPool(); applyLight(); }
     if (force || l !== sigLabels){ sigLabels = l; buildLabels(); }
     if (archChanged || m !== sigMep){
@@ -1992,7 +2050,7 @@
     if (distance<=.07) return true;
     doorRay.far=distance-.07;
     doorRay.set(camera.position,doorDirection.divideScalar(distance));
-    return !doorRay.intersectObjects(opt.furn ? [archUp,furnG] : [archUp],true).some(hit=>hit.object.isMesh &&
+    return !doorRay.intersectObjects([archUp,...visibleFloorFurnitureRoots()],true).some(hit=>hit.object.isMesh &&
       visibleInScene(hit.object) && hit.object!==door.lintel && hit.object.userData.door!==door &&
       !hit.object.userData.doorLintelIds?.some(id=>door.openingIds.includes(id)) && !clipped(hit.point));
   }
@@ -2049,7 +2107,7 @@
     if (!e) ptr.set(0, 0);
     else { const r = renderer.domElement.getBoundingClientRect(); ptr.set((e.clientX - r.left)/r.width*2 - 1, -(e.clientY - r.top)/r.height*2 + 1); }
     ray.setFromCamera(ptr, camera);
-    const pickable=opt.furn ? [furnG,...Array.from(mountedFixtures.values()).filter(visibleInScene)] : [];
+    const pickable=visibleFloorFurnitureRoots().concat([...mountedFixtures.values()].filter(visibleInScene));
     const hits = ray.intersectObjects([...pickable,archUp,archFloor],true);
     const furnitureHits=[];
     for (const h of hits){
@@ -2106,7 +2164,7 @@
   function surfaceAt(clientX,clientY,item){
     if (!active || anim) return null;
     const r=setScreenRay(clientX,clientY);
-    const roots=[archUp,archFloor,furnG,ceilingG].filter(root=>root.visible);
+    const roots=[archUp,archFloor,ceilingG,...visibleFloorFurnitureRoots()].filter(root=>root.visible);
     // The first visible face owns the point. Tables behind a wall or a nearby object are occluded.
     const hit=ray.intersectObjects(roots,true).find(visibleMeshHit);
     if (!hit?.face) return null;
@@ -2166,8 +2224,11 @@
 
   /* ======================= 漫游 ======================= */
   // 触屏漫游：左下虚拟摇杆移动，在画面上拖动转向（iPad 不支持鼠标指针锁定）
-  const HINT_ORBIT = () => App.core.COARSE ? App.core.tr('单指旋转 · 双指缩放 / 平移 · 点选家具后可拖动摆放 · 点按门扇', '1 finger orbits · 2 fingers zoom / pan · select furniture to drag it · tap a door leaf')
-    : App.core.tr('左键旋转 · 右键平移 · 滚轮缩放 · 选中家具后可拖动 · 点击门扇', 'Left-drag orbits · right-drag pans · scroll zooms · drag selected furniture · click a door leaf');
+  const HINT_ORBIT = () => {
+    const nav = App.core.COARSE ? App.core.tr('单指旋转 · 双指缩放 / 平移 · 点按门扇', '1 finger orbits · 2 fingers zoom / pan · tap a door leaf')
+      : App.core.tr('左键旋转 · 右键平移 · 滚轮缩放 · 点击门扇', 'Left-drag orbits · right-drag pans · scroll zooms · click a door leaf');
+    return ordinaryFurnitureVisible() ? nav + App.core.tr(' · 选中家具后可拖动', ' · drag selected furniture') : nav;
+  };
   const HINT_TOUCHWALK = () => App.core.tr('左下摇杆移动 · 拖动转向 · 点按附近的门扇', 'Joystick moves · drag to look · tap a nearby door leaf');
   const HINT_WALK = () => App.core.tr('WASD 移动 · 对准门扇点击或按 E · P 设为效果参考图 · Esc 暂停', 'WASD moves · aim and click a door leaf or press E · P captures a render reference · Esc pauses');
   function syncHint3d(){ App.core.$('#hint3d').textContent = opt.mode === 'orbit' ? HINT_ORBIT() : touchWalk ? HINT_TOUCHWALK() : HINT_WALK(); }
@@ -2462,8 +2523,8 @@
     const transparency = $('#ceilingXrayTransparency');
     transparency.addEventListener('input', () => setTransparency(transparency.valueAsNumber));
     $('#showCeiling').onclick = () => setLayerVisible('ceiling',!ceilingLayerVisible());
-    $('#showMepDevices').onclick = () => setLayerVisible('mepDevices',!opt.mepDevices);
-    $('#showMepRuns').onclick = () => setLayerVisible('mepRuns',!opt.mepRuns);
+    $('#showMepDevices').onclick = () => setLayerVisible('mepDevices',!mepLayerVisible('mepDevices'));
+    $('#showMepRuns').onclick = () => setLayerVisible('mepRuns',!mepLayerVisible('mepRuns'));
     $('#mep3dSystems')?.addEventListener('click', e => {
       const system = e.target.closest('[data-mep3d-system]')?.dataset.mep3dSystem;
       if (system) setMepSystem(system, mepSystemsOff.has(system));
@@ -2497,11 +2558,13 @@
     App.core.$('#vTop').onclick = () => { if (opt.mode === 'walk') setMode('orbit'); if (roomView.id) exitRoom({silent: true}); flyTo(topWhole()); };
     document.querySelectorAll('[data-cut]').forEach(b => b.onclick = () => { if (opt.mode === 'walk') return; opt.cut = +b.dataset.cut; syncCutBtns(); sync(); });
     document.querySelectorAll('#toggles3d .btn').forEach(b => b.onclick = () => {
-      const k = b.dataset.t; opt[k] = !opt[k]; b.classList.toggle('on', opt[k]);
+      const k = b.dataset.t;
+      if (k === 'furn' && !layoutWorkspace()) return;
+      opt[k] = !opt[k]; b.classList.toggle('on', opt[k]);
       if (k === 'furn'){
-        furnG.visible=opt.furn;
-        for(const group of ceilingG.children) if(group.userData.fixtures) group.userData.fixtures.visible=opt.furn;
+        syncFurnitureVisibility();
         syncLightPool(); updateRoomLights(true);
+        syncHint3d();
         if (!opt.furn && App.store.ui.sel?.kind==='furn') App.interact.select(null);
       }
       if (k === 'labels') showLabels(opt.labels && opt.mode === 'orbit' && !roomView.id);
@@ -2549,7 +2612,7 @@
   // 截图：scale 放大时按比例改渲染尺寸离屏渲染，再恢复；clean 隐藏房间标签与选中框
   function shotURL(opts = {}){
     if (!inited) return null;
-    if (!activeTransparency() && !mepG.visible && opt.ceiling === null) return renderShot(opts);
+    if (!activeTransparency() && !mepG.visible && ceilingLayerChoice() === null) return renderShot(opts);
     captureView = true;
     try {
       applyTransparency();
@@ -2600,6 +2663,8 @@
       ceilingRooms:(ceilingG?.children || []).map(group => ({
         id:group.userData.room, visible:ceilingG.visible && group.visible,
       })),
+      visibleFurniture: (furnG?.children || []).filter(visibleInScene).map(item=>item.userData.fid),
+      visibleMountedFixtures: [...mountedFixtures].filter(([, item])=>visibleInScene(item)).map(([id])=>id),
       groups:[...mepGroups].map(([system, {root,devices,runs}]) => ({
         system,devices:devices.children.length,runs:runs.children.length,
         devicesVisible:Boolean(mepG.visible && root.visible && devices.visible && devices.children.length),
@@ -2620,7 +2685,7 @@
   function relang(){ syncWalkTexts(); if (inited){ buildLabels(); renderRoomBar(); syncMepCircuits(); } }
 
   App.view3d = window.View3D = {enter, exit, relang, sync:() => sync(), shotURL, previewFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
-    setTransparency, setLayerVisible, setMepSystem, setMepCircuit, xrayDiagnostics,
+    setTransparency, setLayerVisible, setMepSystem, setMepCircuit, xrayDiagnostics, lightingDiagnostics,
     flyIso: () => active && !anim && flyTo(isoWhole()),
     flyTop: () => active && !anim && flyTo(topWhole()),
     flyToWorld: (...a) => active && !anim && flyToWorld(...a),

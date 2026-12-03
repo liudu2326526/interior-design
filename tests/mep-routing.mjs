@@ -122,6 +122,38 @@ const defaultMep={settings:{floorScreed:120},devices:[],runs:[]};
 }
 
 {
+  const fixture=(id,kind,x)=>({id,kind,name:kind,system:'lighting',x,y:700,elevation:0,
+    mount:'floor',placement:{kind:'floor',roomId:'living',x,y:700},source:'user'});
+  const control={...fixture('md-control','switch',600),controls:['md-linked']};
+  const linked=fixture('md-linked','sconce',1200);
+  const unlinked=fixture('md-unlinked','sconce',2100);
+  const input=model.normalize({...defaultMep,devices:[control,linked,unlinked]},simple,{});
+  Object.assign(input,n.suggestCircuits(input,simple));
+  const output=n.generateRoutes(input,simple);
+  assert.ok(output.pending.some(row=>row.kind==='panel' && row.blocksExport && !row.resolved));
+  assert.ok(output.runs.length>0,'known switch-to-light controls can produce a local routing proposal');
+  assert.deepEqual(output.generatedRunIds,output.runs.map(run=>run.id));
+  assert.ok(output.runs.every(run=>run.system==='lighting' && run.pending && run.source==='auto'));
+  const terminals=output.runs.flatMap(run=>[run.from?.deviceId,run.to?.deviceId]).filter(Boolean);
+  assert.deepEqual([...new Set(terminals)].sort(),[control.id,linked.id].sort(),'no inferred link to an unassigned lamp');
+  assert.ok(output.runs.some(run=>run.conductors.some(wire=>wire.role==='control')));
+  const withoutControls={...input,devices:input.devices.map(device=>device.id===control.id ? {...device,controls:[]} : device)};
+  assert.equal(n.generateRoutes(withoutControls,simple).runs.length,0);
+}
+
+{
+  const recognized={id:'mr-from-drawing',kind:'pipeCold',system:'supplyCold',diameter:20,routeMode:'floor',
+    nodes:[p(650,950,-50),p(1650,950,-50)],source:'auto',pending:true};
+  const existing={...defaultMep,runs:[recognized]};
+  const state={mepMeta:{source:'drawing',evidence:[{objectId:recognized.id,location:'厨房'}]}};
+  const result=n.generateRoutes(existing,simple,state);
+  assert.deepEqual(result.runs,[recognized],
+    'regenerating estimates preserves routes backed by drawing evidence');
+  assert.deepEqual(result.generatedRunIds,[], 'existing drawing segments are not a new proposal');
+  assert.deepEqual(n.generateRoutes(existing,simple).runs,[], 'obsolete estimates are still recomputed');
+}
+
+{
   const floor=(id,kind,x)=>({id,kind,name:kind,system:'weak',x,y:600,elevation:0,
     mount:'floor',placement:{kind:'floor',roomId:'living',x,y:600},source:'user'});
   const here={...defaultMep,devices:[floor('md-data-box','weakPanel',350),
