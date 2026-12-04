@@ -159,6 +159,8 @@ type ProjectFile = {
 
 存档和完整项目备份在每套方案内保留全部楼层、当前楼层、楼板开口和楼梯。切换楼层时先保存当前层，保留各层家具、标注和漫游记录。顶层 `plan` 和 `state` 反映当前层，用于已有的单层工具和导出格式。图纸任务识别到复式后以一份 `building` 返回。识别资料不足时会返回待补充的楼层证据。
 
+3D 的整栋或单层展示只影响当前会话的可见范围。使用楼层菜单可以切换当前编辑楼层。在漫游中暂时显示整栋，退出后恢复之前选择的展示范围。复式方案的平面对比使用两侧共用的楼层选择。
+
 `interior-plan-v1`、`interior-state-v1` 和 `interior-renders-v1` 保存最近活动场景的浏览器缓存，`interior-active-project-v1` 记录缓存所属的项目和方案。
 
 设计 JSON 保存当前方案的户型、家具、尺寸标注和天花。复式设计 JSON 额外包含 `building`。完整项目 JSON 使用上述 v3 结构，单层的漫游和效果图记录位于 `snapshot.state`，复式的对应记录按楼层保存在 `snapshot.building.floors[].state`。

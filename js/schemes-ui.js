@@ -28,6 +28,8 @@
   const compareOut = $('#schemeCompareOut');
   const compareIn = $('#schemeCompareIn');
   const compareFit = $('#schemeCompareFit');
+  const floorControl = $('#schemeCompareFloorControl');
+  const floorPicker = $('#schemeCompareFloor');
   const sides = ['A', 'B'].map(side => ({
     select: $('#schemeCompare' + side),
     svg: $('#schemeComparePlan' + side),
@@ -197,6 +199,8 @@
         [plan.wins, plan.doors, plan.slides],
         [plan.rooms, plan.materials, state.rooms || {}],
         furniture,
+        [snapshot.building?.floors.find(floor => floor.id === snapshot.floorId)?.voids ?? [],
+          snapshot.building?.stairs.filter(stair => [stair.fromFloorId, stair.toFloorId].includes(snapshot.floorId)) ?? []],
       ];
     };
     const labels = [
@@ -204,6 +208,7 @@
       tr('门窗', 'Doors and windows'),
       tr('房间与地面', 'Rooms and flooring'),
       tr('家具布置', 'Furniture layout'),
+      tr('挑空与楼梯', 'Slab openings and stairs'),
     ];
     const a = keys(left), b = keys(right);
     const changed = labels.filter((_, index) => JSON.stringify(a[index]) !== JSON.stringify(b[index]));
@@ -215,18 +220,38 @@
   function renderComparison(){
     const {schemes, ids} = comparison;
     const selected = ids.map(id => schemes.find(item => item.id === id));
-    comparison.bounds = App.schemesCompare.bounds(selected.map(item => item.snapshot));
+    const floors = [...new Map(selected.flatMap(({snapshot}) => snapshot.building?.floors ?? [])
+      .map(floor => [floor.id, floor])).values()].sort((a,b) => a.elevation - b.elevation);
+    floorControl.hidden = !floors.length;
+    if (floors.length){
+      if (!floors.some(floor => floor.id === comparison.floorId)) comparison.floorId = floors[0].id;
+      floorPicker.replaceChildren(...floors.map(floor => new Option(floor.name, floor.id)));
+      floorPicker.value = comparison.floorId;
+    }
+    const snapshots = selected.map(({snapshot}) => {
+      if (!floors.length) return snapshot;
+      const floor = snapshot.building?.floors.find(item => item.id === comparison.floorId);
+      return floor ? {plan:floor.plan, state:floor.state, building:snapshot.building, floorId:floor.id} : null;
+    });
+    comparison.bounds = App.schemesCompare.bounds(snapshots);
     comparison.zoom = 1;
     comparison.center = {
       x:comparison.bounds.x + comparison.bounds.w / 2,
       y:comparison.bounds.y + comparison.bounds.h / 2,
     };
     sides.forEach(({select, svg, stats}, index) => {
-      const {name, snapshot} = selected[index];
+      const {name} = selected[index];
+      const snapshot = snapshots[index];
+      const floor = floors.find(item => item.id === comparison.floorId);
+      const viewName = floor ? name + ' · ' + floor.name : name;
       fillPicker(select, schemes, ids[index], ids[1 - index]);
       select.setAttribute('aria-label', tr('方案 ' + (index ? 'B' : 'A'), 'Scheme ' + (index ? 'B' : 'A')));
-      svg.setAttribute('aria-label', tr(name + '平面图', name + ' floor plan'));
+      svg.setAttribute('aria-label', tr(viewName + '平面图', viewName + ' floor plan'));
       App.schemesCompare.render(svg, snapshot, comparison.bounds);
+      if (!snapshot){
+        stats.textContent = tr('该方案没有此楼层。', 'This scheme has no plan for this floor.');
+        return;
+      }
       const rooms = snapshot.plan.rooms.filter(room => room.counted !== false).length;
       const items = snapshot.state?.furniture;
       const furniture = Array.isArray(items) ? items.filter(item => item && !App.ceilingFurniture.is(item)).length : 0;
@@ -235,7 +260,9 @@
       stats.textContent = tr('房间 ' + rooms + ' · 家具 ' + furniture + ' · 已拆墙 ' + demolished,
         'Rooms ' + rooms + ' · Furniture ' + furniture + ' · Removed walls ' + demolished);
     });
-    $('#schemeCompareDifferences').textContent = visibleDifferences(selected[0].snapshot, selected[1].snapshot);
+    $('#schemeCompareDifferences').textContent = snapshots.every(Boolean)
+      ? visibleDifferences(...snapshots)
+      : tr('选择两套都包含此楼层的方案进行对比。', 'Choose two schemes that both contain this floor.');
     updateViewport();
   }
 
@@ -273,7 +300,10 @@
       const index = project.schemes.findIndex(item => item.id === App.projects.activeSchemeId);
       if (index < 0) return;
       const schemes = project.schemes.slice();
-      comparison = {schemes, ids:[schemes[index].id, schemes[(index + 1) % schemes.length].id]};
+      comparison = {
+        schemes, ids:[schemes[index].id, schemes[(index + 1) % schemes.length].id],
+        floorId:App.duplex.active()?.id,
+      };
       renderComparison();
       compareDialog.showModal();
       sides[0].select.focus();
@@ -282,6 +312,10 @@
       console.error(error);
       toast(tr('无法打开方案对比，请重试。', 'Could not open the comparison. Try again.'));
     }
+  };
+  floorPicker.onchange = () => {
+    comparison.floorId = floorPicker.value;
+    renderComparison();
   };
   $('#schemeCompareClose').onclick = () => compareDialog.close();
   compareDialog.addEventListener('close', () => {

@@ -121,12 +121,14 @@
     const project = App.projects.getActiveProject();
     const title = project?.name || App.store.PLAN.name || tr('未命名项目','Untitled project');
     const scheme = project?.schemes?.find(item => item.id === App.projects.activeSchemeId)?.name;
+    const floor = App.duplex?.active();
+    const floorLabel = floor ? App.duplex.label(floor) : '';
     const diagram = App.dimensions.printDiagram();
     const dimensions = diagram.width === null ? '' :
       tr('模型外包尺寸', 'Model overall dimensions') + ' ' +
       Math.round(diagram.width) + ' × ' + Math.round(diagram.height) + ' mm · ';
     output.innerHTML = `<header class="print-heading"><h1>${esc(title)}</h1>
-      <p>${esc([scheme,tr('户型平面与材料估算','Floor plan and material estimate')].filter(Boolean).join(' · '))}</p></header>
+      <p>${esc([scheme,floorLabel,tr('户型平面与材料估算','Floor plan and material estimate')].filter(Boolean).join(' · '))}</p></header>
       <figure class="print-plan"><figcaption>${esc(dimensions +
         tr('供方案沟通，现场尺寸以复尺为准。','For design review. Verify dimensions on site.'))}</figcaption></figure>${buildTables()}`;
     output.querySelector('figcaption').before(buildDrawing(diagram));

@@ -26,11 +26,13 @@ globalThis.App.initializeView3d = async function(){
   const ceilingModel = App.ceilingModel;
   const duplex3d = globalThis.InteriorDuplex3d;
   const slabThickness = .16;  // Display thickness when the drawing has no structural slab detail.
-  let building, buildFloorContext, walkingSurface, lastSceneCenter;
+  let building, buildFloorContext, walkingSurface;
+  let duplexMode = 'building';
   const renderedFloors = new Map();
   let stackedFloors, connectedStairs;
   const buildingFloor = id => building?.floors.find(floor => floor.id === id);
   const activeBuildingFloor = () => buildingFloor(building?.activeFloorId);
+  const duplexDisplayMode = () => opt.mode === 'walk' ? 'building' : duplexMode;
   let ceilingSnapshot;
   const mountedFixtures=new Map();
   const isCeilingFurniture=f=>Boolean(f && App.ceilingFurniture?.is(f));
@@ -580,6 +582,7 @@ globalThis.App.initializeView3d = async function(){
       return a<x1 && c>x0 && b<y1 && d>y0;
     });
   }
+  const triangulatePlanRing = ring => THREE.ShapeUtils.triangulateShape(ring.map(([x,y])=>new THREE.Vector2(x,y)),[]);
   function levelGeometry(poly, voids, thickness = 0, faceDown = false){
     if (!voids.length && !thickness){
       const geometry = new THREE.ShapeGeometry(shapeOf(poly,faceDown));
@@ -591,8 +594,7 @@ globalThis.App.initializeView3d = async function(){
       geometry.rotateX(-Math.PI/2);
       return geometry;
     }
-    const triangulate = ring => THREE.ShapeUtils.triangulateShape(ring.map(([x,y])=>new THREE.Vector2(x,y)),[]);
-    const triangles = duplex3d.cutFloorRing(poly,voids,triangulate);
+    const triangles = duplex3d.cutFloorRing(poly,voids,triangulatePlanRing);
     const positions=[], uv=[];
     const push = ([x,y], h) => {
       const X=wx(x), Z=wz(y);
@@ -694,8 +696,21 @@ globalThis.App.initializeView3d = async function(){
     buildFloorContext.solids.push({rect:bounds,curve,edge,bottom,top});
   }
 
+  function wallOutline({rect,curve}){
+    if (curve) return App.geom.curveOutline(curve,Math.min(curve.thickness,curve.radius*1.999));
+    const [x0,y0,x1,y1]=rect;
+    return [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+  }
+
+  function recordWallFace(span,bottom,top){
+    if (buildFloorContext?.id && top>bottom){
+      buildFloorContext.wallFaces.push({poly:wallOutline(span),bottom:bottom*1000,top:top*1000});
+    }
+  }
+
   function wallSpan(span, bottom, top, wallId, doorLintelIds=[]){
     recordWalkSolid(span,bottom,top);
+    recordWallFace(span,bottom,top);
     const begin=archUp.children.length;
     if (span.curve) curvedWall(span.curve,bottom,top);
     else wallBox(span.rect,bottom,top);
@@ -1350,7 +1365,7 @@ globalThis.App.initializeView3d = async function(){
 
     const activeFloor = activeBuildingFloor();
     const activeContext = {
-      id:activeFloor?.id,worldY:0,up:archUp,slab:archFloor,ceilings:ceilingG,colliders,solids:[],
+      id:activeFloor?.id,worldY:0,up:archUp,slab:archFloor,ceilings:ceilingG,colliders,solids:[],wallFaces:[],
     };
     const activePlan = App.store.PLAN, layout = App.windowHeight.layout(ceiling());
     attachedBays = layout.bays;
@@ -1368,6 +1383,7 @@ globalThis.App.initializeView3d = async function(){
         if (floor.id===activeFloor.id) continue;
         buildPassiveFloor(floor,previousDoors);
       }
+      buildWallSeams();
       buildStairFlights(activeFloor);
       ground.position.y += M(Math.min(...building.floors.map(floor=>floor.elevation))-activeFloor.elevation);
     }
@@ -1399,7 +1415,7 @@ globalThis.App.initializeView3d = async function(){
     const worldY=M(floor.elevation-activeBuildingFloor().elevation);
     root.position.y=worldY;
     root.add(up,slab,ceilings,furniture); stackedFloors.add(root);
-    const context={id:floor.id,worldY,up,slab,ceilings,furniture,colliders:[],solids:[]};
+    const context={id:floor.id,worldY,up,slab,ceilings,furniture,colliders:[],solids:[],wallFaces:[]};
     renderedFloors.set(floor.id,context);
     // The shared mesh builders work in floor-relative coordinates. The parent group
     // applies the elevation after windows, clipping and mounting geometry are resolved.
@@ -1424,6 +1440,43 @@ globalThis.App.initializeView3d = async function(){
       furniture.add(group);
       const asset=item.modelId && location.protocol!=='file:' && App.openFurnitureModels?.get(item.modelId);
       if (asset) useSceneModel(asset,group,item,furniture,passiveModelIds);
+    }
+  }
+
+  function buildWallSeams(){
+    // The cap touches the wall at both levels; prefer it where the contact faces share the same depth.
+    const material=mat('#ffffff',{roughness:.93,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1},'wall');
+    const levels=building.floors.slice().sort((a,b)=>a.elevation-b.elevation);
+    for (let index=1;index<levels.length;index++){
+      const lower=levels[index-1], upper=levels[index];
+      const lowerScene=renderedFloors.get(lower.id), upperScene=renderedFloors.get(upper.id);
+      const patches=duplex3d.wallSeamPatches(lowerScene.wallFaces,upperScene.wallFaces,upper.elevation-lower.elevation,
+        slabThickness*1000,triangulatePlanRing);
+      const positions=[];
+      let patchCount=0;
+      for (const {poly,depth} of patches){
+        const thickness=M(depth), openings=crossingVoids(poly,upper.voids);
+        const patch=levelGeometry(poly,openings,thickness);
+        const triangles=patch.index ? patch.toNonIndexed() : patch;
+        const vertices=triangles.getAttribute('position');
+        if (vertices.count) patchCount++;
+        for (let vertex=0;vertex<vertices.count;vertex++){
+          positions.push(vertices.getX(vertex),vertices.getY(vertex)-thickness,vertices.getZ(vertex));
+        }
+        if (triangles!==patch) triangles.dispose();
+        patch.dispose();
+      }
+      if (!patchCount) continue;
+      // A continuous façade can have many curved wall pieces. Submit their shared
+      // material and level as one mesh instead of one draw call per clipped patch.
+      const geometry=new THREE.BufferGeometry();
+      geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+      geometry.computeVertexNormals();
+      const seam=new THREE.Mesh(geometry,material);
+      seam.castShadow=seam.receiveShadow=true;
+      seam.userData.floorSeam=true;
+      seam.userData.seamPatches=patchCount;
+      upperScene.slab.add(watchXray(seam,'wall'));
     }
   }
 
@@ -1493,6 +1546,7 @@ globalThis.App.initializeView3d = async function(){
       const threshold=voids.length ? new THREE.Mesh(levelGeometry(outline,voids,.012),material) :
         box(M(x1-x0),.012,M(y1-y0),material,wx((x0+x1)/2),0,wz((y0+y1)/2));
       threshold.castShadow=false; archFloor.add(threshold);
+      if (floor) buildFloorContext.wallFaces.push({poly:outline,bottom:0,top:0});
     }
     bays.forEach(bay => bay.mouths.forEach(edge => {
       const rect = edge.curve ? App.geom.curveBounds(edge.curve) : App.geom.bbox([edge.a,edge.b]);
@@ -1564,7 +1618,10 @@ globalThis.App.initializeView3d = async function(){
           });
         }});
       door.openingIds=openingIds;
-      if (!hostedOpenings.length) door.lintel=wallBox(rect,head,doorTop);
+      if (!hostedOpenings.length){
+        door.lintel=wallBox(rect,head,doorTop);
+        recordWallFace({rect},head,doorTop);
+      }
       for (const {pivot} of pivots){
         for (const part of pivot.children) part.userData.door = door;
         archUp.add(pivot);
@@ -1576,6 +1633,7 @@ globalThis.App.initializeView3d = async function(){
       if (opening?.supports.length === 0) return;
       const [x0,y0,x1,y1]=rect, head=M(App.plan.doorHead(slide)), slideTop=opening?.top ?? openingTop(rect,walls,top);
       const lintel=opening ? null : wallBox(rect,head,slideTop);
+      if (lintel) recordWallFace({rect},head,slideTop);
       const L = M(v ? y1-y0 : x1-x0), ph = Math.min(head, slideTop), pl = L*.55;
       const start = v ? wz(y0) : wx(x0), across = v ? wx((x0+x1)/2) : wz((y0+y1)/2);
       const axis = v ? 'z' : 'x', travel = L - pl, key = `slide-${i}`;
@@ -1672,15 +1730,25 @@ globalThis.App.initializeView3d = async function(){
       const o = new CSS2DObject(el); o.position.set(wx(r.at[0]), (opt.cut === FULL_WALL_MODE ? ceilingY(r.id) : opt.cut) + .15, wz(r.at[1])); o.visible = labelG.visible; labelG.add(o);
     });
     const counted = App.store.ROOMS.filter(r => r.counted !== false);
-    App.core.$('#roomList').innerHTML = counted.map(r => `<div class="rrow">
+    const {$,tr} = App.core;
+    const list = $('#roomList');
+    const heading = list.previousElementSibling;
+    heading.textContent = building
+      ? tr('本层房间 · ', 'Rooms · ') + activeBuildingFloor().name
+      : tr('房间 · 点击飞到 · 再点当前房间退出', 'Rooms · click to fly · click the current room to exit');
+    const overview = building
+      ? `<span>${tr('适应视图', 'Fit view')}</span>`
+      : `<span>${tr('全屋', 'Whole home')}</span><small>${counted.reduce((a, r) => a + App.geom.roomArea(r), 0).toFixed(2)} m²</small>`;
+    list.innerHTML = counted.map(r => `<div class="rrow">
       <button data-room="${App.core.esc(r.id)}"><span>${App.core.esc(App.core.roomName(r.id))}</span><small>${App.geom.roomArea(r).toFixed(2)} m²</small></button>
       <button class="rent" data-enter="${App.core.esc(r.id)}"></button></div>`).join('')
-      + `<div class="rrow"><button data-room="__all"><span>${App.core.tr('全屋', 'Whole home')}</span><small>${counted.reduce((a, r) => a + App.geom.roomArea(r), 0).toFixed(2)} m²</small></button></div>`;
+      + `<div class="rrow"><button data-room="__all">${overview}</button></div>`;
     syncRoomListSel();
     document.querySelectorAll('#roomList button[data-room]').forEach(b => b.onclick = () => {
       const id = b.dataset.room;
       if (id === roomView.id){ exitRoom(); return; }
       if (id === '__all'){
+        if (building && opt.mode === 'walk') setMode('orbit');
         if (roomView.id) exitRoom();
         else if (opt.mode !== 'walk') flyTo(isoWhole());
         syncRoomListSel(id);
@@ -1903,22 +1971,20 @@ globalThis.App.initializeView3d = async function(){
   }
 
   // 只重建变化的部分（换方案也算变化：planRev）
-  function sync(force){
+  function sync(force, refitDuplex = false){
     if (!inited || (!active && !force)) return;
-    const lastFloor=activeBuildingFloor();
-    building=duplex3d ? (App.duplex?.peek?.() ?? App.duplex?.current?.()) : null;
-    const currentFloor=activeBuildingFloor(), center=PC();
-    if (lastFloor?.id!==currentFloor?.id){
-      if (opt.mode==='walk') resetWalk();
-      if (active && !anim && lastSceneCenter && lastFloor && currentFloor && buildingFloor(lastFloor.id)){
-        const offset=new THREE.Vector3(M(lastSceneCenter.x-center.x),M(lastFloor.elevation-currentFloor.elevation),M(lastSceneCenter.y-center.y));
-        camera.position.add(offset); orbit.target.add(offset);
-        if (fly){
-          for (const pose of [fly.A,fly.B]){ pose.p.add(offset); pose.t.add(offset); }
-        }
-      }
+    const previousFloorId = building?.activeFloorId;
+    building = duplex3d ? (App.duplex?.peek?.() ?? App.duplex?.current?.()) : null;
+    const floorChanged = previousFloorId !== building?.activeFloorId;
+    const nextMode = building && App.duplex?.displayMode?.() === 'floor' ? 'floor' : 'building';
+    const scopeChanged = nextMode !== duplexMode;
+    duplexMode = nextMode;
+    const reframe = !force && !anim && !stage.classList.contains('animating') &&
+      (floorChanged || Boolean(building && (scopeChanged || refitDuplex)));
+    if (reframe){
+      if (!floorChanged) rememberWalkExit();
+      resetWalk();
     }
-    lastSceneCenter=center;
     const workspace = App.store.ui.mode;
     const workspaceChanged = workspace !== syncedWorkspace;
     syncedWorkspace = workspace;
@@ -1938,6 +2004,7 @@ globalThis.App.initializeView3d = async function(){
     if (archChanged){ sigArch = a; buildArch(); }
     if (force || f !== sigFurn){ sigFurn = f; buildFurn(); }
     syncFurnitureVisibility();
+    if (scopeChanged || refitDuplex) updateDuplexVisibility();
     if (sourcesChanged || workspaceChanged) applyLight();
     if (force || l !== sigLabels){ sigLabels = l; buildLabels(); }
     const mepChanged = archChanged || m !== sigMep;
@@ -1962,15 +2029,51 @@ globalThis.App.initializeView3d = async function(){
         if (roomView.arrived && !roomView.fallback) applyRoomClip(roomView.id);
       }
     }
+    if (reframe){
+      // Flush drag inertia before fitting so a prior near-horizontal orbit cannot pull the new view off target.
+      const damping = orbit.enableDamping;
+      orbit.enableDamping = false;
+      orbit.update();
+      orbit.enableDamping = damping;
+      const fitted = isoWhole();
+      wholeView = fitted.wholeView;
+      setPose(fitted);
+    }
   }
 
   // CSS2DRenderer 只看标签自身的 visible，不继承父级，所以逐个设置
   function showLabels(v){ labelG.visible = v; labelG.children.forEach(o => o.visible = v); }
+  function updateDuplexVisibility(){
+    const floor = activeBuildingFloor();
+    const showBuilding = duplexDisplayMode() === 'building';
+    const expanded = grow > .95;
+    stackedFloors.visible = expanded && showBuilding;
+    connectedStairs.visible = expanded;
+    ground.visible = showBuilding || !floor || !building.floors.some(item => item.elevation < floor.elevation);
+    for (const {slab} of renderedFloors.values()){
+      for (const part of slab.children){
+        if (part.userData.floorSeam) part.visible = showBuilding;
+      }
+    }
+    for (const flight of connectedStairs.children){
+      const stair = building?.stairs.find(item => item.id === flight.userData.stairId);
+      const fromFloor = stair && buildingFloor(stair.fromFloorId);
+      const toFloor = stair && buildingFloor(stair.toFloorId);
+      flight.visible = Boolean(fromFloor && toFloor && (showBuilding || floor === fromFloor || floor === toFloor));
+      if (!flight.visible) continue;
+      // A single-level view shows the half of an adjoining stair nearest that level.
+      const halfway = (fromFloor.elevation + toFloor.elevation) / 2;
+      for (const tread of flight.children){
+        tread.visible = showBuilding || (floor === fromFloor
+          ? tread.userData.elevation <= halfway : tread.userData.elevation > halfway);
+      }
+    }
+  }
   function applyGrow(){
     if (!inited) return;
     archUp.scale.y = Math.max(grow, .001);
     furnG.scale.y = Math.max(furnGrow, .001);
-    stackedFloors.visible=connectedStairs.visible=grow>.95;
+    updateDuplexVisibility();
     updateCeilingVisibility();
   }
 
@@ -2014,7 +2117,8 @@ globalThis.App.initializeView3d = async function(){
     const bounds=App.store.BOUNDS;
     let x0=bounds.x, y0=bounds.y, x1=x0+bounds.w, y1=y0+bounds.h;
     let bottom=0, top=App.store.ROOMS.reduce((height,room)=>Math.max(height,ceilingY(room.id)),2.8);
-    for (const floor of building?.floors ?? []){
+    const fitFloors = duplexDisplayMode() === 'building' ? building?.floors ?? [] : [];
+    for (const floor of fitFloors){
       if (floor.id===activeFloor.id) continue;
       const {x,y,w,h}=floor.plan.bounds, data=floor.state.ceiling;
       const base=M(floor.elevation-activeFloor.elevation);
@@ -2854,9 +2958,14 @@ globalThis.App.initializeView3d = async function(){
         if (b && b.X1-b.X0>2*margin) mv.x=THREE.MathUtils.clamp(p.x+mv.x,b.X0+margin,b.X1-margin)-p.x;
         if (b && b.Z1-b.Z0>2*margin) mv.z=THREE.MathUtils.clamp(p.z+mv.z,b.Z0+margin,b.Z1-margin)-p.z;
       }
-      if (!stepAcrossFloors(mv.x,mv.z)){
-        if (mv.x) stepAcrossFloors(mv.x,0);
-        if (mv.z) stepAcrossFloors(0,mv.z);
+      // Keep each step short enough to detect a stair landing even at low frame rates.
+      const steps = Math.max(1, Math.ceil(Math.hypot(mv.x, mv.z) / .05));
+      const stepX = mv.x / steps, stepZ = mv.z / steps;
+      for (let i = 0; i < steps; i++){
+        if (stepAcrossFloors(stepX, stepZ)) continue;
+        const alongX = stepX !== 0 && stepAcrossFloors(stepX, 0);
+        const alongZ = stepZ !== 0 && stepAcrossFloors(0, stepZ);
+        if (!alongX && !alongZ) break;
       }
       return;
     }
@@ -2894,6 +3003,8 @@ globalThis.App.initializeView3d = async function(){
   function syncModeBtns(){
     document.querySelectorAll('#modes3d .btn').forEach(b => b.classList.toggle('on', b.dataset.mode === opt.mode));
     App.core.$('#walkShot').hidden = opt.mode !== 'walk' || App.core.PUBLIC_ACCESS === 'guest';
+    updateDuplexVisibility();
+    App.duplex?.renderPicker?.();
     applyTransparency(); syncLayerControls();
   }
   function syncCutBtns(){ document.querySelectorAll('[data-cut]').forEach(b => b.classList.toggle('on', +b.dataset.cut === opt.cut)); }
@@ -3143,12 +3254,17 @@ globalThis.App.initializeView3d = async function(){
     };
     return {
       activeFloorId:building.activeFloorId,
+      displayMode:duplexDisplayMode(),
       floors:building.floors.map(floor=>{
         const {worldY,slab,ceilings}=renderedFloors.get(floor.id);
         const slabs=slab.children.filter(mesh=>mesh.userData.slab);
+        const seams=slab.children.filter(mesh=>mesh.userData.floorSeam);
         const roofs=ceilings.children.flatMap(group=>group.children.filter(mesh=>mesh.userData.baseCeiling));
-        return {id:floor.id,elevation:floor.elevation,worldY,
-          ...(hasPoint ? {slabAtPoint:pointHeight(slabs,worldY+.04,-1),
+        const seamCount=parts=>parts.reduce((total,mesh)=>total+mesh.userData.seamPatches,0);
+        return {id:floor.id,elevation:floor.elevation,worldY,visible:visibleInScene(slab),seamParts:seamCount(seams),
+          visibleSeamParts:seamCount(seams.filter(visibleInScene)),
+          ...(hasPoint ? {slabAtPoint:pointHeight(slabs,worldY+.04,-1),seamAtPoint:pointHeight(seams,worldY+.04,-1),
+            seamBottomAtPoint:pointHeight(seams,worldY-slabThickness-.01,1),
             ceilingAtPoint:pointHeight(roofs,worldY+.02,1)} : {}),
         };
       }),
@@ -3156,6 +3272,7 @@ globalThis.App.initializeView3d = async function(){
         const group=connectedStairs.children.find(flight=>flight.userData.stairId===stair.id);
         const elevations=group?.children.map(tread=>tread.userData.elevation) ?? [];
         return {id:stair.id,fromFloorId:stair.fromFloorId,toFloorId:stair.toFloorId,treadCount:elevations.length,
+          visibleTreadCount:group?.children.filter(visibleInScene).length ?? 0,
           minElevation:elevations.length ? Math.min(...elevations) : null,
           maxElevation:elevations.length ? Math.max(...elevations) : null};
       }),
@@ -3173,7 +3290,7 @@ globalThis.App.initializeView3d = async function(){
 
   function relang(){ syncWalkTexts(); if (inited){ buildLabels(); renderRoomBar(); syncMepCircuits(); } }
 
-  App.view3d = window.View3D = {enter, exit, abandonView, relang, sync:() => sync(), shotURL, previewFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
+  App.view3d = window.View3D = {enter, exit, abandonView, relang, sync:() => sync(), syncDuplexView:() => sync(false,true), shotURL, previewFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
     setTransparency, setLayerVisible, setMepSystem, setMepCircuit, setMepProposalHighlight, xrayDiagnostics, lightingDiagnostics, duplexInspection,
     flyIso: () => active && !anim && flyTo(isoWhole()),
     flyTop: () => active && !anim && flyTo(topWhole()),

@@ -106,6 +106,50 @@
     return faces;
   }
 
+  function convexParts(ring,triangulate){
+    const oriented=areaTwice(ring)<0 ? [...ring].reverse() : ring;
+    const convex=oriented.every((point,index)=>cross(point,oriented[(index+1)%oriented.length],
+      oriented[(index+2)%oriented.length])>=-EPSILON);
+    return convex ? [oriented] : trianglesOf(oriented,triangulate);
+  }
+
+  function intersectRings(first,second,triangulate){
+    if (first.length===second.length && first.every(([x,y],index)=>x===second[index][0] && y===second[index][1])){
+      return [first];
+    }
+    const overlap=[];
+    const clips=convexParts(second,triangulate).map(poly=>({poly,box:bounds(poly)}));
+    for (const subject of convexParts(first,triangulate)){
+      const subjectBox=bounds(subject);
+      for (const {poly,box} of clips){
+        if (!boundsOverlap(subjectBox,box)) continue;
+        let fragment=subject;
+        for (let i=0;i<poly.length && fragment.length>=3;i++){
+          fragment=splitByEdge(fragment,poly[i],poly[(i+1)%poly.length]).inside;
+        }
+        if (areaTwice(fragment)>EPSILON) overlap.push(fragment);
+      }
+    }
+    return overlap;
+  }
+
+  function wallSeamPatches(lowerFaces,upperFaces,levelRise,slabDepth,triangulate){
+    if (levelRise<=0 || slabDepth<=0) return [];
+    const upper=upperFaces.filter(face=>Math.abs(face.bottom)<EPSILON).map(({poly})=>({poly,box:bounds(poly)}));
+    const patches=[];
+    for (const lower of lowerFaces){
+      const depth=levelRise-lower.top;
+      // A display seam can complete the slab edge at a joined wall. A larger gap
+      // represents actual separation in the model, including intentionally low walls.
+      if (depth<=EPSILON || depth>slabDepth+EPSILON) continue;
+      const lowerBox=bounds(lower.poly);
+      for (const {poly,box} of upper) if (boundsOverlap(lowerBox,box)){
+        for (const overlap of intersectRings(lower.poly,poly,triangulate)) patches.push({poly:overlap,depth});
+      }
+    }
+    return patches;
+  }
+
   function edgeCuts(a,b,c,d){
     const dx=b[0]-a[0], dy=b[1]-a[1], ex=d[0]-c[0], ey=d[1]-c[1];
     const rx=c[0]-a[0], ry=c[1]-a[1], determinant=dx*ey-dy*ex;
@@ -269,7 +313,7 @@
     return Math.max(reach(0,1400,220),reach(1290,1580,90));
   }
 
-  const api={cutFloorRing,cutBoundarySegments,pointInVoid,stairTreads,walkSurface,walkCollisionRadius};
+  const api={cutFloorRing,cutBoundarySegments,wallSeamPatches,pointInVoid,stairTreads,walkSurface,walkCollisionRadius};
   globalThis.InteriorDuplex3d=api;
   if (globalThis.App) globalThis.App.duplex3d=api;
 })();

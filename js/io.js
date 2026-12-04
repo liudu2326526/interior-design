@@ -17,7 +17,7 @@
     const schemeName = clean(scheme?.name, 24);
     const name = schemeName && schemeName !== projectName
       ? `${clean(projectName, 53 - [...schemeName].length)} - ${schemeName}` : projectName;
-    return `${name} - ${label}.${extension}`;
+    return `${name} - ${clean(label, 55)}.${extension}`;
   }
   function dataURLBlob(url){
     const [head, b64] = url.split(',');
@@ -103,7 +103,10 @@
     const scene = is3D();
     const ceiling = App.ceilingEditor?.active() || App.ceilingEditor?.overlayVisible();
     const label = scene ? tr('3D 场景', '3D view') : ceiling ? tr('顶面视图', 'Ceiling view') : tr('户型平面', 'Floor plan');
-    const name = projectFileName(label, 'png');
+    const floor = App.duplex?.active();
+    const whole = scene && (App.view3d?.walking?.() || App.duplex?.displayMode?.() === 'building');
+    const scope = floor && (whole ? tr('整栋', 'Whole building') : floor.name);
+    const name = projectFileName(scope ? label + ' - ' + scope : label, 'png');
     try {
       const url = await studioShot({scale:scene ? 2 : 1, preserveView:true});
       if (!url || url === 'data:,') throw new Error('Empty snapshot');
@@ -127,7 +130,9 @@
       const {furniture, rooms, demolished} = App.store.state;
       const floorFurniture = furniture.filter(item => !App.ceilingFurniture.is(item));
       const isCeilingView = App.ceilingEditor?.active() || App.ceilingEditor?.overlayVisible();
-      const name = projectFileName(tr('户型平面', 'Floor plan'), 'dwg');
+      const floor = App.duplex?.active();
+      const label = tr('户型平面', 'Floor plan');
+      const name = projectFileName(floor ? label + ' - ' + floor.name : label, 'dwg');
       const response = await fetch(studioPath('/api/export/dwg'), {
         method:'POST',
         headers:{'Content-Type':'application/json'},
@@ -177,6 +182,7 @@
     for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.view === viewMode));
     App.core.svg.setAttribute('aria-hidden', String(is3D()));
     App.core.$('#view3d').setAttribute('aria-hidden', String(!is3D()));
+    App.duplex?.renderPicker();
   }
   function syncViewLoading(){
     const waiting = requestedView === '3d' && !App.view3d;

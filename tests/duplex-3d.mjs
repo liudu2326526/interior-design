@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ShapeUtils, Vector2 } from '../vendor/three-0.160.0-f01d50594f24/build/three.module.min.js';
 import '../js/duplex-3d.js';
 
-const {cutBoundarySegments,cutFloorRing,pointInVoid,stairTreads,walkSurface}=globalThis.InteriorDuplex3d;
+const {cutBoundarySegments,cutFloorRing,pointInVoid,stairTreads,wallSeamPatches,walkSurface}=globalThis.InteriorDuplex3d;
 const rectangle=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
 const triangulate=ring=>ShapeUtils.triangulateShape(ring.map(([x,y])=>new Vector2(x,y)),[]);
 const area=faces=>faces.reduce((sum,[[ax,ay],[bx,by],[cx,cy]])=>sum+((bx-ax)*(cy-ay)-(by-ay)*(cx-ax))/2,0);
@@ -25,6 +25,30 @@ test('slab and ceiling cutouts subtract internal, overlapping, and cross-room op
 test('cross-room cutout preserves the filled part of a concave room',()=>{
   const room=[[0,0],[10,0],[10,4],[4,4],[4,10],[0,10]];
   assert.ok(Math.abs(area(cutFloorRing(room,[rectangle(2,2,8,8)],triangulate))-44)<1e-8);
+});
+
+test('stacked caps fill the shared wall band within the slab depth and preserve an opening',()=>{
+  const exterior=rectangle(0,0,1000,200);
+  const lower=[{poly:exterior,top:2800},{poly:rectangle(1000,0,1800,200),top:2520}];
+  const upper=[
+    {poly:rectangle(100,50,1800,250),bottom:0},
+    {poly:rectangle(0,400,1100,600),bottom:0},
+    {poly:rectangle(0,0,200,200),bottom:2000},
+  ];
+  const caps=wallSeamPatches(lower,upper,2880,160,triangulate);
+  assert.deepEqual(caps.map(({depth})=>depth),[80]);
+  assert.equal(area(cutFloorRing(caps[0].poly,[],triangulate)),135000);
+  assert.equal(area(cutFloorRing(caps[0].poly,[rectangle(400,0,600,210)],triangulate)),105000);
+  assert.equal(wallSeamPatches(lower,upper,3100,160,triangulate).length,0);
+});
+
+test('a concave wall band meets the next floor without filling the interior pocket',()=>{
+  const band=[[0,0],[10,0],[10,3],[3,3],[3,10],[0,10]];
+  const upper=rectangle(1,-2,8,8);
+  const caps=wallSeamPatches([{poly:band,top:2800}],[{poly:upper,bottom:0}],2880,160,triangulate);
+  const coverage=caps.reduce((sum,cap)=>sum+area(cutFloorRing(cap.poly,[],triangulate)),0);
+  assert.ok(Math.abs(coverage-31)<1e-8);
+  assert.ok(caps.every(cap=>!pointInVoid({voids:[cap.poly]},7,7)));
 });
 
 const landing={

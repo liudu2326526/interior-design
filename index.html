@@ -360,7 +360,10 @@ main.animating #roomBar{opacity:.85}
 .scheme-compare-head{flex-wrap:wrap}
 .scheme-compare-title{display:flex;align-items:baseline;gap:5px 12px;flex-wrap:wrap}
 .scheme-compare-title small{color:#6d6255}
-.scheme-compare-tools{display:flex;align-items:center;gap:5px}
+.scheme-compare-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+#schemeCompareFloorControl{display:flex;align-items:center;gap:6px;color:#6d6255}
+#schemeCompareFloorControl[hidden]{display:none}
+#schemeCompareFloor{min-width:82px;max-width:150px;text-overflow:ellipsis}
 .scheme-compare-tools .btn{border:1px solid var(--line);background:#fff;min-width:32px}
 .scheme-compare-tools .btn:hover{background:var(--paper)}
 .scheme-compare-tools .btn:disabled{opacity:.46;cursor:default}
@@ -1090,12 +1093,28 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
   min-height:51px;border-bottom:1px solid var(--line)
 }
 .toolbar-primary.has-duplex{
-  grid-template-columns:minmax(0,1fr) auto auto minmax(0,218px) auto auto;
+  grid-template-columns:minmax(0,1fr) auto auto auto auto auto;
   grid-template-areas:"identity workspace view floor panes global";
 }
-#duplexFloorControl{grid-area:floor;min-width:0}
+#duplexFloorControl{grid-area:floor;display:flex;align-items:center;gap:3px;min-width:0}
 #duplexFloorControl[hidden]{display:none}
-#duplexFloorSelect{max-width:100%;text-overflow:ellipsis}
+#duplexFloorMenu{min-width:0}
+#duplexWholeView,#duplexFloorSummary{border:1px solid var(--line);background:var(--panel);border-radius:7px;white-space:nowrap}
+#duplexWholeView[aria-pressed="true"],#duplexFloorControl[data-scope="floor"] #duplexFloorSummary{
+  border-color:var(--accent);background:var(--accent-soft);color:var(--ink)
+}
+#duplexFloorSummary{display:flex;align-items:center;gap:5px;padding:5px 8px;min-height:30px}
+#duplexFloorSummary::after{content:"";width:5px;height:5px;border:solid currentColor;border-width:0 1px 1px 0;
+  transform:rotate(45deg) translateY(-2px);margin-inline:2px;flex:none}
+#duplexFloorMenu[open] > summary::after{transform:rotate(225deg) translateY(-2px)}
+#duplexFloorPrefix{font-size:11px;color:var(--muted)}
+#duplexFloorName{font-weight:600;overflow:hidden;text-overflow:ellipsis;max-width:104px}
+#duplexFloorOptions{width:min(218px,calc(100vw - 24px));max-height:min(300px,54dvh);min-width:0;
+  padding:4px;gap:1px;overflow:auto;overscroll-behavior:contain}
+#duplexFloorOptions .btn{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;min-width:0;white-space:normal}
+#duplexFloorOptions .btn span{min-width:0;overflow-wrap:anywhere}
+#duplexFloorOptions .btn small{flex:none;color:var(--muted);font-size:11px;white-space:nowrap}
+#duplexFloorOptions .btn[aria-current="true"]{background:var(--accent-soft);font-weight:600}
 .toolbar-secondary{z-index:1;grid-template-columns:minmax(0,1fr) auto;height:43px}
 .toolbar-identity,.toolbar-global,.toolbar-display,#toolbarCommands,#toolbarOptions{display:flex;align-items:center;gap:6px;min-width:0}
 .toolbar-identity{grid-area:identity}
@@ -1177,6 +1196,11 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 .menu-pop.toolbar-layer-pop{width:min(310px,calc(100vw - 20px));gap:4px;padding:6px;max-height:min(65dvh,470px);overflow:auto}
 .toolbar-layer-pop .grp{flex-wrap:wrap}
 .toolbar-layer-pop #mep3dCircuit{max-width:100%}
+@media (max-width:1080px){
+  #duplexFloorControl{position:relative;justify-self:start;max-width:100%}
+  #duplexFloorMenu{position:static}
+  #duplexFloorOptions{inset-inline-start:0;inset-inline-end:auto}
+}
 @media (max-width:920px){
   .toolbar-primary{
     grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:35px 35px;
@@ -1186,14 +1210,12 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
     grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:35px 35px auto;
     grid-template-areas:"identity identity global" "workspace view panes" "floor floor floor";
   }
-  #duplexFloorControl{justify-self:start;max-width:100%}
 }
 @media (921px <= width <= 1080px){
   .toolbar-primary.has-duplex{
     grid-template-columns:minmax(0,1fr) auto auto auto auto;
     grid-template-areas:"identity workspace view panes global" "floor floor floor floor floor";
   }
-  #duplexFloorControl{justify-self:start;max-width:100%}
 }
 @media (max-width:760px){
   .toolbar-primary,.toolbar-secondary{padding-inline:8px}
@@ -1234,6 +1256,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
   .toolbar-primary{min-height:53px}
   .toolbar-secondary{height:49px}
   .toolbar-primary :is(.menu summary,#schemeMore summary,.scheme-select,.toolbar-standalone),.toolbar-secondary .menu summary{min-height:38px}
+  #duplexWholeView,#duplexFloorSummary,#duplexFloorOptions .btn{min-height:40px}
   #toolbarCommands .btn,#zoomControls .btn,#toolbarHistory .btn{padding-inline:6px}
 }
 @media (pointer:coarse) and (max-width:920px){
@@ -1317,8 +1340,12 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
         <button class="btn" type="button" data-view="3d" aria-pressed="false">3D</button>
       </div>
       <span id="viewLoadStatus" role="status" class="sr-only"></span>
-      <div class="grp" id="duplexFloorControl" hidden>
-        <select class="btn scheme-select" id="duplexFloorSelect" aria-label="楼层" data-en-aria-label="Floor"></select>
+      <div id="duplexFloorControl" hidden>
+        <button class="btn only3d" id="duplexWholeView" type="button" aria-pressed="false">整栋</button>
+        <details class="menu" id="duplexFloorMenu" data-toolbar-popover>
+          <summary class="btn" id="duplexFloorSummary"><span id="duplexFloorPrefix"></span><span id="duplexFloorName"></span></summary>
+          <div class="menu-pop" id="duplexFloorOptions" role="group" aria-label="楼层"></div>
+        </details>
       </div>
       <div class="grp" id="paneBtns">
         <button class="btn chip" id="tgLib" type="button" aria-controls="libraryPane">
@@ -1871,6 +1898,10 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
       <small data-en="Same scale · linked zoom and pan">同尺度 · 同步缩放与平移</small>
     </div>
     <div class="scheme-compare-tools">
+      <label id="schemeCompareFloorControl" hidden>
+        <span data-en="Floor">楼层</span>
+        <select id="schemeCompareFloor" class="scheme-select"></select>
+      </label>
       <button id="schemeCompareOut" class="btn" type="button" title="缩小" data-en-title="Zoom out">−</button>
       <button id="schemeCompareFit" class="btn" type="button" title="适应视图" data-en-title="Fit plans">100%</button>
       <button id="schemeCompareIn" class="btn" type="button" title="放大" data-en-title="Zoom in">+</button>
@@ -1915,7 +1946,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/mep-network.js?v=7"></script>
 <script src="./js/mep-rules.js?v=1"></script>
 <script src="./js/store.js?v=12"></script>
-<script src="./js/duplex.js?v=1"></script>
+<script src="./js/duplex.js?v=2"></script>
 <script src="./js/dimension-calibration.js?v=6"></script>
 <script src="./js/draw2d.js?v=19"></script>
 <script src="./js/furniture-elevation.js?v=2"></script>
@@ -1924,20 +1955,20 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/panel.js?v=21"></script>
 <script src="./js/interact.js?v=29"></script>
 <script src="./js/ceiling-editor.js?v=14"></script>
-<script src="./js/print-report.js?v=1"></script>
+<script src="./js/print-report.js?v=2"></script>
 <script src="./js/toolbar-responsive.js?v=1"></script>
-<script src="./js/io.js?v=23"></script>
+<script src="./js/io.js?v=24"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
 <script src="./js/import.js?v=18"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
 <script src="./js/assistant.js?v=16"></script>
-<script src="./js/schemes-compare.js?v=4"></script>
-<script src="./js/schemes-ui.js?v=3"></script>
+<script src="./js/schemes-compare.js?v=5"></script>
+<script src="./js/schemes-ui.js?v=4"></script>
 <script src="./js/projects.js?v=19"></script>
 <script src="./js/room-start.js?v=1"></script>
 <script src="./js/tour.js?v=5"></script>
-<script src="./js/duplex-3d.js?v=1"></script>
-<script src="./js/view3d-loader.js?v=1" data-models="./js/view3d-models.js?v=7" data-engine="./js/view3d.js?v=35"></script>
+<script src="./js/duplex-3d.js?v=2"></script>
+<script src="./js/view3d-loader.js?v=1" data-models="./js/view3d-models.js?v=7" data-engine="./js/view3d.js?v=37"></script>
 <script src="./js/mep-editor.js?v=15"></script>
 </body>
 </html>

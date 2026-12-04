@@ -9,7 +9,7 @@
     value.every(num => typeof num === 'number' && Number.isFinite(num) && Math.abs(num) <= 100_000_000);
   const name = (value, fallback) => typeof value === 'string' && value.trim() ? value.trim().slice(0, 80) : fallback;
   const unique = items => new Set(items.map(item => item.id)).size === items.length;
-  let building = null;
+  let building = null, scope = 'building';
 
   function normalize(input, validateScene){
     if (input?.version !== 1 || !Array.isArray(input.floors) || input.floors.length < 2 ||
@@ -91,31 +91,85 @@
     return active(building);
   }
 
-  function label(floor){
+  function elevationLabel(floor){
     const level = (floor.elevation > 0 ? '+' : '') + (floor.elevation / 1000).toFixed(3);
-    return floor.name + ' · ' + level + ' m' +
+    return level + ' m' +
       (floor.elevationSource === 'estimated' ? App.core.tr('（估算）', ' (estimated)') : '');
   }
+  const label = floor => `${floor.name} · ${elevationLabel(floor)}`;
 
-  const picker = document.getElementById('duplexFloorSelect');
   const control = document.getElementById('duplexFloorControl');
+  const wholeView = document.getElementById('duplexWholeView');
+  const menu = document.getElementById('duplexFloorMenu');
+  const summary = document.getElementById('duplexFloorSummary');
+  const prefix = document.getElementById('duplexFloorPrefix');
+  const currentName = document.getElementById('duplexFloorName');
+  const options = document.getElementById('duplexFloorOptions');
+  const in3D = () => App.io?.is3D?.() ?? document.body.classList.contains('m3d');
+  const displayMode = () => scope;
+  const select = (id, options) => App.projects.selectFloor(id, options);
+
+  function setDisplayMode(mode){
+    if (!building || (mode !== 'building' && mode !== 'floor')) return false;
+    const view = App.view3d;
+    const shouldSync = scope !== mode || view?.walking?.();
+    scope = mode;
+    if (shouldSync){
+      if (view?.syncDuplexView) view.syncDuplexView();
+      else view?.sync();
+    }
+    renderPicker();
+    return true;
+  }
+
+  function floorOption(floor){
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn';
+    button.dataset.duplexFloorId = floor.id;
+    button.title = label(floor);
+    const name = document.createElement('span');
+    name.textContent = floor.name;
+    const elevation = document.createElement('small');
+    elevation.textContent = elevationLabel(floor);
+    button.append(name, elevation);
+    return button;
+  }
+
   let previousOptions = '';
   function renderPicker(){
-    if (!picker || !control) return;
+    if (!control) return;
     control.hidden = !building;
     control.closest('.toolbar-primary')?.classList.toggle('has-duplex', Boolean(building));
-    if (!building) return;
+    if (!building){ menu.open = false; return; }
+    const {tr} = App.core;
+    const floor = active(building), is3D = in3D();
+    const whole = is3D && (scope === 'building' || App.view3d?.walking?.());
+    control.dataset.scope = whole ? 'building' : 'floor';
+    wholeView.setAttribute('aria-pressed', String(Boolean(whole)));
+    wholeView.textContent = tr('整栋', 'Whole building');
+    prefix.hidden = Boolean(whole);
+    prefix.textContent = is3D ? tr('单层', 'One floor') : tr('楼层', 'Floor');
+    currentName.textContent = whole ? tr('只看某一层', 'Choose floor') : floor.name;
+    summary.title = whole ? tr(`当前编辑 ${floor.name}`, `Editing ${floor.name}`) : label(floor);
+    options.setAttribute('aria-label', is3D ? tr('只看某一层', 'Show one floor') : tr('切换编辑楼层', 'Switch editing floor'));
     const signature = JSON.stringify(building.floors.map(floor => [floor.id, label(floor)]));
     if (signature !== previousOptions){
-      picker.replaceChildren(...building.floors.map(floor => new Option(label(floor), floor.id)));
+      options.replaceChildren(...building.floors.map(floorOption));
       previousOptions = signature;
     }
-    picker.value = building.activeFloorId;
-    picker.title = label(active(building));
+    for (const button of options.children) button.setAttribute('aria-current', String(button.dataset.duplexFloorId === floor.id));
   }
-  const select = (id, options) => App.projects.selectFloor(id, options);
-  picker?.addEventListener('change', () => {
-    if (!select(picker.value)) renderPicker();
+  wholeView?.addEventListener('click', () => {
+    menu.open = false;
+    setDisplayMode('building');
+  });
+  options?.addEventListener('click', event => {
+    const id = event.target.closest('[data-duplex-floor-id]')?.dataset.duplexFloorId;
+    if (!building || !id || (id !== building.activeFloorId && !select(id))) return;
+    if (in3D()) setDisplayMode('floor');
+    menu.open = false;
+    summary.focus({preventScroll:true});
   });
 
   function floorMarkup(source, floorId, {labels = true} = {}){
@@ -149,8 +203,13 @@
   }
 
   App.duplex = {
-    normalize, projectSnapshot, snapshot, current, openFloor, select, renderPicker, floorMarkup, label,
+    normalize, projectSnapshot, snapshot, current, openFloor, select, renderPicker, floorMarkup, label, displayMode, setDisplayMode,
     active: () => active(building), peek: () => building,
-    install(source){ building = source; renderPicker(); },
+    install(source){
+      building = source;
+      scope = 'building';
+      if (menu) menu.open = false;
+      renderPicker();
+    },
   };
 })();

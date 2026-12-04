@@ -149,8 +149,10 @@
     }).join('');
     const openings = App.draw2d.openingsMarkup(plan.wins.map(drawWindow), plan.doors, plan.slides, plan.bounds, false);
     svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+    const floor = App.duplex.floorMarkup(snapshot.building, snapshot.floorId);
     svg.innerHTML = `<g data-comparison-layer="rooms">${rooms.shapes}</g>
       <g data-comparison-layer="furniture">${furnitureMarkup(state)}</g>
+      ${floor ? '<g data-comparison-layer="floor">' + floor + '</g>' : ''}
       <g data-comparison-layer="walls">${wallMarkup}</g>
       <g data-comparison-layer="openings">${openings}</g>
       <g data-comparison-layer="labels" aria-hidden="true">${rooms.labels}</g>
