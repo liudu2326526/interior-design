@@ -139,3 +139,19 @@ test('walkers can turn into an adjacent flight before reaching the corner centre
   assert.ok(towardsLower.stairProgress<450);
   assert.ok(towardsLower.elevation<400);
 });
+
+test('an intermediate collinear point does not shrink clearance at a stair turn',()=>{
+  const stair={id:'turn',fromFloorId:'lower',toFloorId:'upper',width:750,
+    path:[[575,2286,0],[575,3275,540],[999,3275,900],[3419.214,3275,2880]]};
+  const building={stairs:[stair],floors:[{id:'lower',elevation:0,voids:[]},
+    {id:'upper',elevation:2880,voids:[{poly:rectangle(1300,2850,3419,3650)}]}]};
+  let pose={x:575,y:3196,floorId:'lower',elevation:910*540/989,stairId:'turn',stairProgress:910};
+  for (let x=595;x<=3435;x+=20){
+    const point={x,y:3196};
+    const surface=walkSurface(building,pose,point);
+    assert.ok(surface,`Blocked at ${x} before reaching the upper landing`);
+    pose={...point,...surface};
+  }
+  assert.equal(pose.floorId,'upper');
+  assert.equal(pose.elevation,2880);
+});

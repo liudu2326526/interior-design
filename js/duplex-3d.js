@@ -256,6 +256,15 @@
     return {floorId:previous.floorId,elevation:projection.elevation,stairId:stair.id,stairProgress:projection.progress};
   }
 
+  function straightFlightLength(segments,index){
+    const {ux,uy}=segments[index];
+    const continues=segment=>segment.ux*ux+segment.uy*uy>=1-EPSILON;
+    let start=index, end=index;
+    while (start>0 && continues(segments[start-1])) start--;
+    while (end<segments.length-1 && continues(segments[end+1])) end++;
+    return segments[end].start+segments[end].length-segments[start].start;
+  }
+
   function climb(building,stair,profile,previous,next,distance){
     const {segments,total,width}=profile;
     if (!Number.isFinite(previous.stairProgress)) return null;
@@ -271,7 +280,9 @@
       const direction=candidate.index-currentIndex;
       if (Math.abs(direction)!==1 || !candidate.onTread) return false;
       const nextFlight=segments[candidate.index], joint=segments[Math.max(currentIndex,candidate.index)];
-      const radius=Math.min(width/4,160,current.length/4,nextFlight.length/4);
+      // CAD can split a straight flight at intermediate measured heights.
+      const radius=Math.min(width/4,160,straightFlightLength(segments,currentIndex)/4,
+        straightFlightLength(segments,candidate.index)/4);
       const heading=(next.x-previous.x)*nextFlight.ux+(next.y-previous.y)*nextFlight.uy;
       return heading*direction>EPSILON &&
         Math.abs(previous.stairProgress-joint.start)<=radius && Math.abs(candidate.progress-joint.start)<=radius &&
