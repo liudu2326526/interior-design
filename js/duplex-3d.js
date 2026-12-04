@@ -114,6 +114,7 @@
   }
 
   function intersectRings(first,second,triangulate){
+    if (!boundsOverlap(bounds(first),bounds(second))) return [];
     if (first.length===second.length && first.every(([x,y],index)=>x===second[index][0] && y===second[index][1])){
       return [first];
     }
@@ -313,7 +314,7 @@
     return Math.max(reach(0,1400,220),reach(1290,1580,90));
   }
 
-  const api={cutFloorRing,cutBoundarySegments,wallSeamPatches,pointInVoid,stairTreads,walkSurface,walkCollisionRadius};
+  const api={cutFloorRing,cutBoundarySegments,intersectRings,wallSeamPatches,pointInVoid,stairTreads,walkSurface,walkCollisionRadius};
   globalThis.InteriorDuplex3d=api;
   if (globalThis.App) globalThis.App.duplex3d=api;
 })();

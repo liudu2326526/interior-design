@@ -230,6 +230,16 @@ async function checkDuplexBrowser({w, studio, check, assert, waitFor}){
         byFloor(living,'lower').ceilingAtPoint === null && byFloor(landing,'upper').slabAtPoint !== null &&
         byFloor(stairHole,'upper').slabAtPoint === null,
       '实际 3D 楼板、天花或挑空射线结果有误：' + JSON.stringify({living,landing,stairHole}));
+      assert(byFloor(landing,'upper').slabTopFinish === 'floor' && byFloor(landing,'upper').slabBottomFinish === 'structure' &&
+        byFloor(living,'upper').slabBottomAtPoint === null && byFloor(stairHole,'upper').slabBottomAtPoint === null,
+      '楼面饰面、楼板底面或洞口剖面有误：' + JSON.stringify({living,landing,stairHole}));
+      const change={action:'replace',path:['state','ceiling','baseHeight'],value:3100};
+      assert(studio.applyOps([{op:'editScene',changes:[change]}]).applied === 1, '无法设置下层原顶标高');
+      try {
+        const section=inspect(6200,4500), top=byFloor(section,'upper'), bottom=byFloor(section,'lower');
+        assert(Math.abs(bottom.ceilingAtPoint-3.1) < .001 && top.slabBottomAtPoint > bottom.ceilingAtPoint &&
+          Math.abs(top.slabAtPoint-3.2) < .001, '楼板盖住下层天花或移动了二层完成面：' + JSON.stringify(section));
+      } finally { studio.undo(); }
       const wall = byFloor(inspect(120,600),'upper');
       const curvedWall = byFloor(inspect(7661.4,561.4),'upper');
       assert(wall.seamAtPoint !== null && Math.abs(wall.seamAtPoint - wall.worldY) < .02 &&

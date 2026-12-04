@@ -583,13 +583,13 @@ globalThis.App.initializeView3d = async function(){
     });
   }
   const triangulatePlanRing = ring => THREE.ShapeUtils.triangulateShape(ring.map(([x,y])=>new THREE.Vector2(x,y)),[]);
-  function levelGeometry(poly, voids, thickness = 0, faceDown = false){
+  function levelGeometry(poly, voids, thickness = 0, faceDown = false, separateTop = false){
     if (!voids.length && !thickness){
       const geometry = new THREE.ShapeGeometry(shapeOf(poly,faceDown));
       geometry.rotateX(faceDown ? Math.PI/2 : -Math.PI/2);
       return geometry;
     }
-    if (!voids.length){
+    if (!voids.length && !separateTop){
       const geometry = new THREE.ExtrudeGeometry(shapeOf(poly), {depth:thickness,bevelEnabled:false});
       geometry.rotateX(-Math.PI/2);
       return geometry;
@@ -601,9 +601,12 @@ globalThis.App.initializeView3d = async function(){
       positions.push(X,h,Z);
       uv.push(X,-Z);
     };
-    for (const [a,b,c] of triangles){
-      if (thickness || !faceDown){ push(a,thickness); push(c,thickness); push(b,thickness); }
-      if (thickness || faceDown){ push(a,0); push(b,0); push(c,0); }
+    if (thickness || !faceDown) for (const [a,b,c] of triangles){
+      push(a,thickness); push(c,thickness); push(b,thickness);
+    }
+    const topCount=positions.length/3;
+    if (thickness || faceDown) for (const [a,b,c] of triangles){
+      push(a,0); push(b,0); push(c,0);
     }
     if (thickness) for (const [a,b] of duplex3d.cutBoundarySegments(poly,voids)){
       push(a,0); push(a,thickness); push(b,thickness);
@@ -613,6 +616,10 @@ globalThis.App.initializeView3d = async function(){
     geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
     geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
     geometry.computeVertexNormals();
+    if (separateTop && topCount){
+      geometry.addGroup(0,topCount,0);
+      geometry.addGroup(topCount,positions.length/3-topCount,1);
+    }
     return geometry;
   }
 
@@ -1502,6 +1509,32 @@ globalThis.App.initializeView3d = async function(){
     }
   }
 
+  function floorSlabDepth(floor,rooms){
+    if (!floor) return 0;
+    const below=building.floors.filter(candidate=>candidate.elevation<floor.elevation).at(-1);
+    if (!below) return 0;
+    const activeBelow=below.id===building.activeFloorId;
+    const lowerRooms=activeBelow ? App.store.ROOMS : below.plan.rooms;
+    const lowerCeiling=activeBelow ? ceiling() : ceilingModel.normalize(below.state.ceiling,lowerRooms);
+    const rise=floor.elevation-below.elevation;
+    const footprints=rooms.filter(room=>!isBay(room)).map(room=>room.poly);
+    let depth=slabThickness;
+    for (const room of lowerRooms){
+      if (outdoors(room) || isBay(room)) continue;
+      // Keep this estimated slab above any known interior ceiling it covers.
+      // A small gap keeps the authored ceiling finish clear of the structural face.
+      const available=M(rise-ceilingModel.baseHeight(lowerCeiling,room.id)-2);
+      if (available<=0 || available>=depth) continue;
+      const outline=!activeBelow && room.arcs?.length ? App.geom.roomOutline(room) : room.poly;
+      const covered=footprints.some(poly=>duplex3d.intersectRings(outline,poly,triangulatePlanRing).some(overlap=>{
+        const openings=crossingVoids(overlap,floor.voids);
+        return !openings.length || duplex3d.cutFloorRing(overlap,openings,triangulatePlanRing).length>0;
+      }));
+      if (covered) depth=available;
+    }
+    return depth;
+  }
+
   function buildFloor({plan,rooms,wins,data,layout,floor,roomState,previousDoors,passive=false}){
     const {walls,bays}=layout;
     const top=opt.cut === FULL_WALL_MODE ? M(ceilingModel.baseHeight(data)) : opt.cut;
@@ -1509,21 +1542,26 @@ globalThis.App.initializeView3d = async function(){
       .filter(candidate=>candidate.elevation>floor.elevation)
       .sort((a,b)=>a.elevation-b.elevation)[0];
     const aboveVoids = nextFloor?.voids ?? [];
-    const raised = floor && building.floors.some(candidate=>candidate.elevation<floor.elevation);
+    const depth=floorSlabDepth(floor,rooms);
+    const soffit=depth ? mat(ceilingModel.defaultColor,{roughness:.97},'slab') : null;
     const bayById = new Map(bays.map(bay => [bay.id,bay]));
     for (const r of rooms){
       const savedMaterial=roomState(r.id)?.mat;
       const kind=plan.materials?.[savedMaterial] ? savedMaterial : r.mat;
       const m=floorMat(kind,plan.materials?.[kind]?.sw);
       const bay=bayById.get(r.id), openAir=outdoors(r);
-      const thickness=bay ? M(bay.sill) : raised ? slabThickness : 0;
+      const structuralSlab=Boolean(depth && !bay);
+      const thickness=bay ? M(bay.sill) : depth;
       const voids=crossingVoids(r.poly,floor?.voids);
-      const geo=levelGeometry(r.poly,voids,thickness);
-      const fl=new THREE.Mesh(geo,bay && thickness && !voids.length ? [m,mat('#e9e4da',{},'floor')] : m);
+      const geo=levelGeometry(r.poly,voids,thickness,false,structuralSlab);
+      let materials=m;
+      if (structuralSlab) materials=[m,soffit];
+      else if (bay && thickness && !voids.length) materials=[m,mat('#e9e4da',{},'floor')];
+      const fl=new THREE.Mesh(geo,materials);
       fl.receiveShadow=true; fl.userData.room=r.id; fl.userData.slab=!bay;
       if (bay){ fl.castShadow=true; archUp.add(fl); }
       else {
-        if (raised) { fl.position.y=-thickness; fl.castShadow=true; }
+        if (structuralSlab) { fl.position.y=-thickness; fl.castShadow=true; }
         archFloor.add(fl);
       }
       watchXray(fl,'floor');
@@ -3247,11 +3285,12 @@ globalThis.App.initializeView3d = async function(){
     const hasPoint=Number.isFinite(x) && Number.isFinite(y);
     if (hasPoint) scene.updateMatrixWorld(true);
     const probe=hasPoint ? new THREE.Raycaster() : null;
-    const pointHeight=(roots,worldY,direction)=>{
+    const pointHit=(roots,worldY,direction)=>{
       probe.set(new THREE.Vector3(wx(x),worldY,wz(y)),new THREE.Vector3(0,direction,0));
-      const hits=probe.intersectObjects(roots,true);
-      return hits.length ? +hits[0].point.y.toFixed(4) : null;
+      return probe.intersectObjects(roots,true)[0];
     };
+    const pointHeight=hit=>hit ? +hit.point.y.toFixed(4) : null;
+    const finish=hit=>hit ? (hit.face.materialIndex===1 ? 'structure' : 'floor') : null;
     return {
       activeFloorId:building.activeFloorId,
       displayMode:duplexDisplayMode(),
@@ -3261,12 +3300,15 @@ globalThis.App.initializeView3d = async function(){
         const seams=slab.children.filter(mesh=>mesh.userData.floorSeam);
         const roofs=ceilings.children.flatMap(group=>group.children.filter(mesh=>mesh.userData.baseCeiling));
         const seamCount=parts=>parts.reduce((total,mesh)=>total+mesh.userData.seamPatches,0);
-        return {id:floor.id,elevation:floor.elevation,worldY,visible:visibleInScene(slab),seamParts:seamCount(seams),
-          visibleSeamParts:seamCount(seams.filter(visibleInScene)),
-          ...(hasPoint ? {slabAtPoint:pointHeight(slabs,worldY+.04,-1),seamAtPoint:pointHeight(seams,worldY+.04,-1),
-            seamBottomAtPoint:pointHeight(seams,worldY-slabThickness-.01,1),
-            ceilingAtPoint:pointHeight(roofs,worldY+.02,1)} : {}),
-        };
+        const result={id:floor.id,elevation:floor.elevation,worldY,visible:visibleInScene(slab),seamParts:seamCount(seams),
+          visibleSeamParts:seamCount(seams.filter(visibleInScene))};
+        if (!hasPoint) return result;
+        const slabTop=pointHit(slabs,worldY+.04,-1), slabBottom=pointHit(slabs,worldY-slabThickness-.01,1);
+        return {...result,slabAtPoint:pointHeight(slabTop),slabTopFinish:finish(slabTop),
+          slabBottomAtPoint:pointHeight(slabBottom),slabBottomFinish:finish(slabBottom),
+          seamAtPoint:pointHeight(pointHit(seams,worldY+.04,-1)),
+          seamBottomAtPoint:pointHeight(pointHit(seams,worldY-slabThickness-.01,1)),
+          ceilingAtPoint:pointHeight(pointHit(roofs,worldY+.02,1))};
       }),
       stairs:building.stairs.map(stair=>{
         const group=connectedStairs.children.find(flight=>flight.userData.stairId===stair.id);
