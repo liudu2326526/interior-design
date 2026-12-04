@@ -86,7 +86,9 @@ test('drawing jobs validate and archive one complete duplex result and reject pa
         appendFileSync(${JSON.stringify(trace)}, JSON.stringify(evidence) + ${JSON.stringify('\n')});
         answer({turn:{id:'turn',status:'inProgress'}});
         const item = item => send({method:'item/completed',params:{threadId:'thread',turnId:'turn',item}});
-        for (const role of isReview ? ['duplex_review'] : ['structure','openings','ceiling_recognition']){
+        if (!isReview) item({type:'subAgentActivity',id:'stairs-started',kind:'started',
+          agentPath:'/root/structure_stairs',agentThreadId:'abandoned-stair-agent'});
+        for (const role of isReview ? ['duplex_review'] : ['structure_stair_core','openings','ceiling_recognition']){
           for (const kind of ['started','completed']){
             item({type:'subAgentActivity',id:role+'-'+kind,kind,agentPath:'/root/'+role,agentThreadId:'id-'+role});
           }
@@ -123,6 +125,7 @@ test('drawing jobs validate and archive one complete duplex result and reject pa
     assert.equal(good.phase, 'done', JSON.stringify(good));
     const accepted = JSON.parse(good.chunks.join(''));
     assert.equal(accepted.building.activeFloorId, 'lower');
+    assert.deepEqual(accepted.collaboration.unfinishedRoles, ['structure_stairs']);
     assert.deepEqual(accepted.building.floors.map(floor => [floor.id,floor.elevation]), [['lower',0],['upper',3200]]);
     assert.deepEqual(accepted.building.floors[1].voids.map(voidShape => voidShape.name), ['客厅上空','楼梯洞口']);
     assert.deepEqual(accepted.building.stairs[0].path, [[1600,3550,0],[1600,4500,780],[5400,4500,3200]]);

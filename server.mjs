@@ -1916,7 +1916,11 @@ async function analyzePlanImport({ files, note }, { id, importDir, signal, clean
     if (requiresMep || ['found', 'unaligned', 'uncertain'].includes(mepRecognition?.status)) {
       requiredRoles.push(...DRAWING_MEP_ROLES);
     }
-    const collaboration = verifyImportCollaboration(result.items, { rootThreadId, requiredRoles });
+    // Allow a completed regional replacement in a validated duplex with a
+    // stair connection, without waiving the required disciplines.
+    const collaboration = verifyImportCollaboration(result.items, {
+      rootThreadId, requiredRoles, allowRegionalReplacements: Boolean(duplex?.building.stairs.length),
+    });
     if (!collaboration.ok) {
       return reply(422, { error: 'Harness 子 Agent 分工未完成，请查看识别进度后重试。', collaboration });
     }

@@ -79,6 +79,29 @@ test('requires completion from every named role and rejects mismatched or interr
   });
 });
 
+test('reports unfinished optional duplex roles without waiving required native completions', () => {
+  const events = [
+    activity('started', 'structure_stairs', 'old'),
+    activity('interacted', 'structure_stairs', 'old'),
+    activity('started', 'structure_stair_core', 'replacement'),
+    activity('completed', 'structure_stair_core', 'replacement'),
+    activity('started', 'openings', 'openings'),
+    activity('completed', 'openings', 'openings'),
+    activity('started', 'ceiling_recognition', 'ceiling'),
+    activity('completed', 'ceiling_recognition', 'ceiling'),
+  ];
+  const options = {rootThreadId, allowRegionalReplacements:true, requiredRoles:['ceiling_recognition']};
+  assert.deepEqual(verifyImportCollaboration(events, options), {
+    ok:true, spawnedCount:4, completedCount:3, completedRoles:['ceiling_recognition','openings','structure_stair_core'],
+    missingRoles:[], unfinishedRoles:['structure_stairs'],
+  });
+  const missing = verifyImportCollaboration(events, {...options, requiredRoles:['ceiling_recognition','plumbing_recognition']});
+  assert.equal(missing.ok, false);
+  assert.deepEqual(missing.missingRoles, ['plumbing_recognition']);
+  assert.equal(verifyImportCollaboration(events.slice(0,4), {...options, requiredRoles:[]}).ok, false);
+  assert.deepEqual(verifyImportCollaboration([...events.slice(2), ...events.slice(0,2)], options).missingRoles, ['structure_stairs']);
+});
+
 test('cannot satisfy separate roles using the same child or retries of one role', () => {
   const result = verify([
     activity('started', 'structure', 'child-1'),
