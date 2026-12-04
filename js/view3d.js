@@ -1501,9 +1501,9 @@ globalThis.App.initializeView3d = async function(){
     }
   }
 
-  const indoorOpeningName=/^(?:(?:客餐?[厅廳]|起居室|餐[厅廳]|[门門][厅廳]|大堂|室[内內](?:中庭)?)(?:上空|挑空)|(?:living(?: room)?|dining(?: room)?|entry hall|(?:indoor|interior)(?: atrium)?)\s+(?:void|open to below|double[- ]height))$/i;
+  const indoorOpeningName=/^(?:(?:客餐?[厅廳]|起居室|餐[厅廳]|[门門][厅廳]|大堂|室[内內](?:中庭)?)(?:上空|挑空)(?:区(?:域)?|洞口)?|(?:living(?: room)?|dining(?: room)?|entry hall|(?:indoor|interior)(?: atrium)?)\s+(?:void|open to below|double[- ]height))$/i;
   const stairOpeningName=/^(?:楼梯(?:洞口|开口|上空|井)|樓梯(?:洞口|開口|上空|井)|stair(?:well)?\s+(?:void|opening))$/i;
-  const openSkyLabel=/露天|天井|露[台臺]|庭院|室外|无顶|無頂|(?:open[ -]?to[ -]?sky|roofless|uncovered|courtyard|outdoor|sky[ -]void|sky[ -]opening)/i;
+  const openSkyLabel=/露天|天井|露[台臺]|庭院|室外|无顶|無頂|\b(?:open[ -]?to[ -]?sky|roofless|uncovered|courtyard|outdoor|sky[ -]void|sky[ -]opening)\b/i;
   const openSkyOpening=opening=>openSkyLabel.test(opening.name) || openSkyLabel.test(opening.id.replaceAll('_',' '));
   const ceilingEnclosureUnavailable=room=>outdoors(room) || isBay(room) || openSkyLabel.test(room.name);
   const enclosureRoom=(group,id)=>Boolean(group.userData.openingEnclosure && group.userData.sourceFloorId===building?.activeFloorId &&
