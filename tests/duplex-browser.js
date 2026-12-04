@@ -287,6 +287,7 @@ async function checkDuplexBrowser({w, studio, check, assert, waitFor}){
     upperFloor.plan.walls.push([3800,800,3900,3000,'n']);
     upperFloor.plan.rooms[0].poly=[
       [240,240],[7760,240],[7760,5760],[240,5760],
+      [240,5100],[5200,5100],[5200,3850],[240,3850],
       [240,3000],[3900,3000],[3900,800],[240,800],
     ];
     upperFloor.voids.push({id:'open-court',name:'露天天井',poly:[[300,1250],[720,1250],[720,2550],[300,2550]]});
@@ -307,6 +308,9 @@ async function checkDuplexBrowser({w, studio, check, assert, waitFor}){
       '室内挑空未在顶层封顶、夹层被填实或露天天井被封闭：' + JSON.stringify({upperRoof,openCourt}));
       assert(Math.abs(inspect(3850,1800,'upper').enclosureAtPoint-2.8)<.001, '挑空顶面与相邻墙体之间留有缝隙');
       assert(inspect(1200,1200,'upper').enclosureAtPoint===null, '封顶覆盖了挑空内明确标示为露天的区域');
+      const stairRoof=inspect(3100,4500,'upper');
+      assert(stairRoof.slabAtPoint===null && Math.abs(stairRoof.enclosureAtPoint-2.8)<.001,
+        '梯段穿过洞口但端点在洞外时，楼梯洞缺少最高顶面');
       assert(view3d.lightingDiagnostics().sources.some(site=>site.implicit && site.roomId==='lower-room' &&
         site.floorId==='upper' && site.elevation>5900), '无设计的挑空预览灯未挂在实际顶面');
 

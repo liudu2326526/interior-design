@@ -3,11 +3,19 @@ import { test } from 'node:test';
 import { ShapeUtils, Vector2 } from '../vendor/three-0.160.0-f01d50594f24/build/three.module.min.js';
 import '../js/duplex-3d.js';
 
-const {cutBoundarySegments,cutFloorRing,pointInVoid,stairTreads,wallSeamPatches,walkSurface}=globalThis.InteriorDuplex3d;
+const {cutBoundarySegments,cutFloorRing,pointInVoid,stairCrossesOpening,stairTreads,wallSeamPatches,walkSurface}=globalThis.InteriorDuplex3d;
 const rectangle=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
 const triangulate=ring=>ShapeUtils.triangulateShape(ring.map(([x,y])=>new Vector2(x,y)),[]);
 const area=faces=>faces.reduce((sum,[[ax,ay],[bx,by],[cx,cy]])=>sum+((bx-ax)*(cy-ay)-(by-ay)*(cx-ax))/2,0);
 const length=edges=>edges.reduce((sum,[[ax,ay],[bx,by]])=>sum+Math.hypot(bx-ax,by-ay),0);
+
+test('recognizes a stair flight through an opening when every stored point is outside',()=>{
+  const opening={poly:rectangle(1300,2850,3419,3650)};
+  const path=[[575,2286,0],[575,3275,540],[999,3275,900],[3419.214,3275,2880]];
+  assert.ok(path.every(([x,y])=>!pointInVoid({voids:[opening]},x,y)));
+  assert.equal(stairCrossesOpening(path,opening),true);
+  assert.equal(stairCrossesOpening(path,{poly:rectangle(1300,3700,3419,4600)}),false);
+});
 
 test('slab and ceiling cutouts subtract internal, overlapping, and cross-room openings',()=>{
   const room=rectangle(0,0,10,10);

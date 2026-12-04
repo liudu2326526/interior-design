@@ -25,6 +25,23 @@
     return floor?.voids?.some(opening => pointInRing(ringOf(opening),x,y)) ?? false;
   }
 
+  function stairCrossesOpening(path,opening){
+    const ring=ringOf(opening);
+    for (let index=0;index<path.length;index++){
+      const to=path[index];
+      if (pointInRing(ring,to[0],to[1])) return true;
+      if (!index) continue;
+      const from=path[index-1];
+      for (let edge=0;edge<ring.length;edge++){
+        const a=ring[edge], b=ring[(edge+1)%ring.length];
+        const separated=[0,1].some(axis=>Math.max(from[axis],to[axis])<Math.min(a[axis],b[axis]) ||
+          Math.max(a[axis],b[axis])<Math.min(from[axis],to[axis]));
+        if (!separated && cross(from,to,a)*cross(from,to,b)<=0 && cross(a,b,from)*cross(a,b,to)<=0) return true;
+      }
+    }
+    return false;
+  }
+
   function areaTwice(ring){
     if (ring.length < 3) return 0;
     let area = 0;
@@ -314,7 +331,8 @@
     return Math.max(reach(0,1400,220),reach(1290,1580,90));
   }
 
-  const api={cutFloorRing,cutBoundarySegments,intersectRings,wallSeamPatches,pointInVoid,stairTreads,walkSurface,walkCollisionRadius};
+  const api={cutFloorRing,cutBoundarySegments,intersectRings,wallSeamPatches,pointInVoid,stairCrossesOpening,
+    stairTreads,walkSurface,walkCollisionRadius};
   globalThis.InteriorDuplex3d=api;
   if (globalThis.App) globalThis.App.duplex3d=api;
 })();

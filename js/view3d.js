@@ -1533,9 +1533,8 @@ globalThis.App.initializeView3d = async function(){
     for (const opening of top.voids){
       if (openSkyOpening(opening)) continue;
       const label=opening.name.trim();
-      const inside=(x,y)=>duplex3d.pointInVoid({voids:[opening]},x,y);
       if (!indoorOpeningName.test(label) &&
-          !(stairOpeningName.test(label) && stairs.some(stair=>stair.path.some(([x,y])=>inside(x,y))))) continue;
+          !(stairOpeningName.test(label) && stairs.some(stair=>duplex3d.stairCrossesOpening(stair.path,opening)))) continue;
       const relevant=interior.flatMap(room=>{
         const overlap=duplex3d.intersectRings(opening.poly,room.poly,triangulatePlanRing);
         return overlap.length ? [{room,overlap}] : [];
