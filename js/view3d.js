@@ -945,7 +945,7 @@ globalThis.App.initializeView3d = async function(){
     }
     return lensMaterials.get(key);
   }
-  function mountFixtureModel(root,fixture,mount,sites){
+  function mountFixtureModel(root,fixture,mount,sites,worldY){
     const asset=fixture.modelId && location.protocol!=='file:' && App.openFurnitureModels?.get(fixture.modelId);
     if (!asset?.ceilingMount) return;
     const bodyHeight=fixture.bodyHeight ?? asset.h;
@@ -964,15 +964,16 @@ globalThis.App.initializeView3d = async function(){
         hanger.position.y=-hang/2;
         root.add(hanger);
       }
-      for (const site of sites) site.position.y=Math.max(.002,mount-depth-.018);
+      for (const site of sites) site.position.y=worldY+Math.max(.002,mount-depth-.018);
       selKey=null;
     });
   }
-  function fixtureMesh(room,group,f,mount,implicit=false){
+  function fixtureMesh(room,group,f,mount,implicit=false,context=buildFloorContext){
     const type=f.type, root=new THREE.Group(), pitch=(f.tilt??0)*Math.PI/180;
     root.position.set(wx(f.x),mount,wz(f.y)); root.rotation.y=-(f.rotation??0)*Math.PI/180;
     root.userData.fixtureType=type; group.add(root);
-    if (!implicit && !App.store.ui.ceilingPreview && f.id && isCeilingFurniture(App.store.getF(f.id))){
+    if (!implicit && context?.id===building?.activeFloorId && !App.store.ui.ceilingPreview &&
+        f.id && isCeilingFurniture(App.store.getF(f.id))){
       root.userData.fid=f.id;
       mountedFixtures.set(f.id,root);
     }
@@ -1117,8 +1118,8 @@ globalThis.App.initializeView3d = async function(){
       cylinder(radius*.44,.003,0,-depth-.006,luminous);
       offset=depth+.011;
     }
-    const sites=registerFixtureLights(room,root,f,mount,offset,length,implicit);
-    mountFixtureModel(root,f,mount,sites);
+    const sites=registerFixtureLights(room,root,f,mount,offset,length,implicit,context);
+    mountFixtureModel(root,f,mount,sites,context?.worldY ?? 0);
     if (!implicit && sites.length){
       // From above the mount, the housing obscures the lens that faces the room.
       const geometry=['linear','track'].includes(type)
@@ -1132,7 +1133,7 @@ globalThis.App.initializeView3d = async function(){
       fixtureIndicators.push(indicator);
     }
   }
-  function registerFixtureLights(room, root, fixture, mount, offset, length, implicit){
+  function registerFixtureLights(room, root, fixture, mount, offset, length, implicit, context){
     const type=fixture.type, level=(fixture.intensity??100)/100;
     if (!level || !['downlight','spot','pendant','linear','track'].includes(type)) return [];
     const color='#'+warmLight(fixture.kelvin).getHexString();
@@ -1152,12 +1153,12 @@ globalThis.App.initializeView3d = async function(){
       const offsets=type==='linear' && length>.55 ? [-length*.28,length*.28] : [0];
       positions=offsets.map(x=>{
         const position=new THREE.Vector3(x,0,0).applyAxisAngle(upAxis,rotation).add(root.position);
-        position.y=mount-offset;
+        position.y=(context?.worldY ?? 0)+mount-offset;
         return position;
       });
     }
     const power=implicit ? 10 : ({spot:20,track:14,downlight:16,pendant:9,linear:8})[type];
-    const sites=positions.map(position=>({roomId:room.id,position,direction,color,fixtureId:fixture.id,fixtureType:type,implicit,
+    const sites=positions.map(position=>({floorId:context?.id,roomId:room.id,position,direction,color,fixtureId:fixture.id,fixtureType:type,implicit,
       power:level*power/(type==='linear'?positions.length:1),range:directed?9:7,angle:type==='downlight'?.67:.39}));
     lightSites.push(...sites);
     return sites;
@@ -1198,12 +1199,13 @@ globalThis.App.initializeView3d = async function(){
       const span=spans.find(s=>along<=s.start+s.len);
       const t=(along-span.start)/span.len, dx=span.b[0]-span.a[0], dz=span.b[1]-span.a[1];
       const inset=width*.5+.035;
-      const position=new THREE.Vector3(wx(span.a[0]+t*dx)-sign*M(dz)/span.len*inset,mount-depth-.042,
+      const position=new THREE.Vector3(wx(span.a[0]+t*dx)-sign*M(dz)/span.len*inset,(buildFloorContext?.worldY ?? 0)+mount-depth-.042,
         wz(span.a[1]+t*dz)+sign*M(dx)/span.len*inset);
-      lightSites.push({roomId:def.id,position,color:edge.color,power:Math.min(2.4,1.25*totalLength/samples),range:2.6,direction:null});
+      lightSites.push({floorId:buildFloorContext?.id,roomId:def.id,position,color:edge.color,
+        power:Math.min(2.4,1.25*totalLength/samples),range:2.6,direction:null});
     }
   }
-  function buildCeiling(def,openAir,bay,{data=ceiling(),aboveVoids=[],passive=false}={}){
+  function buildCeiling(def,openAir,bay,{data=ceiling(),aboveVoids=[]}={}){
     const design=ceilingModel.room(data,def.id), h=M(ceilingModel.baseHeight(data,def.id));
     const openings = crossingVoids(def.poly,aboveVoids);
     const throughOpening = (x,y) => duplex3d?.pointInVoid({voids:openings},x,y);
@@ -1220,7 +1222,6 @@ globalThis.App.initializeView3d = async function(){
       const mesh=surfaceMesh(shape,h,def,i,crossingVoids(shape.poly,openings));
       mesh.userData.zone=shape.id; group.add(mesh);
     });
-    if (passive) return;
     for(const edge of design.edges) ceilingEdge(group,def,design.zones,edge,h,openings);
     if (design.fixtures.length){
       const fixtures=new THREE.Group();
@@ -1243,7 +1244,11 @@ globalThis.App.initializeView3d = async function(){
     ceilingG.visible=full && (captureView || ceilingLayerVisible());
     lampG.visible=opt.night && grow>.99;
     for (const {ceilings} of renderedFloors.values()) if (ceilings!==ceilingG){
-      ceilings.visible=ceilingG.visible && (!roomView.id || opt.mode==='walk');
+      const showWholeFloor=!roomView.id || opt.mode==='walk';
+      const showEnclosure=Boolean(roomView.id) && duplexDisplayMode()==='building' &&
+        ceilings.children.some(group=>enclosureRoom(group,roomView.id));
+      ceilings.visible=ceilingG.visible && (showWholeFloor || showEnclosure);
+      for (const group of ceilings.children) group.visible=showWholeFloor || enclosureRoom(group,roomView.id);
     }
     if (!ceilingG.visible) return;
     const wholeCeiling=!captureView && ceilingLayerVisible() && opt.mode==='orbit' && !roomView.id;
@@ -1279,6 +1284,7 @@ globalThis.App.initializeView3d = async function(){
     return showFurniture ? lightSites.concat(furnitureLightSites) : lightSites;
   }
   function lightInRoom(site){
+    if (site.floorId && site.floorId!==building?.activeFloorId && duplexDisplayMode()!=='building') return false;
     return !roomView.id || site.roomId===roomView.id || attachedBays.some(bay=>bay.id===site.roomId && bay.roomId===roomView.id);
   }
   const lastLightPosition=new THREE.Vector3(Infinity,Infinity,Infinity);
@@ -1300,7 +1306,9 @@ globalThis.App.initializeView3d = async function(){
     let nearRoom=roomView.id;
     if (!nearRoom && opt.mode==='walk'){
       const origin=PC(), x=origin.x+focus.x*1000, y=origin.y+focus.z*1000;
-      nearRoom=App.store.ROOMS.find(r=>App.assistant.pointInPoly(x,y,r.poly))?.id;
+      const floor=buildingFloor(walkingSurface?.floorId);
+      const rooms=floor && floor.id!==building.activeFloorId ? floor.plan.rooms : App.store.ROOMS;
+      nearRoom=rooms.find(r=>App.assistant.pointInPoly(x,y,ceilingModel.outline(r)))?.id;
     }
     const score=site=>site.position.distanceToSquared(focus)+(nearRoom && site.roomId!==nearRoom ? 64 : 0);
     const ranked=visible.map(site=>({site,score:score(site)})).sort((a,b)=>a.score-b.score);
@@ -1340,6 +1348,7 @@ globalThis.App.initializeView3d = async function(){
 
   function lightingDiagnostics(){
     const describe = site => ({roomId:site.roomId, fixtureId:site.fixtureId, fixtureType:site.fixtureType,
+      ...(site.floorId ? {floorId:site.floorId, elevation:site.position.y*1000+(activeBuildingFloor()?.elevation ?? 0)} : {}),
       implicit:Boolean(site.implicit), kind:site.direction ? 'spot' : 'point', intensity:site.power});
     return {
       night:opt.night,
@@ -1357,9 +1366,10 @@ globalThis.App.initializeView3d = async function(){
     doorPlanRev = App.store.planRev;
     resetSceneModels(archUp,openingModelIds);
     resetSceneModels(ceilingG,fixtureModelIds);
-    for (const {up,furniture} of renderedFloors.values()) if (up!==archUp){
+    for (const {up,furniture,ceilings} of renderedFloors.values()) if (up!==archUp){
       resetSceneModels(up,openingModelIds);
       resetSceneModels(furniture,passiveModelIds);
+      resetSceneModels(ceilings,fixtureModelIds);
     }
     applyTransparency(0);
     xrayMats.clear(); xrayMeshes.clear();
@@ -1372,7 +1382,7 @@ globalThis.App.initializeView3d = async function(){
 
     const activeFloor = activeBuildingFloor();
     const activeContext = {
-      id:activeFloor?.id,worldY:0,up:archUp,slab:archFloor,ceilings:ceilingG,colliders,solids:[],wallFaces:[],
+      id:activeFloor?.id,worldY:0,up:archUp,slab:archFloor,ceilings:ceilingG,ceilingData:ceiling(),colliders,solids:[],wallFaces:[],
     };
     const activePlan = App.store.PLAN, layout = App.windowHeight.layout(ceiling());
     attachedBays = layout.bays;
@@ -1391,6 +1401,7 @@ globalThis.App.initializeView3d = async function(){
         buildPassiveFloor(floor,previousDoors);
       }
       buildWallSeams();
+      buildTopEnclosures();
       buildStairFlights(activeFloor);
       ground.position.y += M(Math.min(...building.floors.map(floor=>floor.elevation))-activeFloor.elevation);
     }
@@ -1404,8 +1415,12 @@ globalThis.App.initializeView3d = async function(){
   }
 
   function buildPassiveFloor(floor,previousDoors){
-    const {plan,state} = floor, data=ceilingModel.normalize(state.ceiling,plan.rooms);
+    const {plan,state} = floor;
     const rooms = plan.rooms.map(r=>r.arcs?.length ? {...r,vertices:r.poly,poly:App.geom.roomOutline(r)} : r);
+    const furnitureItems=(Array.isArray(state.furniture) ? state.furniture : []).map(App.geom.normalizeFurn).filter(Boolean);
+    const savedCeiling=ceilingModel.normalize(state.ceiling,plan.rooms);
+    const {ceiling:normalizedCeiling,furniture:items}=App.ceilingFurniture.split(savedCeiling,furnitureItems);
+    const data=App.ceilingFurniture.project(normalizedCeiling,items,rooms);
     const walls = plan.walls.map(w=>{
       if (Array.isArray(w)) return w;
       const curve=App.geom.curvedSpan(w);
@@ -1422,7 +1437,7 @@ globalThis.App.initializeView3d = async function(){
     const worldY=M(floor.elevation-activeBuildingFloor().elevation);
     root.position.y=worldY;
     root.add(up,slab,ceilings,furniture); stackedFloors.add(root);
-    const context={id:floor.id,worldY,up,slab,ceilings,furniture,colliders:[],solids:[],wallFaces:[]};
+    const context={id:floor.id,worldY,up,slab,ceilings,ceilingData:data,furniture,colliders:[],solids:[],wallFaces:[]};
     renderedFloors.set(floor.id,context);
     // The shared mesh builders work in floor-relative coordinates. The parent group
     // applies the elevation after windows, clipping and mounting geometry are resolved.
@@ -1431,14 +1446,13 @@ globalThis.App.initializeView3d = async function(){
     buildFloorContext=context;
     try {
       buildFloor({
-        plan,rooms,wins,data,layout,floor,previousDoors,passive:true,
+        plan,rooms,wins,data,layout,floor,previousDoors,
         roomState:id=>state.rooms?.[id],
       });
     } finally {
       [archUp,archFloor,ceilingG,colliders]=previous;
       buildFloorContext=null;
     }
-    const items=(Array.isArray(state.furniture) ? state.furniture : []).map(App.geom.normalizeFurn).filter(Boolean);
     const usedTops=new Set(items.flatMap(({placement:p})=>p?.kind==='surface' && p.surface==='top' ? [p.hostId] : []));
     for (const item of items){
       if (isCeilingFurniture(item) || stairRepresented(item,floor.id)) continue;
@@ -1485,6 +1499,142 @@ globalThis.App.initializeView3d = async function(){
       seam.userData.seamPatches=patchCount;
       upperScene.slab.add(watchXray(seam,'wall'));
     }
+  }
+
+  const indoorOpeningName=/^(?:(?:客餐?[厅廳]|起居室|餐[厅廳]|[门門][厅廳]|大堂|室[内內](?:中庭)?)(?:上空|挑空)|(?:living(?: room)?|dining(?: room)?|entry hall|(?:indoor|interior)(?: atrium)?)\s+(?:void|open to below|double[- ]height))$/i;
+  const stairOpeningName=/^(?:楼梯(?:洞口|开口|上空|井)|樓梯(?:洞口|開口|上空|井)|stair(?:well)?\s+(?:void|opening))$/i;
+  const openSkyLabel=/露天|天井|露[台臺]|庭院|室外|无顶|無頂|(?:open[ -]?to[ -]?sky|roofless|uncovered|courtyard|outdoor|sky[ -]void|sky[ -]opening)/i;
+  const openSkyOpening=opening=>openSkyLabel.test(opening.name) || openSkyLabel.test(opening.id.replaceAll('_',' '));
+  const ceilingEnclosureUnavailable=room=>outdoors(room) || isBay(room) || openSkyLabel.test(room.name);
+  const enclosureRoom=(group,id)=>Boolean(group.userData.openingEnclosure && group.userData.sourceFloorId===building?.activeFloorId &&
+    group.userData.sourceRooms.includes(id));
+  const enclosureRooms=floor=>floor.id===building.activeFloorId ? App.store.ROOMS :
+    floor.plan.rooms.map(room=>room.arcs?.length ? {...room,poly:App.geom.roomOutline(room)} : room);
+  const areaOfFaces=faces=>faces.reduce((sum,[[ax,ay],[bx,by],[cx,cy]])=>sum+((bx-ax)*(cy-ay)-(by-ay)*(cx-ax))/2,0);
+
+  function buildTopEnclosures(){
+    const floors=building.floors.slice().sort((a,b)=>a.elevation-b.elevation);
+    const [below,top]=floors.slice(-2);
+    if (!below || !top.voids.length) return;
+    const topContext=renderedFloors.get(top.id);
+    const lower=enclosureRooms(below), upper=enclosureRooms(top);
+    const interior=lower.filter(room=>!ceilingEnclosureUnavailable(room));
+    if (!interior.length) return;
+    const lowerCeiling=renderedFloors.get(below.id).ceilingData;
+    const upperCeiling=topContext.ceilingData;
+    const h=M(ceilingModel.baseHeight(upperCeiling));
+    const material=mat(ceilingModel.defaultColor,{roughness:.97},'ceiling');
+    const sky=[...upper.filter(ceilingEnclosureUnavailable),...lower.filter(ceilingEnclosureUnavailable),
+      ...top.voids.filter(openSkyOpening)];
+    const excluded=[...upper,...sky];
+    const covered=[];
+    const sourceRooms=new Set();
+    const stairs=building.stairs.filter(stair=>stair.fromFloorId===below.id && stair.toFloorId===top.id);
+    for (const opening of top.voids){
+      if (openSkyOpening(opening)) continue;
+      const label=opening.name.trim();
+      const inside=(x,y)=>duplex3d.pointInVoid({voids:[opening]},x,y);
+      if (!indoorOpeningName.test(label) &&
+          !(stairOpeningName.test(label) && stairs.some(stair=>stair.path.some(([x,y])=>inside(x,y))))) continue;
+      const relevant=interior.flatMap(room=>{
+        const overlap=duplex3d.intersectRings(opening.poly,room.poly,triangulatePlanRing);
+        return overlap.length ? [{room,overlap}] : [];
+      });
+      if (!relevant.length) continue;
+      const total=areaOfFaces(duplex3d.cutFloorRing(opening.poly,[],triangulatePlanRing));
+      const unmatched=areaOfFaces(duplex3d.cutFloorRing(opening.poly,relevant.map(({room})=>room),triangulatePlanRing));
+      // The slab drawing supplies the wall-side edge. Use it when discrepancies
+      // with the net room outlines are small, otherwise only cap confirmed overlap.
+      const regions=unmatched<=total*.1 ? [opening.poly] : relevant.flatMap(({overlap})=>overlap);
+      const group=new THREE.Group();
+      group.userData={room:null,height:h,footprint:opening.poly,openingEnclosure:opening.id,
+        sourceFloorId:below.id,sourceRooms:relevant.map(({room})=>room.id)};
+      const initialExclusions=excluded.slice(), drawn=[];
+      for (const poly of regions){
+        const masks=crossingVoids(poly,excluded);
+        const geometry=levelGeometry(poly,masks,0,true);
+        if (!geometry.getAttribute('position').count){ geometry.dispose(); continue; }
+        const enclosure=new THREE.Mesh(geometry,material);
+        enclosure.position.y=h;
+        enclosure.userData.openingEnclosure=opening.id;
+        group.add(watchXray(enclosure,'ceiling'));
+        drawn.push({poly});
+        excluded.push({poly});
+      }
+      if (!drawn.length) continue;
+      covered.push(...drawn);
+      for (const id of group.userData.sourceRooms) sourceRooms.add(id);
+      topContext.ceilings.add(group);
+      const mounts=relevant.map(({room})=>room).filter(room=>room.at && !Object.hasOwn(lowerCeiling?.rooms ?? {},room.id) &&
+        duplex3d.pointInVoid({voids:drawn},...room.at) && !duplex3d.pointInVoid({voids:initialExclusions},...room.at));
+      if (mounts.length){
+        const fixtures=new THREE.Group();
+        group.userData.implicitFixture=fixtures;
+        group.add(fixtures);
+        for (const room of mounts) fixtureMesh(room,fixtures,{type:'downlight',width:440,x:room.at[0],y:room.at[1]},h,true,topContext);
+      }
+    }
+    if (!covered.length) return;
+    const ordinary=upper.filter(room=>!ceilingEnclosureUnavailable(room));
+    const current=top.id===building.activeFloorId;
+    const plan=current ? App.store.PLAN : top.plan;
+    const demolished=(current ? App.store.state : top.state).demolished ?? [];
+    const walls=plan.walls.filter((wall,index)=>Array.isArray(wall) && !demolished.includes('w'+index));
+    // A join can meet another partition at right angles. The second pass only
+    // uses already proven closures to resolve those short intersections.
+    for (let pass=0;pass<2;pass++){
+      const strips=walls.flatMap(wall=>enclosureWallStrips(wall,ordinary,covered,sky));
+      const joins=[];
+      for (const poly of strips){
+        const masks=crossingVoids(poly,excluded);
+        const geometry=levelGeometry(poly,masks,0,true);
+        if (!geometry.getAttribute('position').count){ geometry.dispose(); continue; }
+        const group=new THREE.Group();
+        group.userData={room:null,height:h,footprint:poly,openingEnclosure:'partition',
+          sourceFloorId:below.id,sourceRooms:[...sourceRooms]};
+        const mesh=new THREE.Mesh(geometry,material);
+        mesh.position.y=h;
+        mesh.userData.openingEnclosure='partition';
+        group.add(watchXray(mesh,'ceiling'));
+        topContext.ceilings.add(group);
+        joins.push({poly});
+        excluded.push({poly});
+      }
+      if (!joins.length) break;
+      covered.push(...joins);
+    }
+  }
+
+  function enclosureWallStrips(wall,ordinary,covered,sky){
+    const along=alongAxis(wall), across=1-along, from=wall[along], to=wall[along+2];
+    // Probe just beyond both wall faces to distinguish interior partitions from
+    // parapets and the borders of patios or explicit open-to-sky shafts.
+    const sides=[wall[across]-.5,wall[across+2]+.5];
+    const cuts=new Set([from,to]);
+    for (const {poly} of [...ordinary,...covered,...sky]) for (const side of sides){
+      for (let i=0;i<poly.length;i++){
+        const a=poly[i], b=poly[(i+1)%poly.length];
+        if ((a[across]>side)===(b[across]>side)) continue;
+        const at=a[along]+(b[along]-a[along])*(side-a[across])/(b[across]-a[across]);
+        if (at>from && at<to) cuts.add(at);
+      }
+    }
+    const boundary=[...cuts].sort((a,b)=>a-b);
+    const point=(alongValue,acrossValue)=>along===0 ? [alongValue,acrossValue] : [acrossValue,alongValue];
+    const classify=coordinates=>{
+      if (duplex3d.pointInVoid({voids:sky},...coordinates)) return 0;
+      if (duplex3d.pointInVoid({voids:covered},...coordinates)) return 2;
+      return duplex3d.pointInVoid({voids:ordinary},...coordinates) ? 1 : 0;
+    };
+    return boundary.slice(1).flatMap((end,index)=>{
+      const start=boundary[index], mid=(start+end)/2;
+      const [left,right]=sides.map(side=>classify(point(mid,side)));
+      if (!left || !right || (left!==2 && right!==2) || end-start<.01) return [];
+      const rect=wall.slice(0,4);
+      rect[along]=start;
+      rect[along+2]=end;
+      return [wallOutline({rect})];
+    });
   }
 
   function stairRepresented(item,floorId){
@@ -1535,7 +1685,7 @@ globalThis.App.initializeView3d = async function(){
     return depth;
   }
 
-  function buildFloor({plan,rooms,wins,data,layout,floor,roomState,previousDoors,passive=false}){
+  function buildFloor({plan,rooms,wins,data,layout,floor,roomState,previousDoors}){
     const {walls,bays}=layout;
     const top=opt.cut === FULL_WALL_MODE ? M(ceilingModel.baseHeight(data)) : opt.cut;
     const nextFloor = floor && building.floors
@@ -1565,7 +1715,7 @@ globalThis.App.initializeView3d = async function(){
         archFloor.add(fl);
       }
       watchXray(fl,'floor');
-      buildCeiling(r,openAir,bay,{data,aboveVoids,passive});
+      buildCeiling(r,openAir,bay,{data,aboveVoids});
     }
     const models=plan.openingModels ?? {}, floorOpenings=new Map();
     const floorEntries=[...plan.doors.map((opening,i)=>[`door${i}`,opening]),
@@ -1745,7 +1895,8 @@ globalThis.App.initializeView3d = async function(){
       furniture.visible=furnG.visible;
       for (const item of furniture.children) item.visible=layout || item.userData.component;
     }
-    for (const room of ceilingG.children){
+    const ceilingGroups=building ? [...renderedFloors.values()].map(({ceilings})=>ceilings) : [ceilingG];
+    for (const group of ceilingGroups) for (const room of group.children){
       const {fixtures, implicitFixture} = room.userData;
       if (fixtures) fixtures.visible = mountedFurnitureVisible();
       if (implicitFixture) implicitFixture.visible = App.store.ui.mode !== 'mep';
@@ -2042,7 +2193,10 @@ globalThis.App.initializeView3d = async function(){
     if (archChanged){ sigArch = a; buildArch(); }
     if (force || f !== sigFurn){ sigFurn = f; buildFurn(); }
     syncFurnitureVisibility();
-    if (scopeChanged || refitDuplex) updateDuplexVisibility();
+    if (scopeChanged || refitDuplex){
+      updateDuplexVisibility();
+      if (opt.night) updateRoomLights(true);
+    }
     if (sourcesChanged || workspaceChanged) applyLight();
     if (force || l !== sigLabels){ sigLabels = l; buildLabels(); }
     const mepChanged = archChanged || m !== sigMep;
@@ -2304,10 +2458,16 @@ globalThis.App.initializeView3d = async function(){
     const b = roomClipBox(id); if (!b) return null;
     const N = THREE.Plane, V = THREE.Vector3;
     const X0 = b.X0 - ROOM_PAD, X1 = b.X1 + ROOM_PAD, Z0 = b.Z0 - ROOM_PAD, Z1 = b.Z1 + ROOM_PAD;
+    let top=ceilingY(id);
+    if (duplexDisplayMode()==='building'){
+      for (const {worldY,ceilings} of renderedFloors.values()) for (const group of ceilings.children){
+        if (enclosureRoom(group,id)) top=Math.max(top,worldY+group.userData.height);
+      }
+    }
     return [
       new N(new V(1, 0, 0), -X0),  new N(new V(-1, 0, 0), X1),
       new N(new V(0, 0, 1), -Z0),  new N(new V(0, 0, -1), Z1),
-      new N(new V(0, 1, 0), .05),  new N(new V(0, -1, 0), ceilingY(id) + .05),
+      new N(new V(0, 1, 0), .05),  new N(new V(0, -1, 0), top + .05),
     ];
   }
   // 应用 / 清除裁切；出错时退回剖切墙
@@ -3299,12 +3459,15 @@ globalThis.App.initializeView3d = async function(){
         const slabs=slab.children.filter(mesh=>mesh.userData.slab);
         const seams=slab.children.filter(mesh=>mesh.userData.floorSeam);
         const roofs=ceilings.children.flatMap(group=>group.children.filter(mesh=>mesh.userData.baseCeiling));
+        const enclosures=ceilings.children.flatMap(group=>group.children.filter(mesh=>mesh.userData.openingEnclosure));
         const seamCount=parts=>parts.reduce((total,mesh)=>total+mesh.userData.seamPatches,0);
         const result={id:floor.id,elevation:floor.elevation,worldY,visible:visibleInScene(slab),seamParts:seamCount(seams),
           visibleSeamParts:seamCount(seams.filter(visibleInScene))};
         if (!hasPoint) return result;
         const slabTop=pointHit(slabs,worldY+.04,-1), slabBottom=pointHit(slabs,worldY-slabThickness-.01,1);
-        return {...result,slabAtPoint:pointHeight(slabTop),slabTopFinish:finish(slabTop),
+        const enclosure=pointHit(enclosures,worldY+.02,1);
+        return {...result,enclosureAtPoint:pointHeight(enclosure),enclosureFloorId:enclosure ? floor.id : null,
+          enclosureSource:enclosure ? 'estimated' : null,slabAtPoint:pointHeight(slabTop),slabTopFinish:finish(slabTop),
           slabBottomAtPoint:pointHeight(slabBottom),slabBottomFinish:finish(slabBottom),
           seamAtPoint:pointHeight(pointHit(seams,worldY+.04,-1)),
           seamBottomAtPoint:pointHeight(pointHit(seams,worldY-slabThickness-.01,1)),

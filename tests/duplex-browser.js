@@ -278,4 +278,56 @@ async function checkDuplexBrowser({w, studio, check, assert, waitFor}){
     } finally { await io.setView('2d'); }
     return '实际 3D 楼面高差 3.20 m，挑空和楼梯洞口无遮挡，上下层可以往返漫游';
   });
+
+  await check('duplex.3dCoveredVoidAndPassiveCeilingLights', async () => {
+    const building=w.structuredClone(fixture);
+    const [lowerFloor,upperFloor]=building.floors;
+    lowerFloor.plan.rooms[0].at=[2400,2000];
+    upperFloor.plan.walls.push([3800,800,3900,3000,'n']);
+    upperFloor.plan.rooms[0].poly=[
+      [240,240],[7760,240],[7760,5760],[240,5760],
+      [240,3000],[3900,3000],[3900,800],[240,800],
+    ];
+    upperFloor.voids.push({id:'open-court',name:'露天天井',poly:[[300,1250],[720,1250],[720,2550],[300,2550]]});
+    assert(await projects.openNewProject({version:2,plan:lowerFloor.plan,state:lowerFloor.state,building}), '无法打开挑空顶面测试项目');
+    await io.setView('3d');
+    const {view3d}=w.App;
+    const night=$('#toggles3d [data-t="night"]');
+    try {
+      await setFloor(upper);
+      chooseDuplexView('#duplexWholeView');
+      assert(await waitFor(() => !view3d.flying(), 4000), '无法适应整栋视图');
+      const inspect=(x,y,id)=>view3d.duplexInspection(x,y).floors.find(floor=>floor.id===id);
+      const upperRoof=inspect(2100,1900,'upper'), openCourt=inspect(450,1800,'upper');
+      assert(upperRoof.slabAtPoint===null && inspect(2100,1900,'lower').ceilingAtPoint===null &&
+        Math.abs(upperRoof.enclosureAtPoint-2.8)<.001 && upperRoof.enclosureSource==='estimated' &&
+        openCourt.enclosureAtPoint===null && openCourt.ceilingAtPoint===null,
+      '室内挑空未在顶层封顶、夹层被填实或露天天井被封闭：' + JSON.stringify({upperRoof,openCourt}));
+      assert(Math.abs(inspect(3850,1800,'upper').enclosureAtPoint-2.8)<.001, '挑空顶面与相邻墙体之间留有缝隙');
+      assert(view3d.lightingDiagnostics().sources.some(site=>site.implicit && site.roomId==='lower-room' &&
+        site.floorId==='upper' && site.elevation>5900), '无设计的挑空预览灯未挂在实际顶面');
+
+      await setFloor(lower);
+      const lamp={id:'lower-test-light',type:'downlight',name:'下层测试筒灯',cx:6200,cy:4500,w:90,d:90,rot:0,ceiling:{roomId:'lower-room'}};
+      const change={action:'add',path:['state','furniture','-'],value:lamp};
+      assert(studio.applyOps([{op:'editScene',changes:[change]}]).applied===1, '无法设置下层实际灯具');
+      const isLamp=site=>site.fixtureId===lamp.id && site.floorId==='lower';
+      const activeLight=view3d.lightingDiagnostics().sources.find(isLamp);
+      await setFloor(upper);
+      chooseDuplexView('#duplexWholeView');
+      assert(await waitFor(() => !view3d.flying(), 4000), '无法适应整栋视图');
+      if (!view3d.lightingDiagnostics().night) night.click();
+      const passiveLight=view3d.lightingDiagnostics().assigned.find(isLamp);
+      assert(activeLight && passiveLight && Math.abs(activeLight.elevation-passiveLight.elevation)<.1,
+        '上层编辑时下层灯消失，或灯源没有沿用原标高');
+      assert(!view3d.lightingDiagnostics().sources.some(site=>site.implicit && site.roomId==='lower-room'),
+        '已布灯的下层房间重复生成了预览灯');
+      await setFloor(upper);
+      assert(!view3d.lightingDiagnostics().assigned.some(isLamp), '仅看上层时下层灯仍在照明');
+    } finally {
+      if (view3d.lightingDiagnostics().night) night.click();
+      await io.setView('2d');
+    }
+    return '室内挑空的最高处有顶、层间洞口照常留空，露天天井与单层照明范围正确';
+  });
 }
