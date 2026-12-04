@@ -12,9 +12,12 @@ test('DWG previews frame LibreDWG model-space primitives when the viewBox uses w
   const output = join(directory, 'model.png');
   const converter = join(directory, 'dwg2SVG');
   const rasterizer = join(directory, 'rsvg-convert');
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="88574 32461 1200 600">' +
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100%" height="100%" viewBox="88574 32461 1200 600">' +
     '<path d="M 80 60 L 800 400" style="stroke-width:0.1px;stroke:black"/>' +
-    '<path d="M 20 20 L 700 380" style="stroke-width:0.01;vector-effect:non-scaling-stroke"/></svg>';
+    '<path d="M 20 20 L 700 380" style="stroke-width:0.01;vector-effect:non-scaling-stroke"/>' +
+    '<use xlink:href="#symbol-3A12" transform="translate(40 20) scale(-1 1) scale(1200 200)"/>' +
+    '<defs><g id="symbol-3A12"><g><path d="M 0 0 L 1 1" style="stroke-width:0.25;vector-effect:non-scaling-stroke"/></g>' +
+    '<path d="M 0 1 L 1 0" style="stroke-width:0.25;vector-effect:non-scaling-stroke"/></g></defs></svg>';
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xj1sAAAAASUVORK5CYII=';
   await writeFile(input, 'AC1024');
   await writeFile(converter, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(svg)});\n`, {mode:0o700});
@@ -27,8 +30,9 @@ test('DWG previews frame LibreDWG model-space primitives when the viewBox uses w
     assert.match(svg, /viewBox="-30 -30 1260 660"/);
     assert.match(svg, /M 20 20 L 700 380/);
     const widths = [...svg.matchAll(/stroke-width:([0-9.]+)/g)].map(match => Number(match[1]));
-    assert.equal(widths.length, 2);
-    assert.ok(widths.every(width => width > 0.4));
+    assert.equal(widths.length, 4);
+    assert.ok(widths.slice(0, 2).every(width => width > 0.4));
+    assert.ok(widths.slice(2).every(width => Math.abs(width * 1200 - widths[0]) < 1e-9));
     assert.ok(!svg.includes('vector-effect'));
     fs.writeFileSync(output, Buffer.from(${JSON.stringify(png)}, 'base64'));
   `, {mode:0o700});
