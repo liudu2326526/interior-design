@@ -1089,6 +1089,13 @@ html:has(meta[name="studio-public-access"][content="guest"]) :is(#importPlanFile
   z-index:2;grid-template-columns:minmax(0,1fr) auto auto auto auto;grid-template-areas:"identity workspace view panes global";
   min-height:51px;border-bottom:1px solid var(--line)
 }
+.toolbar-primary.has-duplex{
+  grid-template-columns:minmax(0,1fr) auto auto minmax(0,218px) auto auto;
+  grid-template-areas:"identity workspace view floor panes global";
+}
+#duplexFloorControl{grid-area:floor;min-width:0}
+#duplexFloorControl[hidden]{display:none}
+#duplexFloorSelect{max-width:100%;text-overflow:ellipsis}
 .toolbar-secondary{z-index:1;grid-template-columns:minmax(0,1fr) auto;height:43px}
 .toolbar-identity,.toolbar-global,.toolbar-display,#toolbarCommands,#toolbarOptions{display:flex;align-items:center;gap:6px;min-width:0}
 .toolbar-identity{grid-area:identity}
@@ -1175,6 +1182,18 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
     grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:35px 35px;
     grid-template-areas:"identity identity global" "workspace view panes";gap:4px 8px;padding-block:4px
   }
+  .toolbar-primary.has-duplex{
+    grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:35px 35px auto;
+    grid-template-areas:"identity identity global" "workspace view panes" "floor floor floor";
+  }
+  #duplexFloorControl{justify-self:start;max-width:100%}
+}
+@media (921px <= width <= 1080px){
+  .toolbar-primary.has-duplex{
+    grid-template-columns:minmax(0,1fr) auto auto auto auto;
+    grid-template-areas:"identity workspace view panes global" "floor floor floor floor floor";
+  }
+  #duplexFloorControl{justify-self:start;max-width:100%}
 }
 @media (max-width:760px){
   .toolbar-primary,.toolbar-secondary{padding-inline:8px}
@@ -1298,6 +1317,9 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
         <button class="btn" type="button" data-view="3d" aria-pressed="false">3D</button>
       </div>
       <span id="viewLoadStatus" role="status" class="sr-only"></span>
+      <div class="grp" id="duplexFloorControl" hidden>
+        <select class="btn scheme-select" id="duplexFloorSelect" aria-label="楼层" data-en-aria-label="Floor"></select>
+      </div>
       <div class="grp" id="paneBtns">
         <button class="btn chip" id="tgLib" type="button" aria-controls="libraryPane">
           <span aria-hidden="true">◧</span><span class="pane-label" data-en="Tools">工具</span>
@@ -1511,6 +1533,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
       <g id="gGrid"></g>
       <g id="gRooms"></g>
       <g id="gFurn"></g>
+      <g id="gDuplex" pointer-events="none"></g>
       <g id="gWalls"></g>
       <g id="gOpen"></g>
       <g id="gCeiling"></g>
@@ -1891,9 +1914,10 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/mep-model.js?v=2"></script>
 <script src="./js/mep-network.js?v=7"></script>
 <script src="./js/mep-rules.js?v=1"></script>
-<script src="./js/store.js?v=11"></script>
+<script src="./js/store.js?v=12"></script>
+<script src="./js/duplex.js?v=1"></script>
 <script src="./js/dimension-calibration.js?v=6"></script>
-<script src="./js/draw2d.js?v=18"></script>
+<script src="./js/draw2d.js?v=19"></script>
 <script src="./js/furniture-elevation.js?v=2"></script>
 <script src="./js/furniture-placement-ui.js?v=5"></script>
 <script src="./js/wall-design.js?v=2"></script>
@@ -1902,17 +1926,18 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/ceiling-editor.js?v=14"></script>
 <script src="./js/print-report.js?v=1"></script>
 <script src="./js/toolbar-responsive.js?v=1"></script>
-<script src="./js/io.js?v=22"></script>
+<script src="./js/io.js?v=23"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
-<script src="./js/import.js?v=17"></script>
+<script src="./js/import.js?v=18"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
 <script src="./js/assistant.js?v=16"></script>
 <script src="./js/schemes-compare.js?v=4"></script>
 <script src="./js/schemes-ui.js?v=3"></script>
-<script src="./js/projects.js?v=18"></script>
+<script src="./js/projects.js?v=19"></script>
 <script src="./js/room-start.js?v=1"></script>
 <script src="./js/tour.js?v=5"></script>
-<script src="./js/view3d-loader.js?v=1" data-models="./js/view3d-models.js?v=7" data-engine="./js/view3d.js?v=34"></script>
+<script src="./js/duplex-3d.js?v=1"></script>
+<script src="./js/view3d-loader.js?v=1" data-models="./js/view3d-models.js?v=7" data-engine="./js/view3d.js?v=35"></script>
 <script src="./js/mep-editor.js?v=15"></script>
 </body>
 </html>

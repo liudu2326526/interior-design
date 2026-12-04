@@ -118,6 +118,10 @@
 
   const sceneKey = (projectId, schemeId) => `${projectId}:${schemeId}`;
   const activeSceneKey = () => activeSchemeId ? sceneKey(activeProjectId, activeSchemeId) : '';
+  const activeEditKey = () => {
+    const floor = App.duplex.active();
+    return floor && activeSceneKey() ? activeSceneKey() + '#' + floor.id : activeSceneKey();
+  };
   function getActiveProject(){
     const row = projectRows.get(activeProjectId);
     return row && row.activeSchemeId !== activeSchemeId ? {...row,activeSchemeId} : row || null;
@@ -295,21 +299,47 @@
     return saved;
   }
 
-  function loadProjectScene(snapshot){
-    const result = App.plan.sanitizePlan(snapshot?.plan);
-    if (!result.ok) return result;
-    App.store.installPlan(result.plan);
-    const state = App.core.deepCopy(snapshot.state || {});
+  function installFloorScene(plan, sourceState){
+    App.store.installPlan(plan);
+    const state = App.core.deepCopy(sourceState || {});
     // 校验报告绑定识别稿，与编辑中的方案分开保存。
     delete state.sourceValidation;
     App.store.state = App.store.fixState({...state, renders:Array.isArray(state.renders) ? state.renders : []});
+  }
+  function loadProjectScene(snapshot){
+    if (snapshot?.building){
+      const duplex = App.duplex.projectSnapshot(snapshot.building);
+      if (!duplex) return {ok:false, errors:[App.core.tr('复式楼层数据无效。', 'The building has invalid floor data.')]};
+      App.duplex.install(duplex.building);
+      installFloorScene(duplex.plan, duplex.state);
+      return {ok:true, plan:duplex.plan, errors:[]};
+    }
+    const result = App.plan.sanitizePlan(snapshot?.plan);
+    if (!result.ok) return result;
+    App.duplex.install(null);
+    installFloorScene(result.plan, snapshot.state);
     return result;
   }
   function saveSchemeHistory(){
-    const key = activeSceneKey();
+    const key = activeEditKey();
     if (key) schemeHistory.set(key, {undo:App.store.undoStack.slice(), redo:App.store.redoStack.slice()});
   }
-  function refreshProjectScene(){
+  function selectFloor(id, {fromWalk = false} = {}){
+    if (projectSwitching || !activeSchemeId || App.duplex.active()?.id === id) return false;
+    if (document.body.classList.contains('busy') || App.assistant.chatState.sending || App.assistant.renderState.busy){
+      App.core.toast(App.core.tr('请等当前操作完成后切换楼层。', 'Finish the current operation before switching floors.'));
+      return false;
+    }
+    if (!fromWalk) App.view3d?.rememberWalkExit();
+    saveSchemeHistory();
+    const floor = App.duplex.openFloor(id);
+    if (!floor) return false;
+    installFloorScene(floor.plan, floor.state);
+    refreshProjectScene({preserveWalk:fromWalk, renavigatingFloor:true});
+    App.store.save();
+    return true;
+  }
+  function refreshProjectScene({preserveWalk = false, renavigatingFloor = false} = {}){
     App.dimensions.clearDraft();
     App.dimensions.closeEditor();
     clearTimeout(App.assistant.chatState.focusT);
@@ -323,13 +353,14 @@
     if (last) App.assistant.renderShowRec(last, false);
     else { App.assistant.renderHistory(); App.assistant.renderAvailability(); }
     App.assistant.chatPane('props');
-    const history = schemeHistory.get(activeSceneKey());
+    const history = schemeHistory.get(activeEditKey());
     App.store.undoStack.splice(0, App.store.undoStack.length, ...(history?.undo || []));
     App.store.redoStack.splice(0, App.store.redoStack.length, ...(history?.redo || []));
     App.store.ui.sel = App.store.ui.mA = App.store.ui.mCur = null;
-    App.view3d?.resetWalk();
+    if (!preserveWalk) App.view3d?.resetWalk();
+    App.duplex.renderPicker();
     App.geom.buildDefs(); App.draw2d.renderDims(); App.draw2d.renderOpenings(); App.draw2d.renderAll(); App.io.refit();
-    if (App.io.studio.is3D()) App.view3d?.flyIso?.();
+    if (!preserveWalk && !renavigatingFloor && App.io.studio.is3D()) App.view3d?.flyIso?.();
   }
 
   async function changeProjectScene(targetId, prepare, {closePanel = false, memoryFallback = false} = {}){
@@ -357,8 +388,13 @@
         const candidate = prepare(captured || current);
         if (!candidate) return null;
         const scheme = selectedScheme(candidate);
-        const result = App.plan.sanitizePlan(scheme?.snapshot?.plan);
+        const snapshot = scheme?.snapshot;
+        const result = App.plan.sanitizePlan(snapshot?.plan);
         if (!result.ok){ errors = result.errors; return null; }
+        if (snapshot.building && !App.duplex.normalize(snapshot.building)){
+          errors = [App.core.tr('复式楼层数据无效。', 'The building has invalid floor data.')];
+          return null;
+        }
         if (captured) pendingSceneSave = false;
         return candidate;
       }, {memoryFallback});
@@ -378,10 +414,10 @@
           if (!leavingProject) selectedProject = written;
         }
       }
+      saveSchemeHistory();
       const result = loadProjectScene(migrateSnapshot(scheme.snapshot));
       if (!result.ok) return result;
 
-      saveSchemeHistory();
       activeProjectId = saved.id;
       activeSchemeId = scheme.id;
       projectRows.set(saved.id, selectedProject);
@@ -428,16 +464,17 @@
     return result.ok;
   }
   async function createScheme({from = 'baseline', name, snapshot, origin, expectedSceneKey, reviewVersion} = {}){
-    const sourceKey = expectedSceneKey ?? activeSceneKey();
+    const sourceKey = expectedSceneKey ?? activeEditKey();
     const requestedName = cleanName(name);
     const result = await changeProjectScene(activeProjectId, row => {
-      if (!row || activeSceneKey() !== sourceKey ||
+      if (!row || activeEditKey() !== sourceKey ||
           (requestedName && row.schemes.some(scheme => scheme.name === requestedName))) return null;
       const source = row.schemes.find(scheme => scheme.id === activeSchemeId);
       if (!source) return null;
       const scene = App.core.deepCopy(snapshot || (from === 'current' ? source.snapshot : row.baseline));
       if (!scene?.plan) return null;
       scene.state = {...scene.state, renders:[]};
+      for (const floor of scene.building?.floors || []) floor.state = {...floor.state, renders:[]};
       const createdAt = Date.now();
       const number = nextSchemeNumber(row, requestedName);
       const scheme = {
@@ -485,7 +522,10 @@
       const result = await changeProjectScene(row.id, current => activeSceneKey() === sourceKey ? remove(current) : null);
       if (!result.ok) return false;
     } else if (!await updateStoredProject(row.id, current => remove(migrateSavedProject(current)))) return false;
-    schemeHistory.delete(sceneKey(row.id, id));
+    const removedKey = sceneKey(row.id, id);
+    for (const key of schemeHistory.keys()){
+      if (key === removedKey || key.startsWith(removedKey + '#')) schemeHistory.delete(key);
+    }
     updateSchemesUI();
     return true;
   }
@@ -617,6 +657,11 @@
 
   // 应用修正时记录户型、家具与顶面几何，效果图等字段不参与。
   function sceneSignature(snapshot, includeCeiling = true){
+    if (snapshot?.building){
+      const {stairs,floors} = snapshot.building;
+      return JSON.stringify({stairs, floors:floors.map(({id,name,elevation,elevationSource,voids,plan,state}) =>
+        ({id,name,elevation,elevationSource,voids,scene:sceneSignature({plan,state}, includeCeiling)}))});
+    }
     const plan = snapshot?.plan ? {...snapshot.plan} : null;
     if (plan){
       delete plan.name;
@@ -967,8 +1012,8 @@
         }
         const latest = projectRows.get(id);
         if (latest && (latest.jobId !== job.id || latest.hidden || savedProject(latest))) continue;
-        const row = {...meta, ...latest, id, jobId:job.id, result, error,
-          name:latest?.customName || result?.plan?.name || latest?.name || meta.name,
+        const name = latest?.customName || (result?.building ? meta.name || latest?.name : result?.plan?.name || latest?.name || meta.name);
+        const row = {...meta, ...latest, id, jobId:job.id, result, error, name,
           sourceName:latest?.sourceName || meta.name, phase:job.phase, startedAt:job.startedAt, updatedAt:job.updatedAt,
           review:job.review === undefined ? (latest?.review ?? null) : review};
         if (!latest || latest.phase !== row.phase || latest.name !== row.name || latest.sourceName !== row.sourceName ||
@@ -1113,10 +1158,10 @@
         const projected = App.ceilingFurniture.project(ceiling, furniture, plan.rooms);
         const hasCeiling = Object.keys(projected.rooms).length || projected.baseHeight !== App.ceilingModel.baseHeight();
         App.importer.impOpenResult({plan, furniture, ceiling:hasCeiling ? projected : undefined, ceilingMeta:state?.ceilingMeta,
-          mep:state?.mep, mepMeta:state?.mepMeta, sourceValidation:state?.sourceValidation}, null,
+          mep:state?.mep, mepMeta:state?.mepMeta, sourceValidation:state?.sourceValidation, building:current.baseline.building}, null,
           {jobId:current.jobId, reviewState:projectReview(current)?.state, mode:'project', rowId:current.id,
             archivedReview:current.jobId ? null : current.archivedDrawingReview || {},
-            schemeId:activeSchemeId, sceneKey:activeSceneKey()});
+            schemeId:activeSchemeId, sceneKey:activeEditKey()});
         break;
       }
       case 'rerun': await projectReviewAgain(row); break;
@@ -1275,7 +1320,9 @@
         const fromCache = cache
           ? cache.sceneKey === sceneKey(id, scheme.id) && cache.updatedAt > scheme.updatedAt
           : !recent?.cacheVersion && recent?.id === id && cachedScheme === scheme.id && recent.updatedAt > scheme.updatedAt && App.io.hasStoredPlan();
-        if (!fromCache && !loadProjectScene(scheme.snapshot).ok) row = null;
+        if (fromCache && cache?.building){
+          if (!loadProjectScene(cache).ok && !loadProjectScene(scheme.snapshot).ok) row = null;
+        } else if ((!fromCache || scheme.snapshot.building) && !loadProjectScene(scheme.snapshot).ok) row = null;
       }
       if (!row){
         const newId = restored ? newProjectId() : id;
@@ -1296,12 +1343,13 @@
   Object.assign(App.projects, {
     projectEndpoint, projectRows, putProject, openNewProject, sceneSignature, renderProjects,
     projectImportSubmitted, openProjects, getActiveProject, switchScheme, createScheme, renameScheme,
-    deleteScheme, renameProject, flushActiveProject, openImportedProject, projectSchemesJSON, defaultSchemeName, renderSaveStatus,
+    deleteScheme, renameProject, flushActiveProject, openImportedProject, projectSchemesJSON, defaultSchemeName, renderSaveStatus, selectFloor,
   });
   Object.defineProperties(App.projects, {
     activeProjectId: {get: () => activeProjectId},
     activeSchemeId: {get: () => activeSchemeId},
-    activeSceneKey: {get: activeSceneKey},
+    activeSceneKey: {get: activeEditKey},
+    cacheSceneKey: {get: activeSceneKey},
   });
   initialize();
 })();

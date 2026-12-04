@@ -151,8 +151,10 @@
   // 写入一个带方案身份的本地缓存，避免旧项目指针和新方案状态拼在一起。
   function save(){
     try {
+      const building = App.duplex?.current();
       localStorage.setItem(STATE_KEY, JSON.stringify({...state,
-        projectCache:{version:1, sceneKey:App.projects?.activeSceneKey || '', updatedAt:Date.now(), plan:PLAN}}));
+        projectCache:{version:1, sceneKey:App.projects?.cacheSceneKey || '', updatedAt:Date.now(), plan:PLAN,
+          ...(building ? {building} : {})}}));
       hasSceneCache = true;
       // Retain the plan-only key for older editor pages, not for cross-scheme recovery.
       localStorage.setItem(PLAN_KEY, JSON.stringify(PLAN));

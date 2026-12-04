@@ -374,8 +374,12 @@
   };
   App.core.$('#importProj').onclick = () => App.core.$('#fileIn').click();
   App.core.$('#exportJson').onclick = () => {
-    const {renders, walk, ...design} = App.store.state;
-    const doc = {version:2, plan:App.store.PLAN, state:design};
+    const current = studio.projectJSON();
+    const designState = ({renders, walk, ...design}) => design;
+    const doc = {...current, state:designState(current.state)};
+    if (doc.building){
+      for (const floor of doc.building.floors) floor.state = designState(floor.state);
+    }
     download(projectFileName(App.core.tr('设计', 'Design'), 'json'),
       new Blob([JSON.stringify(doc, null, 2)], {type:'application/json'}));
   };
@@ -534,7 +538,17 @@
     return JSON.stringify(current) !== JSON.stringify(defaults);
   }
 
-  function snapshotFromRecognition(plan, furniture, {ceiling, ceilingMeta, mep, mepMeta, sourceValidation, fallbackSnapshot} = {}){
+  function snapshotFromRecognition(plan, furniture, {ceiling, ceilingMeta, mep, mepMeta, sourceValidation, fallbackSnapshot, building} = {}){
+    if (building){
+      const snapshot = App.duplex.projectSnapshot(building);
+      if (!snapshot) return null;
+      for (const floor of snapshot.building.floors){
+        floor.state.furniture = mergeDrawingFurniture(drawingFurniture(floor.state.furniture));
+      }
+      if (sourceValidation) snapshot.state.sourceValidation = App.core.deepCopy(sourceValidation);
+      snapshot.plan = {...snapshot.plan, name:plan?.name || snapshot.plan.name};
+      return snapshot;
+    }
     const result = App.plan.sanitizePlan(plan);
     if (!result.ok) return null;
     const currentMep = fallbackSnapshot?.state?.mep;
@@ -634,6 +648,12 @@
 
   function validateProjectSnapshot(source, {legacy = false} = {}){
     const {tr} = App.core;
+    if (source?.building !== undefined){
+      const snapshot = App.duplex.projectSnapshot(source.building, validateProjectSnapshot);
+      if (!snapshot) throw new Error(tr('复式楼层数据无效。', 'The building has invalid floor data.'));
+      if (typeof source.plan?.name === 'string') snapshot.plan = {...snapshot.plan, name:source.plan.name};
+      return snapshot;
+    }
     const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
     const result = App.plan.sanitizePlan(source?.plan);
     if (!result.ok || result.errors.length) throw new Error(result.errors[0] || tr('户型数据无效。', 'The floor plan is invalid.'));
@@ -1247,6 +1267,8 @@
   const studio = window.Studio = {
     getPlan: () => App.core.deepCopy(App.store.PLAN),
     getState: () => App.core.deepCopy(App.store.state),
+    getBuilding: () => App.duplex.current(),
+    selectFloor: (id) => App.duplex.select(id),
     applyPlan,
     applyOps,
     prepareCeilingEdit,
@@ -1264,7 +1286,8 @@
     is3D: () => is3D(),
     shot: opts => studioShot(opts || {}),
     // 任务 1 额外的便利方法（非契约）：导出工程 JSON、撤销重做
-    projectJSON: () => ({version:2, plan:App.core.deepCopy(App.store.PLAN), state:App.core.deepCopy(App.store.state)}),
+    projectJSON: () => App.duplex.snapshot(App.duplex.current()) ||
+      {version:2, plan:App.core.deepCopy(App.store.PLAN), state:App.core.deepCopy(App.store.state)},
     undo: App.store.undo, redo: App.store.redo,
   };
 

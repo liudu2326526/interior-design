@@ -452,6 +452,6 @@
     const go=el.querySelector('#editBayPlatform');
     if (go) go.onclick=()=>App.interact.select({kind:'room',id:values(index).bayId});
   }
-  App.windowHeight={...globalThis.InteriorWindowHeights,layout,validateScene,syncBaySills,values,bayValues,setWindow,setBay,panel,bind,
+  App.windowHeight={...globalThis.InteriorWindowHeights,layout,resolveLayout,validateScene,syncBaySills,values,bayValues,setWindow,setBay,panel,bind,
     outdoors,isBay,segmentDistance,alongAxis,openingRange,wrapped};
 })();

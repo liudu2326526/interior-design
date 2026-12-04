@@ -126,7 +126,18 @@ type CeilingRoom = {
 每个项目在浏览器 IndexedDB 中保存一份项目底稿和多套方案。确认识别结果时，识别的户型和家具成为项目底稿，同时创建方案一。从底稿新建会复制底稿，从当前方案新建会复制当前设计并单独建立效果图历史。项目名、方案名和 `Plan.name` 各自保存。切换活动方案按项目 ID 和方案 ID 定位，编辑撤销历史在当前会话内按方案保留。
 
 ```ts
-type SceneSnapshot = {version: 2, plan: Plan, state: Partial<State>}
+type FloorOpening = {id: string, name: string, poly: Point[]}
+type BuildingFloor = {
+  id: string, name: string,
+  elevation: number, elevationSource: 'drawing' | 'estimated' | 'user',
+  plan: Plan, state: Partial<State>, voids: FloorOpening[]
+}
+type StairConnection = {
+  id: string, fromFloorId: string, toFloorId: string,
+  width: number, path: [x: number, y: number, z: number][]
+}
+type Building = {version: 1, activeFloorId: string, floors: BuildingFloor[], stairs: StairConnection[]}
+type SceneSnapshot = {version: 2, plan: Plan, state: Partial<State>, building?: Building}
 type ProjectFile = {
   version: 3,
   name: string,
@@ -144,9 +155,13 @@ type ProjectFile = {
 
 完整导出保留底稿和所有方案的漫游机位及效果图记录。设计 JSON、PNG 和 DWG 都导出当前方案。单方案 v2 文件和更早的纯家具文件仍可导入，打开时创建方案一。旧浏览器项目的已存设计迁入方案一。可读到识别任务时用识别结果补齐底稿，其余旧项目用迁移时的存档作底稿。
 
+复式的每个楼层沿用 Plan V1 和独立的 State。全部楼层采用同一 XY 坐标，单位为毫米，楼层 `elevation` 对应完成面相对于项目零点的高度。楼梯路径自下而上，每个坐标的 `z` 为同一项目标高。楼板开口记录在实际有洞口的楼层，上层「客厅上空」会同时挖空所在楼板和下一层对应区域的天花。无法从图纸确认的完成面标高标记为 `estimated`。
+
+存档和完整项目备份在每套方案内保留全部楼层、当前楼层、楼板开口和楼梯。切换楼层时先保存当前层，保留各层家具、标注和漫游记录。顶层 `plan` 和 `state` 反映当前层，用于已有的单层工具和导出格式。图纸任务识别到复式后以一份 `building` 返回。识别资料不足时会返回待补充的楼层证据。
+
 `interior-plan-v1`、`interior-state-v1` 和 `interior-renders-v1` 保存最近活动场景的浏览器缓存，`interior-active-project-v1` 记录缓存所属的项目和方案。
 
-设计 JSON 使用 `{version:2, plan, state}`，保存当前方案的户型、家具、尺寸标注和天花等设计数据。完整项目 JSON 使用上述 v3 结构，各方案的漫游和效果图记录位于 `snapshot.state.walk` 与 `snapshot.state.renders`。
+设计 JSON 保存当前方案的户型、家具、尺寸标注和天花。复式设计 JSON 额外包含 `building`。完整项目 JSON 使用上述 v3 结构，单层的漫游和效果图记录位于 `snapshot.state`，复式的对应记录按楼层保存在 `snapshot.building.floors[].state`。
 
 ## 3. 页面运行时 API（`window.Studio`）
 
@@ -156,6 +171,8 @@ type ProjectFile = {
 window.Studio = {
   getPlan(),                 // 深拷贝
   getState(),                // 深拷贝
+  getBuilding(),             // 深拷贝复式所有楼层，单层项目返回 null
+  selectFloor(id),            // 切换当前复式楼层，返回是否成功
   applyPlan(plan, opts),      // 校验 + 替换 PLAN，重建 2D/3D，默认入撤销栈
   applyOps(ops),             // 见下；整体作为一个撤销步骤；返回 { applied, skipped, errors }
   prepareCeilingEdit(changes), // 校验天花修改并返回预览数据
@@ -419,6 +436,8 @@ type ComponentPart = {
 
 type PlanImportResponse = {
   plan: Plan
+  building?: Building
+  buildingMeta?: {estimated: boolean, warnings: string[]}
   furniture: ImportedFurniture[]
   explanation: string
   ceiling: object | null

@@ -10,7 +10,7 @@
   const IMP_MAX_BYTES = 25 * 1024 * 1024;    // 服务端上限 40 MiB，给 base64 留余量
   const IMP_MAX_FILES = 20;
   const IMP_UPLOAD_TIMEOUT = 5 * 60_000;
-  const impState = {files:[], result:null, onApply:null, retryId:null, submission:null, applying:false,
+  const impState = {files:[], result:null, onApply:null, retryId:null, submission:null, applying:false, floorId:null,
     review:null, reviewJobId:null, reviewState:null, reviewMode:'preview', reviewRowId:null, reviewSceneKey:null,
     roomLayer:'floor', reviewLayer:'floor', reviewVariant:'fixed', reviewBase:null, reviewApplied:false, reviewTimer:0,
     reviewRerun:true, reviewGen:0, reviewLastActiveAt:0};
@@ -283,7 +283,13 @@
 
   function impOpenResult(data, onApply, meta = {}){
     if (impState.submission || impState.applying) return false;
-    const result = App.plan.sanitizePlan(data?.plan);
+    const snapshot = data?.building && App.duplex?.projectSnapshot(data.building);
+    if (data?.building != null && !snapshot){
+      App.core.toast(App.core.tr('复式识别结果缺少有效楼层。', 'The result does not contain valid levels.'));
+      return false;
+    }
+    const previewPlan = snapshot ? {...snapshot.plan, name:data.plan?.name ?? snapshot.plan.name} : data?.plan;
+    const result = App.plan.sanitizePlan(previewPlan);
     if (!result.ok){
       App.core.toast(App.core.tr('识别结果不是有效户型。', 'The result is not a valid floor plan.'));
       return false;
@@ -294,7 +300,9 @@
       explanation:typeof data.explanation === 'string' ? data.explanation.trim() : '',
       ...impCeilingData(data, result.plan),
       ...impSpecialistData(data),
+      ...(snapshot ? {building:snapshot.building} : {}),
     };
+    impState.floorId = snapshot?.building.activeFloorId ?? null;
     impState.onApply = onApply;
     impState.review = null;
     impState.reviewJobId = typeof meta.jobId === 'string' ? meta.jobId : null;
@@ -329,6 +337,7 @@
 
   function impReviewReset(){
     impReviewStop();
+    impState.floorId = null;
     impState.review = null; impState.reviewJobId = null; impState.reviewState = null; impState.reviewArchive = null;
     impState.reviewMode = 'preview'; impState.reviewRowId = impState.reviewSceneKey = null;
     impState.reviewVariant = 'fixed'; impState.reviewBase = null; impState.reviewApplied = false;
@@ -465,6 +474,7 @@
 
   // 服务端修正数据：户型走 sanitizePlan，家具沿用图纸导入的过滤口径
   function impReviewFixedData(){
+    if (impState.result?.building) return null;
     const fixed = impState.review?.fixed;
     if (!fixed) return null;
     const result = App.plan.sanitizePlan(fixed.plan);
@@ -595,7 +605,7 @@
     }).join('');
   }
 
-  function impReviewMap(plan, furniture, changedIds, viewBox, ceiling){
+  function impReviewMap(plan, furniture, changedIds, viewBox, ceiling, buildingView){
     viewBox ||= impReviewViewBox([plan]);
     const changed = new Set((Array.isArray(changedIds) ? changedIds : []).map(String));
     let s = '';
@@ -629,12 +639,30 @@
     s += list.filter(f => f.type === 'rug').map(paint).join('') +
       list.filter(f => f.type === 'component').map(paint).join('') +
       list.filter(f => f.type !== 'rug' && f.type !== 'component').map(paint).join('');
-    return `<svg viewBox="${viewBox}" role="img" aria-label="${App.core.tr('户型对比图', 'Plan comparison')}">${s}</svg>`;
+    const floor = buildingView?.floor;
+    if (floor) s += App.duplex.floorMarkup(buildingView.building, floor.id);
+    const label = floor ? App.core.tr(`${floor.name}平面图`, `${floor.name} floor plan`)
+      : App.core.tr('户型对比图', 'Plan comparison');
+    return `<svg viewBox="${viewBox}" role="img" aria-label="${App.core.esc(label)}">${s}</svg>`;
   }
 
   const impHasCeiling = data => Boolean(data?.ceiling || data?.ceilingMeta);
   const impFloorFurniture = data => App.furnitureHeight.migrateLegacyTVStands(
     data.ceiling ? data.furniture.filter(item => !App.ceilingFurniture.is(item)) : data.furniture);
+
+  function impResultView(data){
+    const building = data?.building;
+    if (!building) return data;
+    const floor = building.floors.find(item => item.id === impState.floorId) ?? building.floors[0];
+    const {plan,state} = floor;
+    const {ceiling:storedCeiling, ceilingMeta, mep, mepMeta} = state;
+    const furniture = App.io.drawingFurniture(state.furniture);
+    const projected = storedCeiling && App.ceilingFurniture.project(
+      App.ceilingModel.normalize(storedCeiling, plan.rooms), furniture, plan.rooms);
+    const ceiling = projected && (Object.keys(projected.rooms).length || projected.baseHeight !== App.ceilingModel.baseHeight())
+      ? projected : undefined;
+    return {...data, floor, plan, furniture, ceiling, ceilingMeta, mep, mepMeta};
+  }
 
   function impCeilingDetails(container, data, room, report = false){
     const {tr} = App.core, meta = data?.ceilingMeta;
@@ -730,13 +758,13 @@
   function impReviewShown(){
     const fixed = impReviewFixedData();
     const variant = fixed && impState.reviewVariant === 'fixed' ? 'fixed' : 'recognized';
-    const baseline = impState.reviewBase || impState.result;
+    const baseline = impResultView(impState.reviewBase || impState.result);
     const shown = variant === 'fixed' ? impReviewFixedPreview(fixed, baseline) : baseline;
     const hasCeiling = Boolean(baseline.ceiling || fixed?.ceiling);
     return {
       variant, fixed, shown, hasCeiling,
       showCeiling: hasCeiling && impState.reviewLayer === 'ceiling',
-      viewBox: impReviewViewBox([baseline.plan, fixed?.plan]),
+      viewBox: impReviewViewBox(baseline.building?.floors.map(floor => floor.plan) ?? [baseline.plan, fixed?.plan]),
     };
   }
 
@@ -838,12 +866,14 @@
     const data = impState.review;
     impView.vb = viewBox.split(/\s+/).map(Number);
     const changed = variant === 'fixed' ? data?.delta?.changedRooms : [];
-    els.canvas.innerHTML = impReviewMap(shown.plan, impFloorFurniture(shown), changed, viewBox, showCeiling ? shown.ceiling ?? null : undefined);
-    impReviewVariantSegment(els.seg, variant, fixed);
+    els.canvas.innerHTML = impReviewMap(shown.plan, impFloorFurniture(shown), changed, viewBox,
+      showCeiling ? shown.ceiling ?? null : undefined, shown);
+    els.seg.hidden = Boolean(shown.floor);
+    if (!shown.floor) impReviewVariantSegment(els.seg, variant, fixed);
     els.layer.hidden = !hasCeiling;
     els.wrap.classList.toggle('has-ceiling', hasCeiling);
     if (hasCeiling) impLayerSegment(els.layer, impState.reviewLayer, impReviewSetLayer);
-    els.title.textContent = showCeiling ? App.core.tr('天花对比', 'Ceiling comparison') : App.core.tr('户型对比', 'Plan comparison');
+    els.title.textContent = shown.floor?.name || (showCeiling ? App.core.tr('天花对比', 'Ceiling comparison') : App.core.tr('户型对比', 'Plan comparison'));
     els.note.textContent = data?.issues?.length ? App.core.tr(`${data.issues.length} 项需要核对`, `${data.issues.length} items to verify`) : '';
     const deltaText = impReviewDelta(data?.delta);
     els.delta.textContent = deltaText;
@@ -882,7 +912,7 @@
 
   function impRenderWindowChecks(){
     const box = impEls.windowChecks;
-    const result = impState.result;
+    const result = impResultView(impState.result);
     if (!box || !result) return;
     const {tr} = App.core;
     const checks = App.windowFurnitureReview?.inspect(result.plan, result.furniture) ?? [];
@@ -1108,7 +1138,7 @@
       needs_review:tr('原图校验待确认', 'Source validation needs review'),
     };
     box.dataset.status = report?.status || 'missing';
-    status.textContent = report ? labels[report.status] : baseline.sourceValidation || baseline.mepMeta
+    status.textContent = report ? labels[report.status] : baseline.sourceValidation || baseline.mepMeta || baseline.building
       ? tr('暂无此版本的校验报告', 'No validation report for this version')
       : tr('旧版识别记录，未提供原图校验报告', 'Legacy recognition without a source validation report');
     box.append(heading, status);
@@ -1158,10 +1188,13 @@
     }
 
     const active = impState.result.sourceValidation;
+    const building = impState.result.building;
     const pending = active?.status !== 'pass' && Boolean(active || impState.reviewBase?.sourceValidation);
     impEls.apply.textContent = pending ? tr('打开待核底稿', 'Open draft for review') : tr('打开新项目', 'Open new project');
-    impEls.resultHint.textContent = pending ? tr('可先打开底稿检查和编辑，原图一致性仍待验收。', 'Open the draft to inspect or edit it while source validation is pending.')
-      : tr('确认后会保存项目底稿并打开方案一。', 'Confirm the baseline to save the project and open the first design.');
+    impEls.resultHint.textContent = building
+      ? tr('各楼层会保存到同一个项目。', 'All levels will be saved in one project.')
+      : pending ? tr('可先打开底稿检查和编辑，原图一致性仍待验收。', 'Open the draft to inspect or edit it while source validation is pending.')
+        : tr('确认后会保存项目底稿并打开方案一。', 'Confirm the baseline to save the project and open the first design.');
 
     renderMepSource(mepBox, shown.mep, shown.mepMeta);
   }
@@ -1174,6 +1207,7 @@
     const now = data?.state || impState.reviewState;
     const projectMode = impState.reviewMode === 'project';
     const workbench = impProjectReview();
+    const building = impState.result?.building;
     const actions = impEls.reviewActions;
     actions.replaceChildren();
     actions.hidden = true;
@@ -1184,7 +1218,7 @@
     impCeilingDetails(impEls.reviewCeilingMeta, {ceilingMeta:data?.ceilingMeta}, null, true);
     box.replaceChildren();
     const unavailable = !impState.reviewJobId || !now || now === 'unavailable';
-    if (!view || (unavailable && !workbench)){
+    if (!view || (unavailable && !workbench && !building)){
       box.hidden = true;
       impViewClose();
       return;
@@ -1194,7 +1228,7 @@
     const waiting = now === 'pending' || now === 'running' || (now === 'differ' && !data);
     const pendingText = () => impHasCeiling(impState.result) ? tr('正在复核户型与天花…', 'Reviewing the floor plan and ceiling…') :
       tr('正在对照原图复核…', 'Comparing with the source drawing…');
-    if (waiting && !workbench){
+    if (waiting && !workbench && !building){
       const row = document.createElement('div');
       row.className = 'imp-review-pending';
       row.textContent = pendingText();
@@ -1229,7 +1263,8 @@
         'This backup includes the baseline and source-validation summary. Open the original project to see uploaded drawings and past tasks.');
       head.append(archiveNote);
     } else if (unavailable){
-      head.textContent = tr('复核报告暂不可用，当前显示项目底稿', 'Review unavailable. Showing the project baseline.');
+      head.textContent = building ? tr('复式户型预览', 'Multi-level floor plan preview')
+        : tr('复核报告暂不可用，当前显示项目底稿', 'Review unavailable. Showing the project baseline.');
     } else if (now === 'match'){
       head.textContent = impState.result.sourceValidation || impState.result.mepMeta
         ? App.core.tr('自动复核已完成', 'Auto review complete')
@@ -1237,16 +1272,20 @@
     } else if (issues.length){
       head.textContent = App.core.tr(`自动复核有 ${issues.length} 项需要核对`,
         issues.length === 1 ? 'Review found 1 item to verify' : `Review found ${issues.length} items to verify`);
+    } else if (building){
+      head.textContent = tr('查看楼层复核摘要', 'See the level review summary');
     } else {
       head.textContent = App.core.tr('查看自动复核提出的修正', 'See proposed corrections');
     }
-    const seg = document.createElement('div');
-    seg.className = 'imp-review-seg';
-    seg.setAttribute('role', 'group');
-    impReviewVariantSegment(seg, variant, fixed);
     const controls = document.createElement('div');
     controls.className = 'imp-review-controls';
-    controls.append(seg);
+    if (!building){
+      const seg = document.createElement('div');
+      seg.className = 'imp-review-seg';
+      seg.setAttribute('role', 'group');
+      impReviewVariantSegment(seg, variant, fixed);
+      controls.append(seg);
+    }
     if (hasCeiling){
       const layer = document.createElement('div');
       layer.className = 'imp-review-seg';
@@ -1256,8 +1295,9 @@
     }
     const map = document.createElement('div');
     map.className = 'imp-review-map';
-    const mapLabel = showCeiling ? tr('打开大图查看天花对比', 'Open the large ceiling comparison') :
-      tr('打开大图查看户型对比', 'Open the large plan comparison');
+    const mapLabel = building ? tr(`打开${shown.floor.name}大图`, `Enlarge ${shown.floor.name}`)
+      : showCeiling ? tr('打开大图查看天花对比', 'Open the large ceiling comparison')
+        : tr('打开大图查看户型对比', 'Open the large plan comparison');
     if (!workbench){
       map.tabIndex = 0;
       map.setAttribute('role', 'button');
@@ -1265,7 +1305,7 @@
       map.onkeydown = e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); impViewOpen(); } };
     }
     map.innerHTML = impReviewMap(shown.plan, impFloorFurniture(shown), variant === 'fixed' ? data?.delta?.changedRooms : [], viewBox,
-      showCeiling ? shown.ceiling ?? null : undefined);
+      showCeiling ? shown.ceiling ?? null : undefined, shown);
     map.onclick = () => impViewOpen();
     const expand = document.createElement('button');
     expand.type = 'button';
@@ -1300,7 +1340,7 @@
     foot.className = 'imp-review-foot';
     const hint = document.createElement('div');
     hint.className = 'imp-review-hint';
-    if (differs && projectMode){
+    if (differs && !building && projectMode){
       const apply = impReviewButton(App.core.tr('用修正版新建方案', 'Create design from corrections'), true, async () => {
         apply.disabled = true;
         try { await impReviewCreateScheme(); }
@@ -1319,7 +1359,7 @@
       }
       if (fixed?.mep) hint.textContent += ' ' + App.core.tr('当前方案已有的水电布置和参数会保留。',
         'Existing MEP layouts and settings are carried forward.');
-    } else if (differs){
+    } else if (differs && !building){
       const keep = impReviewButton(App.core.tr('保留原识别', 'Keep recognized'), false, () => {
         impReviewStop();
         impState.review = null;
@@ -1335,7 +1375,9 @@
     }
     const stage = workbench ? document.createElement('div') : box;
     const notes = workbench ? document.createElement('div') : box;
-    stage.append(head, controls, map);
+    stage.append(head);
+    if (controls.childElementCount) stage.append(controls);
+    stage.append(map);
     if (showCeiling){
       const details = document.createElement('div');
       details.className = 'imp-ceiling-details';
@@ -1356,7 +1398,7 @@
         notes.append(disclosure);
       } else notes.append(issueList);
     }
-    if (differs){
+    if (differs && !building){
       if (workbench) actions.append(...foot.children);
       else box.append(foot);
       if (projectMode) notes.append(hint);
@@ -1420,11 +1462,20 @@
   }
 
   function impRenderPreview(){
-    const {plan:p, explanation} = impState.result;
-    impEls.planName.textContent = p.name;
-    impEls.planSrc.textContent = App.core.tr('来自图纸', 'From drawing');
+    const {tr} = App.core;
+    const shown = impResultView(impState.result);
+    const {plan:p, explanation, building, floor} = shown;
+    impEls.planName.textContent = impState.result.plan.name;
+    impEls.planSrc.textContent = building ? tr(`复式 · ${building.floors.length} 层`, `${building.floors.length} levels`)
+      : tr('来自图纸', 'From drawing');
+    impEls.floorSelect.hidden = !building;
+    if (building){
+      impEls.floorSelect.setAttribute('aria-label', tr('预览楼层', 'Preview level'));
+      impEls.floorSelect.replaceChildren(...building.floors.map(item => new Option(item.name, item.id)));
+      impEls.floorSelect.value = floor.id;
+    }
     const total = p.rooms.filter(r => r.counted !== false).reduce((a, r) => a + App.geom.roomArea(r), 0);
-    const floorFurniture = impFloorFurniture(impState.result);
+    const floorFurniture = impFloorFurniture(shown);
     const components = App.geom.componentCount(floorFurniture);
     impEls.stats.innerHTML = '';
     const cell = (label, value) => {
@@ -1437,12 +1488,17 @@
     openings.classList.toggle('wide', components > 0);
     impEls.stats.append(
       cell(App.core.tr('房间', 'Rooms'), String(p.rooms.length)),
-      cell(App.core.tr('总面积', 'Total area'), App.geom.fmt(total) + ' m²'),
+      cell(floor ? tr('本层面积', 'Level area') : tr('总面积', 'Total area'), App.geom.fmt(total) + ' m²'),
       openings,
       cell(App.core.tr('识别到的家具', 'Recognized furniture'), String(floorFurniture.length - components)),
     );
     if (components) impEls.stats.append(cell(App.core.tr('识别到的构件', 'Recognized components'), String(components)));
-    impRenderRoomReview(impState.result);
+    if (floor){
+      const elevationLabel = floor.elevationSource === 'estimated' ? tr('标高（估算）', 'Elevation (estimated)') : tr('标高', 'Elevation');
+      impEls.stats.append(cell(elevationLabel, `${floor.elevation > 0 ? '+' : ''}${floor.elevation} mm`));
+      if (floor.voids.length) impEls.stats.append(cell(tr('挑空和楼板开口', 'Floor openings'), String(floor.voids.length)));
+    }
+    impRenderRoomReview(shown);
     impEls.rooms.innerHTML = '';
     p.rooms.forEach(r => {
       const li = document.createElement('li');
@@ -1458,13 +1514,14 @@
 
   async function impApplyPlan(){
     if (!impState.result || impState.applying || typeof impState.onApply !== 'function') return;
-    const {plan, furniture, ceiling, ceilingMeta, mep, mepMeta, sourceValidation} = impState.result;
+    const {plan, furniture, ceiling, ceilingMeta, mep, mepMeta, sourceValidation, building} = impState.result;
     impState.applying = true;
     impEls.apply.disabled = impEls.cancelApply.disabled = impEls.close.disabled = true;
     impErrShow('');
     let result;
     try {
-      result = await impState.onApply({plan, furniture, ceiling, ceilingMeta, mep, mepMeta, sourceValidation, keep:false});
+      result = await impState.onApply({plan, furniture, ceiling, ceilingMeta, mep, mepMeta, sourceValidation,
+        ...(building ? {building} : {}), keep:false});
     } catch(e) {
       result = {ok:false};
     } finally {
@@ -1533,6 +1590,18 @@
       rooms: App.core.$('#impRooms'), exp: App.core.$('#impExp'), resultHint: App.core.$('#impResultHint'),
       cancelApply: App.core.$('#impCancelApply'), apply: App.core.$('#impApply'), err: App.core.$('#impErr'),
     });
+    const floorSelect = document.createElement('select');
+    floorSelect.id = 'impFloorSelect';
+    floorSelect.className = 'scheme-select';
+    floorSelect.style.width = 'auto';
+    floorSelect.hidden = true;
+    floorSelect.onchange = () => {
+      impState.floorId = floorSelect.value;
+      impState.roomLayer = impState.reviewLayer = 'floor';
+      impRenderPreview();
+    };
+    impEls.planSrc.after(floorSelect);
+    impEls.floorSelect = floorSelect;
     const bindPicker = (drop, input, kind) => {
       drop.onclick = () => input.click();
       drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); input.click(); } };

@@ -17,7 +17,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHROME = process.env.STUDIO_TEST_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const PAGE = '/tests/selftest.html';
+const duplexOnly = process.env.STUDIO_TEST_DUPLEX_ONLY === '1';
+const PAGE = '/tests/selftest.html' + (duplexOnly ? '?suite=duplex' : '');
 const RESULT_TIMEOUT_MS = 120000;
 const unitCases = ['mep-model', 'mep-rules', 'mep-routing', 'mep-opening-routing', 'mep-elevated-furniture',
   'mep-schematic', 'mep-export', 'plan-roundtrip'];
@@ -85,7 +86,10 @@ async function runChrome(url, profileDir){
     '--remote-debugging-pipe', 'about:blank',
   ], {stdio:['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
   const [, , stderr, input, output] = chrome.stdio;
-  const exited = new Promise(resolve => chrome.once('close', resolve));
+  const exited = new Promise(resolve => {
+    chrome.once('exit', resolve);
+    chrome.once('error', resolve);
+  });
   let id = 0, buffer = '', log = '', failure;
   const pending = new Map();
 
@@ -154,6 +158,9 @@ async function runChrome(url, profileDir){
     const forceClose = setTimeout(() => chrome.kill('SIGKILL'), 2000);
     await exited;
     clearTimeout(forceClose);
+    input.destroy();
+    output.destroy();
+    stderr.destroy();
   }
 }
 
@@ -163,7 +170,7 @@ let profileDir = null;
 let exitCode = 0;
 
 try {
-  await runUnitCases();
+  if (!duplexOnly) await runUnitCases();
   if (!existsSync(CHROME)) {
     console.log('SKIP: 未找到 Chrome（' + CHROME + '），跳过浏览器自测');
   } else {

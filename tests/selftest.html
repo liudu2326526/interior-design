@@ -25,6 +25,7 @@
 <pre id="result"></pre>
 <iframe id="app" src="../index.html" title="studio under test"></iframe>
 
+<script src="./duplex-browser.js"></script>
 <script>
 /* ============================================================
  * 零依赖自测页：把 iframe 里的 window.Studio 当成被测对象。
@@ -33,6 +34,7 @@
 const RESULT = document.getElementById('result');
 const frame = document.getElementById('app');
 const CHECKS = [];
+const duplexOnly = new URLSearchParams(location.search).get('suite') === 'duplex';
 const ctx = {};                       // 跨断言共享被测对象
 let finished = false;
 
@@ -56,6 +58,7 @@ function record(name, ok, detail){
 
 // 单条断言：抛错记为 failed，继续下一条
 async function check(name, fn){
+  if (duplexOnly && !name.startsWith('duplex.')) return;
   try {
     const detail = await fn();
     record(name, true, detail == null ? 'ok' : detail);
@@ -2392,6 +2395,8 @@ async function main(){
     }
     return '鸟瞰和暂停漫游直接点击门扇，平开门与玻璃推拉门正常开合，拖动和右键保持原状，画面无门旁按钮';
   });
+
+  await checkDuplexBrowser({w:win(), studio:studio(), check, assert, waitFor});
 
   finished = true;
   flush();

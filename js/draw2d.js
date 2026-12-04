@@ -67,6 +67,7 @@
     const sill = ([a,b,c,d]) => `<rect x="${a}" y="${b}" width="${c-a}" height="${d-b}" fill="#e2dacb" stroke="#b9b0a0" stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
     App.store.DOORS.forEach(d => s += sill(d.rect)); App.store.SLIDES.forEach(d => s += sill(d.rect));
     App.core.$('#gRooms').innerHTML = s;
+    App.core.$('#gDuplex').innerHTML = App.duplex.floorMarkup(App.duplex.peek(), App.duplex.active()?.id);
   }
 
   function furnitureShape(f){
@@ -381,7 +382,10 @@
     brand.title = App.core.tr('点击重命名项目', 'Click to rename the project');
     App.core.$('#brandEdit').setAttribute('aria-label', App.core.tr('项目名称', 'Project name'));
     if (!renaming) brand.textContent = currentProjectName();
-    App.core.$('#subtitle').textContent = App.core.tr(`套内使用面积约 ${App.geom.fmt(tot)} m² · 尺寸单位 mm · 原图比例 1:60`, `Net floor area ≈ ${App.geom.fmt(tot)} m² · Units: mm · Original scale 1:60`);
+    App.core.$('#subtitle').textContent = App.duplex.active()
+      ? App.core.tr(`本层套内使用面积约 ${App.geom.fmt(tot)} m² · 尺寸单位 mm`, `Floor net area ≈ ${App.geom.fmt(tot)} m² · Units: mm`)
+      : App.core.tr(`套内使用面积约 ${App.geom.fmt(tot)} m² · 尺寸单位 mm · 原图比例 1:60`, `Net floor area ≈ ${App.geom.fmt(tot)} m² · Units: mm · Original scale 1:60`);
+    App.duplex.renderPicker();
     const components = App.geom.componentCount(App.store.state.furniture) > 0;
     const layoutLabel = components ? App.core.tr('家具 / 构件', 'Furniture / Components') : App.core.tr('家具', 'Furniture');
     document.querySelectorAll('[data-layer="furn"], [data-t="furn"]').forEach(b => { b.textContent = layoutLabel; });
