@@ -12,6 +12,14 @@
 | Sweet Home 3D | [免费单件目录](https://www.sweethome3d.com/free-3d-models/) 对应的默认模型与 [SH3F 下载包](https://www.sweethome3d.com/import-models/)。转换为 GLB 时沿用逐件登记的 CC0、CC BY 或 Free Art License。默认模型依据 [7.5 源码包](https://sourceforge.net/projects/sweethome3d/files/SweetHome3D-source/SweetHome3D-7.5-src/) 的公开 OBJ 许可选择 CC BY 3.0。 |
 | Quaternius | [Ultimate House Interior](https://quaternius.com/packs/ultimatehomeinterior.html) 的 CC0 素材，经 [固定版本的转换镜像](https://github.com/trebeljahr/quaternius-showcase/tree/0128ca510d653bb04d6d1e4885bd8890b5050b4f/public/glb/house_interior_pack) 整理为独立 GLB。 |
 | Kenney | [Furniture Kit 2.0](https://kenney.nl/assets/furniture-kit) 官方包内的 CC0 GLB。其他格式的副本不重复入库。 |
+| Vinish.Dev | 家具、厨房和卫浴三个原版 GLB 包，共 37 件。沿用 vinish.dev 的作者署名和 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。 [官方模型目录](https://vinish.dev/free-3d-models/furniture) |
+| mastjie | 25 件家具、家电和灯具。原包由 samusaa 制作，mastjie 发布。已转换为自包含 GLB，沿用 CC0。 [原始发布](https://mastjie.itch.io/low-poly-household-goods) |
+| Free Game 3D Assets | 117 组 Yu-Rin-Chi Game Studio 的官方 GLB 中，客厅沙发套件整理成 5 件可单独摆放的型号，其他套件按整组保留。最终 121 条，采用 CC0。 [官方目录和许可](https://3d.freegameui.net/en/ai) |
+| Rileyb3d | Blender 公共扩展中的 77 件家具、厨卫、灯具和家电等室内资产已转换为 GLB。官网另有需要登录下载的单独套件。 [Blender 资产库](https://extensions.blender.org/asset-libraries/rileyb3d/) · [作者许可](https://rileyb3d.com/license) |
+| Mint | 261 件 CC0 模型，覆盖家具、厨房餐具、卫浴家居。按用途调整参考尺寸，完整场景和组合按一个目录条目收录。 [官方模型快照](https://github.com/mintdotgg/free-3d-models/tree/30616e2cdbb52e363b8ed278ad15a488a6dfccf0) |
+| KIMCHISTAN STUDIO | 360 件 CC0 家居模型。保留可见几何并剔除碰撞辅助网格。传声筒 GLB 复用重复缓冲区，保留原几何、贴图和变形数据。 [原始发布](https://kimchistan.itch.io/daycare-everyday-interiors-240) |
+| Tiny Treats | Charming Kitchen 免费版的 118 个 CC0 模型，包括家具、厨房道具和独立建筑模块。按用途调整参考尺寸，已随模型包含的门扇不重复计算。 [原始发布](https://tinytreats.itch.io/charming-kitchen) |
+| Khronos glTF Sample Assets | 17 件室内模型及演示变体，逐件沿用作者、来源及其 CC0 或 CC BY 4.0。部分模型保留上游材质扩展及第三方权利提示。 [官方样品列表](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Models-showcase.md) |
 
 逐件作者、来源链接、许可与模型文件见 [源目录数据](../../data/open-furniture/)。属 Free Art License 的改编模型继续按原许可提供，并可通过目录的来源链接取得原件。各 GLB 可单独下载和使用。摆放模型后，属性面板也提供作者和许可链接。
 

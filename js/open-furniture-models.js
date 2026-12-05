@@ -56,12 +56,25 @@
     const incomingIds = new Set(incoming.map(model => previousIds.get(model.id) ?? previousIds.get(model.originId) ?? model.id));
     source.models = [...source.models.filter(model => !incomingIds.has(model.id)), ...incoming];
   }
+  for (const [id,name] of [
+    ['vinish-dev','Vinish.Dev'],
+    ['mastjie','mastjie'],
+    ['free-game-3d-assets','Free Game 3D Assets'],
+    ['rileyb3d','Rileyb3d'],
+    ['mint','Mint'],
+    ['kimchistan','KIMCHISTAN STUDIO'],
+    ['tiny-treats','Tiny Treats'],
+    ['khronos','Khronos glTF Sample Assets'],
+  ]){
+    if (bulk[id]?.length) sources.push({id,name,models:bulk[id]});
+  }
   const groups = sources.map(({id,name:source,models}) => ({id,name:source,en:source,items:models.map(model => {
     const {id:canonicalId,w,d,h,name,en} = model;
     const id = previousIds.get(canonicalId) ?? previousIds.get(model.originId) ?? canonicalId;
     const trial = trialModels.get(id);
     const type = trial?.type || model.type;
-    const color = model.color || trial?.color || globalThis.InteriorFurnitureCatalog.typeColor(type);
+    const color = model.color || trial?.color || (type === 'box'
+      ? '#eeeeee' : globalThis.InteriorFurnitureCatalog.typeColor(type));
     const license = model.license || 'CC0';
     const revision = model.revision ? `?v=${model.revision}` : '';
     const asset = Object.freeze({...model,id,type,name,en,source,color,license,licenseUrl:model.licenseUrl || licenseUrls.get(license),
@@ -72,7 +85,8 @@
     englishNames.set(name, en);
     const ceiling = model.ceilingMount;
     return [ceiling || type,name,w,d,color,{id,en,modelId:id,bodyHeight:h,
-      ...(ceiling ? {ceiling:{hang:0}} : {baseElevation:0}),cabinetOnly:type === 'tvstand'}];
+      ...(ceiling ? {ceiling:{hang:0}} : {baseElevation:model.baseElevation ?? 0}),
+      ...(model.handedness ? {handedness:model.handedness} : {}),cabinetOnly:type === 'tvstand'}];
   })}));
 
   globalThis.App.openFurnitureModels = {

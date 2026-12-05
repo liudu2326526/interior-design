@@ -5,6 +5,7 @@ import {classifyOpenFurniturePlacement, classifyOpenFurnitureSurfaceShape} from 
 const root = new URL('../', import.meta.url);
 const sources = new Map([
   ['poly-haven',522], ['sweet-home-3d',1602], ['quaternius',123], ['kenney',140],
+  ['vinish-dev',37], ['mastjie',25], ['free-game-3d-assets',121], ['rileyb3d',77], ['mint',261], ['kimchistan',360], ['tiny-treats',118], ['khronos',17],
 ]);
 const partial = process.argv.includes('--allow-partial');
 const legacyNames = JSON.parse(await readFile(new URL('data/open-furniture/legacy-names.json',root),'utf8').catch(error => {
@@ -22,10 +23,9 @@ const catalog = {};
 const ids = new Set();
 const files = new Set();
 await import('../js/furniture-catalog.js');
-const {FURNITURE_CATALOG,types,ceilingTypes} = globalThis.InteriorFurnitureCatalog;
+const {types,ceilingTypes} = globalThis.InteriorFurnitureCatalog;
 const renderable = new Set(['box',...types.filter(type => type !== 'component' && !ceilingTypes.includes(type))]);
-const ceilingLightTypes = new Set(FURNITURE_CATALOG.find(category => category.id === 'ceiling')
-  .groups.find(group => group.id === 'ceiling-lights').items.map(item => item[0]));
+const mountedTypes = new Set(ceilingTypes);
 
 for (const [source,expected] of sources){
   const input = new URL(`data/open-furniture/${source}.json`,root);
@@ -44,6 +44,10 @@ for (const [source,expected] of sources){
     assert([name,en,license].every(value => typeof value === 'string' && value.trim()),`${id}: missing name or license`);
     if (!partial) assert(/\p{Script=Han}/u.test(name) && !/\p{Script=Latin}/u.test(name),`${id}: expected a Chinese catalog name`);
     if (model.yaw !== undefined) assert([90,180,270].includes(model.yaw),`${id}: invalid model orientation`);
+    if (model.baseElevation !== undefined) assert(Number.isInteger(model.baseElevation)
+      && model.baseElevation >= 0 && model.baseElevation <= 30000,`${id}: invalid reference elevation`);
+    if (model.handedness !== undefined) assert(type === 'cornersofa'
+      && ['left','right'].includes(model.handedness),`${id}: invalid corner sofa handedness`);
     if (model.revision !== undefined) assert(Number.isSafeInteger(model.revision) && model.revision > 0,`${id}: invalid asset revision`);
     assert(new URL(sourceUrl).protocol === 'https:',`${id}: missing HTTPS source`);
     if (model.licenseUrl) assert(new URL(model.licenseUrl).protocol === 'https:',`${id}: invalid license URL`);
@@ -73,7 +77,7 @@ if (!partial){
       && [width,height,sill].every(Number.isInteger) && width > 0 && height > 0 && sill >= 0,`${id}: invalid opening preset`);
   }
   for (const [id,type] of Object.entries(ceilingMounts)){
-    assert(ids.has(id) && ceilingLightTypes.has(type) && !Object.hasOwn(openings,id),`${id}: invalid ceiling light preset`);
+    assert(ids.has(id) && mountedTypes.has(type) && !Object.hasOwn(openings,id),`${id}: invalid ceiling light preset`);
   }
   globalThis.App = {};
   globalThis.StudioOpenFurnitureCatalog = catalog;

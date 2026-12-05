@@ -542,7 +542,11 @@
       ? `<a href="${esc(model.licenseUrl)}" target="_blank" rel="noopener">${esc(model.license)}</a>` : esc(model.license);
     const author = Array.isArray(model.author) ? model.author.join(', ') : model.author;
     const format = model.source === 'Sweet Home 3D' && model.file ? tr('转换为 GLB','Converted to GLB') : '';
-    return `<p class="muted" style="margin:8px 0 0">${[source,author && esc(author),license,format,tr('原始尺寸为模型参考值','Original dimensions are from the reference model')].filter(Boolean).join(' · ')}</p>`;
+    const dimensions = model.estimatedDimensions
+      ? tr('按比例估算尺寸','Proportionally estimated dimensions')
+      : tr('原始尺寸为模型参考值','Original dimensions are from the reference model');
+    const note = model.referenceNote ? `<p class="muted">${esc(model.referenceNote)}</p>` : '';
+    return `<p class="muted" style="margin:8px 0 0">${[source,author && esc(author),license,format,dimensions].filter(Boolean).join(' · ')}</p>${note}`;
   }
   function furnPanel(f){
     const component = f.type === 'component', mounted=App.ceilingFurniture.is(f);

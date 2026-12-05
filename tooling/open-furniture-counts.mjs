@@ -8,6 +8,14 @@ const vendors = [
   {id:'sweet-home-3d', name:'Sweet Home 3D', reference:1602},
   {id:'quaternius', name:'Quaternius', reference:123},
   {id:'kenney', name:'Kenney', reference:140},
+  {id:'vinish-dev', name:'Vinish.Dev', reference:37},
+  {id:'mastjie', name:'mastjie', reference:25},
+  {id:'free-game-3d-assets', name:'Free Game 3D Assets', reference:121},
+  {id:'rileyb3d', name:'Rileyb3d', reference:77},
+  {id:'mint', name:'Mint', reference:261},
+  {id:'kimchistan', name:'KIMCHISTAN STUDIO', reference:360},
+  {id:'tiny-treats', name:'Tiny Treats', reference:118},
+  {id:'khronos', name:'Khronos glTF Sample Assets', reference:17},
 ];
 
 const {FURNITURE_CATALOG,typeNames} = globalThis.InteriorFurnitureCatalog;
