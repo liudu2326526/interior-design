@@ -329,6 +329,64 @@ globalThis.App.initializeView3d = async function(){
   const sharedModelGeometries = new WeakSet();
   const reflectiveModelMaterials = new Set();
   let furnitureModelLoader;
+  const placeholderMaterials = {
+    loading: {
+      fill:new THREE.MeshBasicMaterial({color:0x697988,transparent:true,opacity:.16,depthWrite:false}),
+      outline:new THREE.LineDashedMaterial({color:0x5d6d7b,dashSize:.07,gapSize:.04}),
+    },
+    failed: {
+      fill:new THREE.MeshBasicMaterial({color:0xa0613c,transparent:true,opacity:.17,depthWrite:false}),
+      outline:new THREE.LineDashedMaterial({color:0xa0613c,dashSize:.07,gapSize:.04}),
+    },
+  };
+
+  function addFurnitureModelPlaceholder(group, item){
+    const height = M(App.placement.elevation(item).height);
+    const geometry = new THREE.BoxGeometry(M(item.w),height,M(item.d));
+    const mesh = new THREE.Mesh(geometry,placeholderMaterials.loading.fill);
+    mesh.position.y = height/2;
+    mesh.userData.furnitureModelPlaceholder = true;
+    const outline = new THREE.LineSegments(new THREE.EdgesGeometry(geometry),placeholderMaterials.loading.outline);
+    outline.computeLineDistances();
+    mesh.add(outline);
+    clearGroup(group);
+    group.add(mesh);
+  }
+
+  function setFurniturePlaceholderState(group, state){
+    const mesh = group.children.find(child => child.userData.furnitureModelPlaceholder);
+    if (!mesh) return;
+    const {fill,outline} = placeholderMaterials[state];
+    mesh.material = fill;
+    mesh.children[0].material = outline;
+  }
+
+  function addFurnitureToScene(item, hasPlacedItems, owner, usedIds){
+    const group = buildFurniture(item,hasPlacedItems);
+    group.userData.component = App.geom.isStructuralFurniture(item);
+    owner.add(group);
+    const asset = item.modelId && location.protocol !== 'file:' && App.openFurnitureModels?.get(item.modelId);
+    if (asset){
+      if (!furnitureModels.get(asset.id)?.template) addFurnitureModelPlaceholder(group,item);
+      useSceneModel(asset,group,item,owner,usedIds);
+    }
+    return group;
+  }
+
+  function furnitureModelStatus(id){
+    if (!active || location.protocol === 'file:') return null;
+    const entry = furnitureModels.get(id);
+    return entry?.template ? null : entry?.error ? 'failed' : 'loading';
+  }
+
+  function retryFurnitureModel(id){
+    const entry = furnitureModels.get(id);
+    const asset = App.openFurnitureModels?.get(id);
+    if (!active || !asset || !entry?.error || entry.template) return;
+    for (const group of entry.pending.keys()) setFurniturePlaceholderState(group,'loading');
+    startFurnitureModelLoad(asset,entry);
+    App.panel.updateFurnitureModelStatus(id);
+  }
 
   function disposeFurnitureModel(model){
     const geometries = new Set(), materials = new Set(), textures = new Set(), bitmaps = new Set();
@@ -355,7 +413,7 @@ globalThis.App.initializeView3d = async function(){
 
   function trimFurnitureModels(){
     const idle = [...furnitureModels].filter(([id, entry]) =>
-      !entry.pending && !sceneModelIds.has(id) && !passiveModelIds.has(id) && !openingModelIds.has(id) && !fixtureModelIds.has(id));
+      !entry.loading && !sceneModelIds.has(id) && !passiveModelIds.has(id) && !openingModelIds.has(id) && !fixtureModelIds.has(id));
     for (const [id, entry] of idle.slice(0, Math.max(0, idle.length - MAX_IDLE_FURNITURE_MODELS))){
       furnitureModels.delete(id);
       if (entry.template) disposeFurnitureModel(entry.template.model);
@@ -379,14 +437,18 @@ globalThis.App.initializeView3d = async function(){
   function resetSceneModels(owner, usedIds){
     usedIds.clear();
     for (const entry of furnitureModels.values()){
-      for (const [group, task] of entry.pending || []) if (task.owner === owner) entry.pending.delete(group);
+      for (const [group, task] of entry.pending) if (task.owner === owner) entry.pending.delete(group);
     }
   }
 
   function useSceneModel(asset, group, size, owner, usedIds, done){
     usedIds.add(asset.id);
     const entry = loadFurnitureModel(asset);
-    if (!entry.template){ entry.pending?.set(group,{size,owner,done}); return; }
+    if (!entry.template){
+      entry.pending.set(group,{size,owner,done});
+      if (entry.error) setFurniturePlaceholderState(group,'failed');
+      return;
+    }
     fitFurnitureModel(group, size, entry.template);
     done?.(group);
   }
@@ -399,10 +461,20 @@ globalThis.App.initializeView3d = async function(){
       return cached;
     }
 
-    const pending = new Map();
-    const entry = {pending};
+    const entry = {pending:new Map()};
     furnitureModels.set(asset.id, entry);
-    furnitureModelLoader ??= import('three/addons/loaders/GLTFLoader.js').then(({GLTFLoader}) => new GLTFLoader());
+    startFurnitureModelLoad(asset,entry);
+    return entry;
+  }
+
+  function startFurnitureModelLoad(asset, entry){
+    const {pending} = entry;
+    entry.loading = true;
+    entry.error = null;
+    furnitureModelLoader ??= import('three/addons/loaders/GLTFLoader.js').then(({GLTFLoader}) => new GLTFLoader()).catch(error => {
+      furnitureModelLoader = null;
+      throw error;
+    });
     entry.ready = furnitureModelLoader.then(loader => loader.loadAsync(asset.url)).then(async ({scene: model}) => {
       if (asset.yaw) model.rotation.y += THREE.MathUtils.degToRad(asset.yaw);
       model.updateMatrixWorld(true);
@@ -438,12 +510,14 @@ globalThis.App.initializeView3d = async function(){
       if (pending.size && active && opt.night) updateRoomLights(true);
     }).catch(error => {
       entry.error = error;
+      for (const group of pending.keys()) setFurniturePlaceholderState(group,'failed');
       console.warn('Could not load furniture model', asset.id, error);
     }).finally(() => {
-      entry.pending = null;
+      if (entry.template) pending.clear();
+      entry.loading = false;
       trimFurnitureModels();
+      App.panel.updateFurnitureModelStatus(asset.id);
     });
-    return entry;
   }
 
   let furniturePreview;
@@ -1456,11 +1530,7 @@ globalThis.App.initializeView3d = async function(){
     const usedTops=new Set(items.flatMap(({placement:p})=>p?.kind==='surface' && p.surface==='top' ? [p.hostId] : []));
     for (const item of items){
       if (isCeilingFurniture(item) || stairRepresented(item,floor.id)) continue;
-      const group=buildFurniture(item,usedTops.has(item.id));
-      group.userData.component=App.geom.isStructuralFurniture(item);
-      furniture.add(group);
-      const asset=item.modelId && location.protocol!=='file:' && App.openFurnitureModels?.get(item.modelId);
-      if (asset) useSceneModel(asset,group,item,furniture,passiveModelIds);
+      addFurnitureToScene(item,usedTops.has(item.id),furniture,passiveModelIds);
     }
   }
 
@@ -1866,11 +1936,7 @@ globalThis.App.initializeView3d = async function(){
     const usedTops=new Set(App.store.state.furniture.flatMap(({placement:p})=>p?.kind==='surface' && p.surface==='top' ? [p.hostId] : []));
     for (const f of App.store.state.furniture){
       if (isCeilingFurniture(f) || stairRepresented(f,building?.activeFloorId)) continue;
-      const group=buildFurniture(f,usedTops.has(f.id));
-      group.userData.component = App.geom.isStructuralFurniture(f);
-      furnG.add(group);
-      const asset = f.modelId && location.protocol !== 'file:' && App.openFurnitureModels?.get(f.modelId);
-      if (asset) useSceneModel(asset,group,f,furnG,sceneModelIds);
+      const group = addFurnitureToScene(f,usedTops.has(f.id),furnG,sceneModelIds);
       if (!group.userData.emitters) continue;
       group.updateMatrix();
       for (const source of group.userData.emitters){
@@ -2576,6 +2642,7 @@ globalThis.App.initializeView3d = async function(){
   /* ======================= 进入 / 退出 3D ======================= */
   function abandonView(){
     active = false;
+    App.panel.updateFurnitureModelStatus();
     cancelAnimationFrame(raf);
     raf = 0;
     anim = fly = wholeView = null;
@@ -2601,6 +2668,7 @@ globalThis.App.initializeView3d = async function(){
     stage.classList.remove('roomview'); renderRoomBar();
     opt.mode = 'orbit'; orbit.enabled = false;
     sync(true); syncModeBtns(); showLabels(false);
+    App.panel.updateFurnitureModelStatus();
     const A = planPose(), B = isoWhole();
     wholeView = B.wholeView;
     grow = 0; furnGrow = 0; applyGrow(); setPose(A);
@@ -2619,6 +2687,7 @@ globalThis.App.initializeView3d = async function(){
     stage.classList.remove('animating');
   }
   async function exit(){
+    App.panel.updateFurnitureModelStatus();
     if (opt.mode === 'walk'){ rememberWalkExit(); walkCtl.unlock(); stopTouchWalk(); clearWalkKeys(); App.core.$('#walkOverlay').style.display = 'none'; App.core.$('#cross').style.display = 'none';
       const dir = new THREE.Vector3(); camera.getWorldDirection(dir); orbit.target.copy(camera.position).addScaledVector(dir, 3).setY(0); opt.mode = 'orbit'; walkingSurface=null; syncModeBtns(); syncHint3d(); }
     exitRoom({silent: true});                             // 清室内裁切 / 标题条，再走 3D → 2D 动画
@@ -3494,7 +3563,7 @@ globalThis.App.initializeView3d = async function(){
 
   function relang(){ syncWalkTexts(); if (inited){ buildLabels(); renderRoomBar(); syncMepCircuits(); } }
 
-  App.view3d = window.View3D = {enter, exit, abandonView, relang, sync:() => sync(), syncDuplexView:() => sync(false,true), shotURL, previewFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
+  App.view3d = window.View3D = {enter, exit, abandonView, relang, sync:() => sync(), syncDuplexView:() => sync(false,true), shotURL, previewFurnitureModel, furnitureModelStatus, retryFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
     setTransparency, setLayerVisible, setMepSystem, setMepCircuit, setMepProposalHighlight, xrayDiagnostics, lightingDiagnostics, duplexInspection,
     flyIso: () => active && !anim && flyTo(isoWhole()),
     flyTop: () => active && !anim && flyTo(topWhole()),

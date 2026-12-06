@@ -548,6 +548,20 @@
     const note = model.referenceNote ? `<p class="muted">${esc(model.referenceNote)}</p>` : '';
     return `<p class="muted" style="margin:8px 0 0">${[source,author && esc(author),license,format,dimensions].filter(Boolean).join(' · ')}</p>${note}`;
   }
+  function updateFurnitureModelStatus(modelId){
+    const region = App.core.$('[data-furniture-model-status]');
+    if (!region || (modelId && modelId !== region.dataset.modelId)) return;
+    const status = App.io.is3D() && App.view3d?.furnitureModelStatus(region.dataset.modelId);
+    const {tr} = App.core;
+    const message = status === 'loading' ? tr('正在加载 3D 模型…','Loading 3D model…')
+      : status === 'failed' ? tr('3D 模型加载失败。当前显示尺寸占位。','The 3D model failed to load. The outline shows its size.') : '';
+    const live = region.querySelector('[role="status"]');
+    if (live.textContent !== message) live.textContent = message;
+    region.dataset.furnitureModelStatus = status || '';
+    region.querySelector('[data-retry-furniture-model]').hidden = status !== 'failed';
+    region.hidden = !status;
+  }
+
   function furnPanel(f){
     const component = f.type === 'component', mounted=App.ceilingFurniture.is(f);
     const model = App.openFurnitureModels?.get(f.modelId);
@@ -577,6 +591,10 @@
         <option value="oval" ${f.topShape === 'oval' ? 'selected' : ''}>${App.core.tr('椭圆','Oval')}</option></select></label>` : ''}
     </div>
     ${model ? openModelCredit(model) : ''}
+    ${model && !mounted ? `<div class="furniture-model-status" data-furniture-model-status data-model-id="${App.core.esc(model.id)}" hidden>
+      <span role="status" aria-atomic="true"></span>
+      <button type="button" class="btn" data-retry-furniture-model hidden>${App.core.tr('重试加载','Retry')}</button>
+    </div>` : ''}
     <div class="muted" style="margin-top:8px">${mounted?App.core.tr('顶面投影面积','Ceiling footprint'):App.core.tr('占地面积','Footprint')} ${App.geom.fmt(footprint/1e6)} m²${component
         ? App.core.tr(` · ${f.parts.length} 个部件`,` · ${f.parts.length} parts`) : ''}</div>
     ${App.interact.furnitureWarnings(f).map(message => `<p class="muted" role="status" style="margin:6px 0 0">${App.core.esc(message)}</p>`).join('')}
@@ -643,6 +661,9 @@
     App.core.$('#aRot').onclick = () => App.interact.rotateSel(90);
     App.core.$('#aDup').onclick = App.interact.duplicateSel;
     App.core.$('#aDel').onclick = App.interact.deleteSel;
+    const retry = App.core.$('[data-retry-furniture-model]');
+    if (retry) retry.onclick = () => App.view3d?.retryFurnitureModel(f.modelId);
+    updateFurnitureModelStatus();
     const install = App.core.$('#fCeilingMount');
     if (install) install.onclick = () => App.interact.mountCeilingModel(App.store.getF(f.id));
     App.core.$('#aTop').onclick = () => App.store.mutate(() => { const i = App.store.state.furniture.findIndex(g => g.id===f.id); App.store.state.furniture.push(...App.store.state.furniture.splice(i,1)); });
@@ -661,5 +682,6 @@
 
   Object.assign(App.panel, {
     flooringEstimate, renderPanel, clearLayout, drawer, syncPaneBtns, closeDrawers, ceilingRoomSection, bindCeilingRoom,
+    updateFurnitureModelStatus,
   });
 })();
