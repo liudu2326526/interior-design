@@ -983,9 +983,11 @@
   let librarySource = 'default', libraryCategory = 'all', libraryGroup = '', libraryEntries = [], libraryPage = 0;
 
   const allCategories = {id:'all',name:'全部',en:'All categories',groups:[]};
+  const decorCategory = {id:'decor',name:'摆件',en:'Tabletop accessories',groups:[]};
   const otherCategory = {id:'other',name:'其他模型',en:'Other models',groups:[]};
   const otherGroup = {id:'other',name:'其他',en:'Other'};
-  const furnitureCategories = [allCategories, ...App.geom.FURNITURE_CATALOG, otherCategory];
+  const decorPlacement = {category:decorCategory,group:otherGroup};
+  const furnitureCategories = [allCategories, ...App.geom.FURNITURE_CATALOG, decorCategory, otherCategory];
   const openProviders = App.openFurnitureModels?.category.groups || [];
   const sourceFilters = [
     ['all','全部来源','All sources'], ['default','默认模型','Default models'],
@@ -998,7 +1000,10 @@
       const groups = nativeGroups.get(type) || [];
       if (!groups.some(placement => placement.group === group)) groups.push({category,group});
       nativeGroups.set(type,groups);
-      return {entry,detail:App.geom.catalogItemDetails(entry),placements:[{category,group}]};
+      const detail = App.geom.catalogItemDetails(entry);
+      const placements = [{category,group}];
+      if (App.surfaceRules.classify(detail).mode === 'prop') placements.push(decorPlacement);
+      return {entry,detail,placements};
     })
   ));
   const openCategories = new Map([
@@ -1009,22 +1014,24 @@
     ['收纳','entry'], ['容器与收纳','entry'], ['置物架','entry'], ['橱柜','kitchen'], ['吊柜','kitchen'],
     ['餐边柜','dining'],
   ]);
-  function modelPlacements(type, model){
+  function modelPlacements(detail, model){
+    const {type} = detail;
     const categoryId = openCategories.get(model?.category);
     const typePlacements = nativeGroups.get(type) || [];
     // These two fallback types are shared by several rooms in the default catalog.
     const primaryRoom = type === 'cabinet' ? 'entry' : type === 'armchair' ? 'living' : null;
-    const placements = primaryRoom ? typePlacements.filter(({category}) => category.id === (categoryId || primaryRoom)) : typePlacements;
+    const placements = primaryRoom ? typePlacements.filter(({category}) => category.id === (categoryId || primaryRoom)) : [...typePlacements];
     if (categoryId && !placements.some(placement => placement.category.id === categoryId)){
       const category = furnitureCategories.find(item => item.id === categoryId);
-      return [...placements,{category,group:otherGroup}];
+      placements.push({category,group:otherGroup});
     }
+    if (App.surfaceRules.classify(detail).mode === 'prop') placements.push(decorPlacement);
     return placements.length ? placements : [{category:otherCategory,group:otherGroup}];
   }
   const openLibrary = openProviders.flatMap(provider => provider.items.map(entry => {
     const detail = App.geom.catalogItemDetails(entry);
     const model = App.openFurnitureModels.get(detail.modelId);
-    return {entry,detail,model,provider,placements:modelPlacements(detail.type,model)};
+    return {entry,detail,model,provider,placements:modelPlacements(detail,model)};
   }));
 
   const libraryMenus = [categoryMenu, groupMenu].filter(Boolean);
@@ -1050,6 +1057,7 @@
     const { $, esc, nm, tr } = App.core;
     const assets = App.customFurniture?.list?.() || [];
     const category = furnitureCategories.find(item => item.id === libraryCategory);
+    const browsingDecor = category === decorCategory;
     const query = librarySearch.value.normalize('NFKC').toLowerCase().match(/\S+/gu) || [];
     const active = document.activeElement?.dataset;
     const browsingModels = librarySource === 'open-models';
@@ -1063,7 +1071,7 @@
     if (librarySource === 'all' || browsingModels) catalog.push(...openLibrary.filter(item => !browsingModels ||
       !openProvider.value || item.provider.id === openProvider.value));
     if (librarySource === 'all' || librarySource === 'my-assets') catalog.push(...assets.map(entry => ({
-      entry,detail:entry,model:App.openFurnitureModels?.get(entry.modelId),placements:modelPlacements(entry.type),
+      entry,detail:entry,model:App.openFurnitureModels?.get(entry.modelId),placements:modelPlacements(entry),
     })));
     const categoryGroups = [...category.groups];
     if (categoryGroups.length && (libraryGroup === otherGroup.id || catalog.some(item => !item.model?.opening &&
@@ -1074,11 +1082,11 @@
     librarySearch.setAttribute('aria-label', librarySearch.placeholder);
     categories.setAttribute('aria-label', tr('家具大类', 'Furniture categories'));
     groups.setAttribute('aria-label', tr('家具子类', 'Furniture subcategories'));
-    if (categoryCurrent) categoryCurrent.textContent = query.length ? '' : tr(category.name, category.en);
+    if (categoryCurrent) categoryCurrent.textContent = query.length && !browsingDecor ? '' : tr(category.name, category.en);
     if (groupCurrent) groupCurrent.textContent = selectedGroup ? tr(selectedGroup.name, selectedGroup.en) : tr('全部', 'All');
     sources.innerHTML = sourceFilters.map(([id,name,en]) => libraryFilter('source',id,tr(name,en),id === librarySource)).join('');
     categories.innerHTML = furnitureCategories.filter(item => item !== otherCategory || librarySource !== 'default' || category === otherCategory).map(item =>
-      libraryFilter('category', item.id, tr(item.name, item.en), !query.length && item.id === libraryCategory)).join('');
+      libraryFilter('category', item.id, tr(item.name, item.en), (!query.length || browsingDecor) && item.id === libraryCategory)).join('');
     // Whether subcategories apply is separate from whether the user prefers to see their panel.
     const hideGroups = query.length > 0 || categoryGroups.length <= 1;
     if (groupMenu) groupMenu.hidden = hideGroups;
@@ -1090,7 +1098,7 @@
     const matchesFilter = [];
     const matchingOpenings = [];
     for (const {entry,detail,model,provider,placements} of catalog){
-      if (!query.length && category !== allCategories && !placements.some(placement => placement.category === category &&
+      if ((!query.length || browsingDecor) && category !== allCategories && !placements.some(placement => placement.category === category &&
           (!selectedGroup || placement.group === selectedGroup))) continue;
       const rawTypeLabel = model?.typeLabel || model?.category;
       const typeLabel = globalThis.InteriorFurnitureCatalog.typeNames[detail.type] || App.openFurnitureModels?.localizedType(rawTypeLabel) || detail.type;
@@ -1133,8 +1141,13 @@
       wallLibraryLink.dataset.modelId = matchingOpenings.length === 1 ? matchingOpenings[0] : '';
     }
     description.textContent = query.length ? tr(`搜索结果 · ${entries.length} 件`, `Search results · ${entries.length}`)
-      : browsingModels ? tr(`${entries.length} 件 · 尺寸为模型参考值`, `${entries.length} items · Reference dimensions`) : '';
-    $('#libHint').hidden = !libraryEntries.length;
+      : browsingModels ? tr(`${entries.length} 件 · 尺寸为模型参考值`, `${entries.length} items · Reference dimensions`)
+      : browsingDecor ? tr(`${entries.length} 件`, `${entries.length} items`) : '';
+    const libraryHint = $('#libHint');
+    libraryHint.hidden = !libraryEntries.length;
+    libraryHint.textContent = browsingDecor
+      ? tr('选中桌台后点击摆件，也可以把摆件拖到台面。','Select a table before adding an item, or drag the item onto its surface.')
+      : tr('点击添加，或拖到平面图中摆放。','Click to add, or drag to a position on the plan.');
     if (libraryEntries.length){
       const hint = esc(tr('点击添加，或拖到平面图中摆放', 'Click to add, or drag to a position on the plan'));
       const mountHint = esc(tr('点击安装到顶面，或拖动指定位置','Click to mount to the ceiling, or drag to a position'));
@@ -1189,6 +1202,8 @@
       resetLibraryPage();
     } else if (button.dataset.libCategory !== undefined){
       libraryCategory = button.dataset.libCategory;
+      if (libraryCategory === decorCategory.id && librarySource === 'default' &&
+          !defaultLibrary.some(item => item.placements.includes(decorPlacement))) librarySource = 'all';
       libraryGroup = ''; librarySearch.value = '';
       if (modelType) modelType.value = '';
       resetLibraryPage();

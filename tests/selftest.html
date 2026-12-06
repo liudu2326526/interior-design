@@ -1269,6 +1269,51 @@ async function main(){
     }
   });
 
+  await check('furnitureLibrary.tabletopDecor', () => {
+    const w = win(), doc = w.document, {openFurnitureModels,surfaceRules} = w.App;
+    const $ = selector => doc.querySelector(selector);
+    const source = id => $('#libSources [data-lib-source="'+id+'"]');
+    const category = id => $('#libCategories [data-lib-category="'+id+'"]');
+    const cards = () => [...doc.querySelectorAll('#libItems [data-key]')];
+    const provider = $('#libOpenProvider'), search = $('#libSearch'), modelType = $('#libModelType');
+    const activeSource = $('#libSources [aria-pressed="true"]')?.dataset.libSource;
+    const activeCategory = $('#libCategories [aria-pressed="true"]')?.dataset.libCategory;
+    const activeGroup = $('#libGroups [aria-pressed="true"]')?.dataset.libGroup;
+    const [priorProvider,priorType,priorQuery] = [provider.value,modelType.value,search.value];
+    const change = (field,value,event) => {
+      field.value = value;
+      field.dispatchEvent(new w.Event(event,{bubbles:true}));
+    };
+    try {
+      source('default').click();
+      category('decor').click();
+      assert(category('decor').getAttribute('aria-pressed') === 'true' && cards().length > 0, '打开摆件大类没有显示台面物件');
+      assert(cards().every(card => {
+        const model = openFurnitureModels.get(card.dataset.modelId);
+        return model && surfaceRules.classify({modelId:model.id,type:model.type}).mode === 'prop';
+      }), '摆件大类含不可放台面的模型');
+      source('open-models').click();
+      change(provider,'sweet-home-3d','change');
+      for (const [name,id] of [['礼品盒','sweet-home-3d-blendswap-cc-by-gift'],['精装书','sweet-home-3d-blendswap-cc-by-book']]){
+        change(search,name,'input');
+        assert(cards().some(card => card.dataset.modelId === id && card.textContent.includes('可放在台面')), name+'未标记为台面摆件');
+      }
+      change(search,'折叠躺椅','input');
+      assert(!cards().length && category('decor').getAttribute('aria-pressed') === 'true', '在摆件内搜索时出现了落地家具');
+      category('all').click();
+      change(search,'折叠躺椅','input');
+      assert(cards().length > 0, '落地家具从全部家具搜索中消失');
+    } finally {
+      if (activeCategory) category(activeCategory)?.click();
+      if (activeSource) source(activeSource)?.click();
+      if (priorProvider !== provider.value) change(provider,priorProvider,'change');
+      if (activeGroup !== undefined) $('#libGroups [data-lib-group="'+activeGroup+'"]')?.click();
+      if (priorType !== modelType.value) change(modelType,priorType,'change');
+      change(search,priorQuery,'input');
+    }
+    return '摆件大类、来源过滤、台面能力标记和分类内搜索';
+  });
+
   await check('floorPlan.furniturePlacementAndLabelFit', () => {
     const S = studio(), w = win(), doc = w.document, {store} = w.App;
     const before = S.projectJSON(), undo = store.undoStack.slice(), redo = store.redoStack.slice();

@@ -63,17 +63,75 @@ const ellipticTops = new Set([
   'quaternius-table-round-small2',
 ]);
 
-// Some upstream names and types omit the scale, or describe the depicted object instead of the model.
+// Reviewed models whose upstream labels, types, or reference elevations do not identify tabletop use.
 const confirmedProps = new Set([
+  'kimchistan-adm007-pen-and-pencil-cup',
+  'kimchistan-adm012-desktop-laminator',
+  'kimchistan-art029-roll-up-pencil-case',
+  'kimchistan-art030-colored-pencil',
+  'kimchistan-lrn013-bead-maze-tabletop-toy',
+  'kimchistan-lrn033-sand-timer',
+  'kimchistan-lrn049-tabletop-mini-greenhouse',
+  'kimchistan-ply052-tabletop-puppet-theater',
+  'khronos-diffuse-transmission-teacup',
+  'khronos-glass-hurricane-candle-holder',
+  'khronos-glass-vase-flowers',
+  'khronos-iridescence-lamp',
+  'khronos-iridescent-dish-with-olives',
+  'khronos-lights-punctual-lamp',
+  'khronos-stained-glass-lamp',
+  'mint-picture-frame',
+  'mint-sand-hourglass',
+  'mint-wooden-cutting-board',
+  'poly-haven-standing-picture-frame-01',
+  'poly-haven-standing-picture-frame-02',
+  'rileyb3d-air-freshener',
+  'rileyb3d-detergent-bottle',
+  'rileyb3d-geometric-table-lamp',
+  'rileyb3d-motel-lamp',
+  'rileyb3d-motel-soap-a',
+  'rileyb3d-motel-soap-b',
+  'rileyb3d-motel-soap-c',
+  'rileyb3d-motel-soap-d',
+  'rileyb3d-paper-roll',
+  'rileyb3d-quorum-grgl-coffee-maker',
+  'rileyb3d-quorum-soap-dispenser',
+  'rileyb3d-rotary-phone',
+  'rileyb3d-soap-dispenser',
+  'rileyb3d-tapered-table-lamp',
+  'sweet-home-3d-blendswap-cc-0-cactus',
   'sweet-home-3d-blendswap-cc-0-cartoon-biplane',
+  'sweet-home-3d-blendswap-cc-0-deer',
+  'sweet-home-3d-blendswap-cc-0-headphones',
+  'sweet-home-3d-blendswap-cc-0-iphone',
+  'sweet-home-3d-blendswap-cc-0-riggedfan',
   'sweet-home-3d-blendswap-cc-0-tablefan',
   'sweet-home-3d-blendswap-cc-0-woodtoy',
   'sweet-home-3d-blendswap-cc-by-carrito-de-madera',
+  'sweet-home-3d-blendswap-cc-by-gift',
+  'sweet-home-3d-blendswap-cc-by-luckybamboo',
+  'sweet-home-3d-blendswap-cc-by-mobile',
   'sweet-home-3d-blendswap-cc-by-tabletennisbat',
   'sweet-home-3d-blendswap-cc-by-toytrain',
+  'sweet-home-3d-blendswap-cc-by-wirelessofficephone3',
+  'sweet-home-3d-contributions-citrouille',
   'sweet-home-3d-contributions-p40',
   'sweet-home-3d-default-oven',
+  'sweet-home-3d-scopia-bandeja',
+  'sweet-home-3d-scopia-cendrier',
+  'sweet-home-3d-scopia-penbox',
+  'sweet-home-3d-scopia-phone',
   'sweet-home-3d-scopia-small-oven',
+  'vinish-dev-cookware',
+  'vinish-dev-cutting-board',
+  'vinish-dev-rubber-duck',
+  'vinish-dev-soap-set',
+]);
+
+// The arm lamp needs an edge clamp and the knife rack needs a wall mount.
+const propsWithoutFreestandingBase = new Set([
+  'poly-haven-desk-lamp-arm-01',
+  'sweet-home-3d-blendswap-cc-0-knifestandswap',
 ]);
 
 const tabletopLabels = new Set([
@@ -96,7 +154,7 @@ export function classifyOpenFurniturePlacement(model){
   const {id, type, typeLabel, category, kind, baseElevation, w, d, h} = model;
   const label = typeLabel || category;
   const name = `${model.name || ''} ${model.en || ''}`;
-  if (model.opening || model.ceilingMount) return 'none';
+  if (model.opening || model.ceilingMount || propsWithoutFreestandingBase.has(id)) return 'none';
   if (confirmedProps.has(id)) return 'prop';
 
   if (hostTypes.has(type) || label === '工作台'){
