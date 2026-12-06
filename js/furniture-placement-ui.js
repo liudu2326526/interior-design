@@ -24,7 +24,9 @@
     App.interact.syncModeHint?.();
   }
   function activePick(){
-    if (picking && (App.store.getF(picking.f.id) !== picking.f || App.store.ui.sel?.id !== picking.f.id || App.store.ui.tool !== 'select')) cancelPick();
+    const {sel,tool} = App.store.ui;
+    if (picking && (!App.store.getF(picking.id) || sel?.kind !== 'furn' || sel.id !== picking.id ||
+        tool !== 'select' || picking.sceneKey !== App.projects?.activeSceneKey)) cancelPick();
     return picking;
   }
   function startPick(f, kind){
@@ -37,7 +39,7 @@
       return;
     }
     if (App.store.ui.tool !== 'select') App.interact.setTool('select');
-    picking = {f, kind};
+    picking = {id:f.id, kind, sceneKey:App.projects?.activeSceneKey};
     App.core.svg.dataset.placementPick = kind;
     const hint = hintText(kind);
     const el = App.core.$('#modehint');
@@ -77,28 +79,27 @@
     const options = kind === 'surface' ? surfaceOptions(f) : wallOptions();
     return `<div class="placement-picker form"><label class="full">${hintText(kind)}<select id="placementHost"><option value="">${tr('或从列表中选择','Or choose from the list')}</option>${options}</select></label></div><div class="actions"><button id="placeCancel" class="btn">${tr('取消选取','Cancel selection')}</button></div>`;
   }
-  function change(fn){
-    try {
-      const before = App.store.snap();
-      fn();
-      App.placement.resolveAll();
-      if (App.store.snap() !== before) App.store.commit(before);
-      App.draw2d.renderAll();
-      return true;
-    } catch (error){ App.core.toast(error.message); App.panel.renderPanel(); return false; }
+  function change(id,fn){
+    return App.interact.applyFurnitureEdit([id],()=>fn(App.store.getF(id)));
   }
   function place(target,wallSide,point){
     if (!activePick() || !target) return;
-    const {f,kind} = picking;
-    change(() => {
-      if (kind === 'surface') App.placement.onSurface(f, target, point && [point.x,point.y]);
-      else App.placement.onWall(f, target, f.placement?.centerHeight ?? Number(App.core.$('#screenCentre')?.value || 1200), wallSide);
-      cancelPick();
+    const {id,kind} = picking;
+    const changed = change(id,f => {
+      if (kind === 'surface'){
+        const host = Array.isArray(target.poly) ? App.plan.roomDef(target.id) : App.store.getF(target.id);
+        App.placement.onSurface(f, host, point && [point.x,point.y]);
+      } else App.placement.onWall(f, target, f.placement?.centerHeight ?? Number(App.core.$('#screenCentre')?.value || 1200), wallSide);
     });
+    if (changed){
+      cancelPick();
+      App.panel.renderPanel();
+    }
   }
   function pickTarget({furnId,roomId,wallId,wallSide,point} = {}){
     if (!activePick()) return false;
-    const host = [App.store.getF(furnId), roomId && App.plan.roomDef(roomId)].find(item => item && item !== picking.f && App.placement.isSurface(item));
+    const hosts = [furnId !== picking.id && App.store.getF(furnId), roomId && App.plan.roomDef(roomId)];
+    const host = hosts.find(item => item && App.placement.isSurface(item));
     const target = picking.kind === 'surface' ? host : wallId;
     if (target) place(target,wallSide,point);
     else App.core.toast(hintText(picking.kind));
@@ -163,26 +164,26 @@
     const numberChange = (selector, fn) => {
       const node = $(selector);
       if (node && !node.readOnly) node.onchange = () => {
-        if (node.reportValidity() && Number.isFinite(node.valueAsNumber)) change(() => fn(node.valueAsNumber));
+        if (node.reportValidity() && Number.isFinite(node.valueAsNumber)) change(f.id,item => fn(item,node.valueAsNumber));
         else App.panel.renderPanel();
       };
     };
-    numberChange('#fBaseElevation', n => App.placement.setBase(f,n));
-    numberChange('#fBodyHeight', n => App.placement.setHeight(f,n));
-    handler('#restoreFBase', () => change(() => App.placement.restoreElevation(f,'base')));
-    handler('#restoreFHeight', () => change(() => App.placement.restoreElevation(f,'height')));
-    numberChange('#screenCentre', n => {
-      if (f.placement?.kind === 'wall') App.placement.onWall(f, f.placement.hostId, n);
-      else App.placement.setBase(f, n - App.placement.elevation(f).height/2);
+    numberChange('#fBaseElevation', App.placement.setBase);
+    numberChange('#fBodyHeight', App.placement.setHeight);
+    handler('#restoreFBase', () => change(f.id,item => App.placement.restoreElevation(item,'base')));
+    handler('#restoreFHeight', () => change(f.id,item => App.placement.restoreElevation(item,'height')));
+    numberChange('#screenCentre', (item,n) => {
+      if (item.placement?.kind === 'wall') App.placement.onWall(item, item.placement.hostId, n);
+      else App.placement.setBase(item, n - App.placement.elevation(item).height/2);
     });
     handler('#placeSurface', () => startPick(f,'surface'));
     handler('#placeWall', () => startPick(f,'wall'));
-    handler('#flipWallSide', () => change(() => {
-      const mount = f.placement;
-      App.placement.onWall(f,mount.hostId,mount.centerHeight,-mount.side);
+    handler('#flipWallSide', () => change(f.id,item => {
+      const mount = item.placement;
+      App.placement.onWall(item,mount.hostId,mount.centerHeight,-mount.side);
     }));
     handler('#placeCancel', () => { cancelPick(); App.panel.renderPanel(); });
-    handler('#placeDetach', () => change(() => App.placement.detach(f)));
+    handler('#placeDetach', () => change(f.id,App.placement.detach));
     const list = $('#placementHost');
     if (list) list.onchange = () => { if (list.value && activePick()) place(picking.kind === 'surface' ? findHost(list.value) : list.value); };
   }

@@ -614,11 +614,15 @@
   function bindFurnPanel(f){
     App.furniturePlacementUI?.bind(f);
     const mounted=App.ceilingFurniture.is(f);
-    const upd=(fn,move=false)=>{
+    const upd=(fn,{move=false,geometry=true}={})=>{
       const current=App.store.getF(f.id);
       if(!current)return;
+      if(!mounted){
+        if(geometry) return App.interact.applyFurnitureEdit([f.id],()=>fn(App.store.getF(f.id)));
+        App.store.mutate(()=>fn(current));
+        return;
+      }
       try{
-        if(!mounted){App.store.mutate(()=>fn(current));return;}
         let next={...current,ceiling:{...current.ceiling}};
         fn(next);
         if(move){
@@ -633,13 +637,13 @@
       if(!input)return;
       input.onchange=()=>{
         if(!Number.isFinite(input.valueAsNumber) || (mounted&&!input.reportValidity())){renderPanel();return;}
-        upd(g=>fn(g,input.valueAsNumber),move);
+        upd(g=>fn(g,input.valueAsNumber),{move});
       };
     };
     App.core.$('#fName').onchange = e => {
       const name = e.target.value.trim();
       if (!name || name === f.name){ e.target.value = f.name; return; }
-      upd(g => { g.name = name; g.nameCustomized = true; });
+      upd(g => { g.name = name; g.nameCustomized = true; },{geometry:false});
     };
     num('#fW',(g,v)=>g.w=mounted?v:Math.max(50,Math.round(v)));
     num('#fD',(g,v)=>g.d=mounted?v:Math.max(50,Math.round(v)));
@@ -652,7 +656,7 @@
     for(const [id,key] of [['#fHang','hang'],['#fKelvin','kelvin'],['#fIntensity','intensity'],['#fTilt','tilt']]){
       num(id,(g,v)=>g.ceiling[key]=v);
     }
-    App.core.$('#fC').onchange = e => upd(g => g.color = e.target.value);
+    App.core.$('#fC').onchange = e => upd(g => g.color = e.target.value,{geometry:false});
     if (App.core.$('#fHandedness')) App.core.$('#fHandedness').onchange = e => upd(g => { g.handedness = e.target.value; });
     if (App.core.$('#fTopShape')) App.core.$('#fTopShape').onchange = e => upd(g => {
       if (e.target.value) g.topShape = e.target.value;

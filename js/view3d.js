@@ -144,6 +144,38 @@ globalThis.App.initializeView3d = async function(){
     // 沿首次命中的标高拖动家具；顶装件继续沿可见安装面移动。
     // 在父元素上用捕获阶段监听，赶在 OrbitControls 之前关掉它，避免同时旋转镜头
     let fdrag = null;
+    function showFurnitureDrag(furniture){
+      const byId = new Map(furniture.map(item => [item.id,item]));
+      for (const model of furnG.children){
+        const item = byId.get(model.userData.fid);
+        if (!item) continue;
+        model.position.set(wx(item.cx),M(App.placement.elevation(item).base),wz(item.cy));
+        model.rotation.y = -item.rot*Math.PI/180;
+      }
+    }
+    function previewFurnitureDrag(drag, f, point){
+      const state = App.store.state, current = state.furniture;
+      const furniture = current.map(item => ({...item}));
+      const candidate = furniture.find(item => item.id === f.id);
+      if (f.placement) candidate.placement = {...f.placement};
+      const [cx,cy] = App.interact.snapMove(f,point.x-drag.ox,point.y-drag.oy);
+      App.placement.move(candidate,cx,cy);
+      App.placement.resolveAll({...state,furniture});
+      // The shared validation reads the active store. Restore it before returning from the pointer event.
+      state.furniture = furniture;
+      try {
+        drag.conflict = App.interact.furnitureConflict(current,[f.id]);
+        drag.supportProblem = App.interact.furnitureSupportProblem(current,[f.id]);
+        const blocked = drag.conflict || drag.supportProblem;
+        selHelper?.material.color.setHex(blocked || App.interact.layoutCollisions(candidate).wall ? 0x9c3630 : 0xb5653a);
+        if (blocked) return;
+        drag.preview = furniture;
+        drag.moved = true;
+      } finally {
+        state.furniture = current;
+      }
+      showFurnitureDrag(furniture);
+    }
     host.addEventListener('pointerdown', e => {
       if (e.target !== cv || !e.isPrimary || anim || opt.mode !== 'orbit' || App.store.ui.sel?.kind !== 'furn' || App.furniturePlacementUI?.activePick()) return;
       const h=pick(e,true)?.furnitureHits?.find(hit=>hit.fid===App.store.ui.sel.id);
@@ -151,13 +183,15 @@ globalThis.App.initializeView3d = async function(){
       const mounted=isCeilingFurniture(f);
       const g=f && (mounted ? ceilingAt(e.clientX,e.clientY) : dragAt(e.clientX,e.clientY,h.pickY));
       if (!g) return;
-      fdrag = {id:f.id, mounted, pickY:h.pickY, orbitEnabled:orbit.enabled, pid:e.pointerId, sx:e.clientX, sy:e.clientY, ox:g.x - f.cx, oy:g.y - f.cy, before:App.store.snap(), moved:false};
+      fdrag = {id:f.id, mounted, pickY:h.pickY, orbitEnabled:orbit.enabled, pid:e.pointerId, sx:e.clientX, sy:e.clientY,
+        ox:g.x-f.cx, oy:g.y-f.cy, before:App.store.snap(), revision:App.store.revision, moved:false};
       orbit.enabled = false; fly = null; cv.setPointerCapture(e.pointerId);
     }, true);
     cv.addEventListener('pointermove', e => {
       if (!fdrag || e.pointerId !== fdrag.pid) return;
-      if (!fdrag.moved && Math.hypot(e.clientX - fdrag.sx, e.clientY - fdrag.sy) < App.core.TAP) return;
-      if (fdrag.mounted) fdrag.attempted = true;
+      if (fdrag.revision !== App.store.revision){ endF(e); return; }
+      if (!fdrag.attempted && Math.hypot(e.clientX - fdrag.sx, e.clientY - fdrag.sy) < App.core.TAP) return;
+      fdrag.attempted = true;
       const f = App.store.getF(fdrag.id);
       const g=fdrag.mounted ? ceilingAt(e.clientX,e.clientY) : dragAt(e.clientX,e.clientY,fdrag.pickY);
       if (!f || !g) return;
@@ -171,44 +205,45 @@ globalThis.App.initializeView3d = async function(){
         fdrag.proposed=proposed;fdrag.moved=true;cv.style.cursor='grabbing';
         return;
       }
-      fdrag.moved = true; cv.style.cursor = 'grabbing';
-      const [cx,cy]=App.interact.snapMove(f,g.x-fdrag.ox,g.y-fdrag.oy);
-      App.placement.move(f,cx,cy);
-      App.placement.resolveAll();
-      const conflicts = App.interact.layoutCollisions(f);
-      selHelper?.material.color.setHex(conflicts.wall || conflicts.items.length ? 0x9c3630 : 0xb5653a);
-      for (const model of furnG.children){
-        const item=App.store.getF(model.userData.fid);
-        if (!item) continue;
-        model.position.set(wx(item.cx),M(App.placement.elevation(item).base),wz(item.cy));
-        model.rotation.y=-item.rot*Math.PI/180;
-      }
+      cv.style.cursor = 'grabbing';
+      previewFurnitureDrag(fdrag,f,g);
     });
     const endF = e => {
       if (!fdrag || e.pointerId !== fdrag.pid) return;
       const d = fdrag; fdrag = null; orbit.enabled = d.orbitEnabled; cv.style.cursor = '';
-      if (!d.moved){
-        if (d.attempted && e.type==='pointerup') App.core.toast(App.core.tr('顶装件需完整落在安装面内','The entire fixture must fit within the mounting surface'));
+      if (d.revision !== App.store.revision || e.type!=='pointerup'){
+        selHelper?.material.color.setHex(0xb5653a);
+        if (d.mounted && d.moved) sync(true);
+        if (!d.mounted && d.moved) showFurnitureDrag(App.store.state.furniture);
         return;
       }
       if (d.mounted){
-        if (e.type==='pointercancel'){sync(true);return;}
+        if (!d.moved){
+          if (d.attempted) App.core.toast(App.core.tr('顶装件需完整落在安装面内','The entire fixture must fit within the mounting surface'));
+          return;
+        }
         try {App.ceilingFurniture.update(d.proposed);}
         catch(error){sync(true);App.core.toast(error.message);}
-      } else {
-        if (e.type==='pointercancel'){
-          App.store.state.furniture=JSON.parse(d.before).state.furniture;
-          selHelper?.material.color.setHex(0xb5653a);
-          sync(true);
-        } else {
-          App.store.commit(d.before);
-          const messages=App.interact.furnitureWarnings(App.store.getF(d.id));
-          if(messages.length) App.core.toast(messages.join(' · '));
-        }
+        return;
+      }
+      selHelper?.material.color.setHex(0xb5653a);
+      if (d.moved){
+        const state = App.store.state, current = state.furniture;
+        state.furniture = d.preview;
+        if (App.store.snap() !== d.before) App.store.commit(d.before);
+        else state.furniture = current;
         App.draw2d.renderAll();
       }
+      if (d.conflict) App.interact.reportFurnitureConflict(d.conflict);
+      else if (d.supportProblem) App.core.toast(d.supportProblem);
+      else if (d.moved){
+        const messages = App.interact.furnitureWarnings(App.store.getF(d.id));
+        if (messages.length) App.core.toast(messages.join(' · '));
+      }
     };
-    cv.addEventListener('pointerup', endF); cv.addEventListener('pointercancel', endF);
+    cv.addEventListener('pointerup', endF);
+    cv.addEventListener('pointercancel', endF);
+    cv.addEventListener('lostpointercapture', endF);
 
     cv.addEventListener('pointerup', e => {
       const startedHere = downAt?.id === e.pointerId;
@@ -220,8 +255,9 @@ globalThis.App.initializeView3d = async function(){
         return;
       }
       if (anim || opt.mode !== 'orbit' || !tap) return;
-      if (App.furniturePlacementUI.activePick()?.kind==='surface'){
-        const hit=surfaceAt(e.clientX,e.clientY);
+      const placementPick = App.furniturePlacementUI.activePick();
+      if (placementPick?.kind==='surface'){
+        const hit=surfaceAt(e.clientX,e.clientY,undefined,placementPick.f.id);
         const target=hit?.host;
         const info=target ? {...(target.poly ? {roomId:target.id} : {furnId:target.id}),point:{x:hit.x,y:hit.y}} : {};
         if (App.furniturePlacementUI.pickTarget(info)) return;
@@ -2839,22 +2875,34 @@ globalThis.App.initializeView3d = async function(){
     return material?.visible && material.opacity>0;
   }
   const faceNormalMatrix=new THREE.Matrix3();
-  function surfaceAt(clientX,clientY,item){
+  const supportHeight = host => host.poly ? App.windowHeight.bayValues(host)?.sillHeight : App.placement.elevation(host).top;
+  function surfaceAt(clientX,clientY,item,ignoreId=item?.id){
     if (!active || anim) return null;
     const r=setScreenRay(clientX,clientY);
     const roots=[archUp,archFloor,ceilingG,...visibleFloorFurnitureRoots()].filter(root=>root.visible);
     // The first visible face owns the point. Tables behind a wall or a nearby object are occluded.
-    const hit=ray.intersectObjects(roots,true).find(visibleMeshHit);
+    const hit=ray.intersectObjects(roots,true).find(hit=>visibleMeshHit(hit) &&
+      (!ignoreId || furnitureHitId(hit.object)!==ignoreId));
     if (!hit?.face) return null;
     const {object,face,point}=hit;
     const fid=furnitureHitId(object), roomId=object.userData.room;
-    const host=fid ? App.store.getF(fid) : roomId && App.plan.roomDef(roomId);
-    if (!App.placement.isSurface(host)) return null;
-    const top=fid ? App.placement.elevation(host).top : App.windowHeight.bayValues(host)?.sillHeight;
+    const picked=fid ? App.store.getF(fid) : roomId && App.plan.roomDef(roomId);
+    let host=picked, target=point;
+    const top=App.placement.isSurface(picked) ? supportHeight(picked) : NaN;
     const normal=face.normal.clone().applyNormalMatrix(faceNormalMatrix.getNormalMatrix(object.matrixWorld));
-    // Reject vertical edges, lower shelves and decor above the host's actual support plane.
-    if (normal.y<.98 || !Number.isFinite(top) || Math.abs(point.y-M(top))>.006) return null;
-    const at=planHit(point,r);
+    if (normal.y<.98 || !Number.isFinite(top) || Math.abs(point.y-M(top))>.006){
+      // An object already attached to a top can occlude it. Keep the drop on that top.
+      const mount=picked?.placement;
+      if (mount?.kind!=='surface') return null;
+      host=mount.surface==='bay' ? App.plan.roomDef(mount.hostId) : App.store.getF(mount.hostId);
+      if (!App.placement.isSurface(host) || host.id===ignoreId) return null;
+      const level=supportHeight(host);
+      if (!Number.isFinite(level) || point.y+.006<M(level)) return null;
+      target=point.clone();
+      target.y=M(level);
+    }
+    const at=planHit(target,r);
+    if (!App.placement.surfaceContains(host,[at.x,at.y])) return null;
     if (item && !App.placement.surfaceCandidate(item,host,[at.x,at.y])) return null;
     return {...at,host};
   }

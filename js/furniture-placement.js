@@ -12,6 +12,8 @@
     (App.surfaceRules?.classify(item)?.canSupport ?? cabinetTypes.has(item.type))));
   const canRest = (item,host) => item.type==='baycushion' ? bay(host) :
     (App.surfaceRules?.classify(item)?.canRest ?? (item.type==='tv'));
+  const canRestOn = (item,host) => Boolean(item && item!==host && isSurface(host) && !App.ceilingFurniture.is(item) &&
+    canRest(item,host) && (item.placement?.kind!=='wall' || item.type==='tv'));
   const hasNativeTvStand = item => item.type==='tv' && !App.openFurnitureModels?.get(item.modelId);
   const rotatePoint = (x,y,angle) => {
     const c = Math.cos(angle*deg), s = Math.sin(angle*deg);
@@ -102,8 +104,9 @@
     if (!isSurface(host) || coordinates.length!==2 || !coordinates.every(Number.isFinite)) return false;
     return bay(host) ? App.ceilingModel.pointIn(bayOutline(host),coordinates) : pointOnTop(host,topRegion(host),coordinates);
   }
+  const supportFootprint = f => hasNativeTvStand(f) ? App.furnitureHeight.standFootprint(f) : f;
   function supported(f,host){
-    const {w,d}=hasNativeTvStand(f) ? App.furnitureHeight.standFootprint(f) : f;
+    const {w,d}=supportFootprint(f);
     const footprint=corners(f.cx,f.cy,w,d,f.rot);
     if (bay(host)) return App.ceilingModel.contained(footprint,bayOutline(host));
     const region=topRegion(host);
@@ -136,10 +139,98 @@
     }
     state.furniture.forEach(solve);
   }
+  const difference = (a,b) => [a[0]-b[0],a[1]-b[1]];
+  const dot = (a,b) => a[0]*b[0]+a[1]*b[1];
+  const cross = (a,b) => a[0]*b[1]-a[1]*b[0];
+  const pointAt = (a,v,t) => [a[0]+v[0]*t,a[1]+v[1]*t];
+  const lengthSquared = p => dot(p,p);
+
+  function convexOutline(points){
+    points.sort((a,b)=>a[0]-b[0] || a[1]-b[1]);
+    function halfOutline(ordered){
+      const half=[];
+      for (const point of ordered){
+        while (half.length>=2 && cross(difference(half.at(-1),half.at(-2)),difference(point,half.at(-1)))<=0) half.pop();
+        half.push(point);
+      }
+      return half.slice(0,-1);
+    }
+    return [...halfOutline(points),...halfOutline(points.reverse())];
+  }
+  // Grow the obstacle by the moving rectangle: its outline is where the two footprints touch.
+  function obstacleEdges(other,host,itemCorners){
+    const angle=host.rot ?? 0;
+    const [x,y]=rotatePoint(other.cx-host.cx,other.cy-host.cy,-angle);
+    const points=corners(x,y,other.w,other.d,(other.rot ?? 0)-angle).flatMap(([a,b])=>
+      itemCorners.map(([u,v])=>[a+u,b+v]));
+    const outline=convexOutline(points);
+    return outline.map((point,i)=>[point,outline[(i+1)%outline.length]]);
+  }
+  function edgeOnTop([a,b],region,footprint){
+    const {w,d,y,ellipse}=region, velocity=difference(b,a);
+    // Stay inside the same 0.01 mm contact tolerance as the final footprint test.
+    const rx=w/2+.009999, ry=d/2+.009999;
+    let from=0,to=1;
+    const restrict = (first,last) => {
+      from=Math.max(from,Math.min(first,last));
+      to=Math.min(to,Math.max(first,last));
+      return from<=to;
+    };
+    if (!ellipse){
+      for (const [axis,center,limit] of [[0,0,rx-footprint.w/2],[1,y,ry-footprint.d/2]]){
+        const offset=a[axis]-center, speed=velocity[axis];
+        if (Math.abs(speed)<1e-8){if (Math.abs(offset)>limit) return null;}
+        else if (!restrict((-limit-offset)/speed,(limit-offset)/speed)) return null;
+      }
+    } else {
+      const speed=[velocity[0]/rx,velocity[1]/ry], speedSquared=lengthSquared(speed);
+      for (const [dx,dy] of corners(0,0,footprint.w,footprint.d,0)){
+        const start=[(a[0]+dx)/rx,(a[1]+dy-y)/ry];
+        const projection=dot(start,speed), offset=lengthSquared(start)-1;
+        if (speedSquared<1e-16){if (offset>1e-8) return null; continue;}
+        const discriminant=projection*projection-speedSquared*offset;
+        if (discriminant < -1e-12) return null;
+        const radius=Math.sqrt(Math.max(0,discriminant));
+        if (!restrict((-projection-radius)/speedSquared,(-projection+radius)/speedSquared)) return null;
+      }
+    }
+    return [pointAt(a,velocity,from),pointAt(a,velocity,to)];
+  }
+  function edgeIntersection([a,b],[c,d]){
+    const u=difference(b,a), v=difference(d,c), offset=difference(c,a);
+    const det=cross(u,v);
+    if (Math.abs(det)<1e-8) return null;
+    const s=cross(offset,v)/det, t=cross(offset,u)/det;
+    return s>=-1e-8 && s<=1+1e-8 && t>=-1e-8 && t<=1+1e-8 ? pointAt(a,u,s) : null;
+  }
+  function nearestFreeTop(f,host,p,obstacles,available){
+    const region=topRegion(host), footprint=supportFootprint(f), center=[p.x,p.y];
+    const itemCorners=corners(0,0,f.w,f.d,0);
+    const edgeGroups=obstacles.map(other=>obstacleEdges(other,host,itemCorners)
+      .map(edge=>edgeOnTop(edge,region,footprint)).filter(Boolean));
+    let best=null,distance=Infinity;
+    function consider(point){
+      const nextDistance=lengthSquared(difference(point,center));
+      if (nextDistance>=distance) return;
+      const next=available({...p,x:point[0],y:point[1]});
+      if (next){best=next;distance=nextDistance;}
+    }
+    // The nearest valid center is on an obstacle edge, an intersection between edges,
+    // or a clipped endpoint at the boundary of the support surface.
+    for (let i=0;i<edgeGroups.length;i++) for (const [a,b] of edgeGroups[i]){
+      consider(a); consider(b);
+      const v=difference(b,a), along=dot(difference(center,a),v)/(lengthSquared(v) || 1);
+      if (along>0 && along<1) consider(pointAt(a,v,along));
+      for (let j=0;j<i;j++) for (const edge of edgeGroups[j]){
+        const point=edgeIntersection([a,b],edge);
+        if (point) consider(point);
+      }
+    }
+    return best;
+  }
   function inspectSurface(f,host,point){
     const reject=(zh,en)=>({error:tr(zh,en)});
-    if (!f || f===host || !isSurface(host) || App.ceilingFurniture.is(f) || !canRest(f,host) ||
-        (f.placement?.kind==='wall' && f.type!=='tv')){
+    if (!canRestOn(f,host)){
       return reject('请选择适合此物件的桌面、柜面或飘窗台','Choose a compatible table, cabinet top or window seat');
     }
     const visited=new Set([f.id]);
@@ -163,22 +254,28 @@
     if (!Number.isFinite(pose.baseElevation) || pose.baseElevation<0 || pose.baseElevation>30000 || !supported({...f,...pose},host)){
       return reject('支脚或底面超出台面，请选择更大的支承面','The base extends beyond this support surface');
     }
-    const proposed={...f,...pose,placement:p};
-    const height=elevation(proposed);
-    const blocked=App.store.state.furniture.some(other=>{
-      if (other.id===f.id || other.id===host.id || App.ceilingFurniture.is(other)) return false;
+    const height=elevation({...f,...pose,placement:p});
+    const pairCollides=App.interact?.furniturePairCollides;
+    const obstacles=App.store.state.furniture.flatMap(other=>{
+      if (other.id===f.id || App.ceilingFurniture.is(other)) return [];
       const span=elevation(other);
       const fitting=other.type==='stove' || other.type==='ksink';
-      if (!isBay && fitting && span.base<=height.base && span.top>=height.base-150)
-        return overlaps(proposed,other);
+      if (!isBay && fitting && span.base<=height.base && span.top>=height.base-150) return [{other,fitting:true}];
       const mount=other.placement;
       const sameSurface=mount?.kind==='surface' && mount.surface===p.surface && mount.hostId===p.hostId;
-      return sameSurface && Math.min(height.top,span.top)-Math.max(height.base,span.base)>.01 && overlaps(proposed,other);
+      return (pairCollides || sameSurface) && Math.min(height.top,span.top)-Math.max(height.base,span.base)>.01
+        ? [{other,fitting:false}] : [];
     });
-    if (blocked){
-      return reject('这个位置有其他物件，请换一个位置','Choose a spot clear of other items');
+    function available(placement){
+      const next=surfacePose(placement,host);
+      const proposed={...f,...next,placement};
+      if (!supported(proposed,host) || obstacles.some(({other,fitting})=>
+        fitting || !pairCollides ? overlaps(proposed,other) : pairCollides(proposed,other))) return null;
+      return {host,pose:next,placement};
     }
-    return {host,pose,placement:p};
+    return available(p) || (point===undefined && !isBay
+      ? nearestFreeTop(f,host,p,obstacles.map(({other})=>other),available) : null) ||
+      reject('这个位置有其他物件，请换一个位置','Choose a spot clear of other items');
   }
   function surfaceCandidate(f,host,point){
     const candidate=inspectSurface(f,host,point);
@@ -345,6 +442,6 @@
     }
     return result;
   }
-  App.placement={wallIds:App.furnitureHeight.normalizeWallIds,isSurface,surfaceContains,surfaceCandidate,surfaceAt,
+  App.placement={wallIds:App.furnitureHeight.normalizeWallIds,isSurface,canRestOn,isSupported:supported,surfaceContains,surfaceCandidate,surfaceAt,
     overlaps,elevation,resolveAll,onSurface,onWall,wallSide,detach,move,rotate,setBase,setHeight,rememberElevation,restoreElevation,warnings};
 })();
