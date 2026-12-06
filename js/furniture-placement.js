@@ -12,8 +12,6 @@
     (App.surfaceRules?.classify(item)?.canSupport ?? cabinetTypes.has(item.type))));
   const canRest = (item,host) => item.type==='baycushion' ? bay(host) :
     (App.surfaceRules?.classify(item)?.canRest ?? (item.type==='tv'));
-  const canRestOn = (item,host) => Boolean(item && item!==host && isSurface(host) && !App.ceilingFurniture.is(item) &&
-    canRest(item,host) && (item.placement?.kind!=='wall' || item.type==='tv'));
   const hasNativeTvStand = item => item.type==='tv' && !App.openFurnitureModels?.get(item.modelId);
   const rotatePoint = (x,y,angle) => {
     const c = Math.cos(angle*deg), s = Math.sin(angle*deg);
@@ -230,7 +228,8 @@
   }
   function inspectSurface(f,host,point){
     const reject=(zh,en)=>({error:tr(zh,en)});
-    if (!canRestOn(f,host)){
+    if (!f || f===host || !isSurface(host) || App.ceilingFurniture.is(f) || !canRest(f,host) ||
+        (f.placement?.kind==='wall' && f.type!=='tv')){
       return reject('请选择适合此物件的桌面、柜面或飘窗台','Choose a compatible table, cabinet top or window seat');
     }
     const visited=new Set([f.id]);
@@ -255,26 +254,23 @@
       return reject('支脚或底面超出台面，请选择更大的支承面','The base extends beyond this support surface');
     }
     const height=elevation({...f,...pose,placement:p});
-    const pairCollides=App.interact?.furniturePairCollides;
-    const obstacles=App.store.state.furniture.flatMap(other=>{
-      if (other.id===f.id || App.ceilingFurniture.is(other)) return [];
+    const obstacles=App.store.state.furniture.filter(other=>{
+      if (other.id===f.id || other.id===host.id || App.ceilingFurniture.is(other)) return false;
       const span=elevation(other);
       const fitting=other.type==='stove' || other.type==='ksink';
-      if (!isBay && fitting && span.base<=height.base && span.top>=height.base-150) return [{other,fitting:true}];
+      if (!isBay && fitting && span.base<=height.base && span.top>=height.base-150) return true;
       const mount=other.placement;
       const sameSurface=mount?.kind==='surface' && mount.surface===p.surface && mount.hostId===p.hostId;
-      return (pairCollides || sameSurface) && Math.min(height.top,span.top)-Math.max(height.base,span.base)>.01
-        ? [{other,fitting:false}] : [];
+      return sameSurface && Math.min(height.top,span.top)-Math.max(height.base,span.base)>.01;
     });
     function available(placement){
       const next=surfacePose(placement,host);
       const proposed={...f,...next,placement};
-      if (!supported(proposed,host) || obstacles.some(({other,fitting})=>
-        fitting || !pairCollides ? overlaps(proposed,other) : pairCollides(proposed,other))) return null;
+      if (!supported(proposed,host) || obstacles.some(other=>overlaps(proposed,other))) return null;
       return {host,pose:next,placement};
     }
     return available(p) || (point===undefined && !isBay
-      ? nearestFreeTop(f,host,p,obstacles.map(({other})=>other),available) : null) ||
+      ? nearestFreeTop(f,host,p,obstacles,available) : null) ||
       reject('这个位置有其他物件，请换一个位置','Choose a spot clear of other items');
   }
   function surfaceCandidate(f,host,point){
@@ -442,6 +438,6 @@
     }
     return result;
   }
-  App.placement={wallIds:App.furnitureHeight.normalizeWallIds,isSurface,canRestOn,isSupported:supported,surfaceContains,surfaceCandidate,surfaceAt,
+  App.placement={wallIds:App.furnitureHeight.normalizeWallIds,isSurface,surfaceContains,surfaceCandidate,surfaceAt,
     overlaps,elevation,resolveAll,onSurface,onWall,wallSide,detach,move,rotate,setBase,setHeight,rememberElevation,restoreElevation,warnings};
 })();

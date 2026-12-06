@@ -360,7 +360,7 @@ async function main(){
     const plan = {...original.plan, rooms:[{id:'living',name:'客餐厅',mat:'wood',poly:[[0,0],[6000,0],[6000,5000],[0,5000]]}]};
     const furniture = [
       {type:'cornersofa',name:'右转角沙发',cx:3600,cy:1700,w:3300,d:2800,rot:0,handedness:'right'},
-      {type:'coffeetable',name:'小圆茶几',cx:3400,cy:1800,w:800,d:800,rot:0,topShape:'round',height:310},
+      {type:'coffeetable',name:'小圆茶几',cx:3200,cy:1800,w:800,d:800,rot:0,topShape:'round',height:310},
       {type:'sidetable',name:'矩形条几',cx:5500,cy:1600,w:1750,d:400,rot:90,topShape:'rect'},
     ];
     assert(importer.impOpenResult({plan, furniture}, () => null), '无法打开图纸结果预览');
@@ -644,7 +644,7 @@ async function main(){
       apply([{op:'placeFurniture',id:tv().id,mode:'wall',hostId:'w0',centerHeight:1200}]);
       const wallTV={...tv()}, hostId=tv().placement.hostId;
       assert(app.placement.elevation(tv()).base===862.5 && tv().cy===285 && tv().rot===0,'壁挂侧、屏底或屏幕朝向不正确');
-      apply([{op:'moveFurniture',id:cabinet().id,cx:1400,cy:1360}]);
+      apply([{op:'moveFurniture',id:cabinet().id,cx:1400,cy:850}]);
       assert(tv().cx===wallTV.cx && tv().cy===wallTV.cy,'壁挂电视跟随柜子移动');
       apply([{op:'editScene',changes:[{action:'add',path:['plan','walls',0],value:[-640,-640,-440,-140,'n']}]}]);
       assert(S.getPlan().wallMountIds.w1===hostId && tv().cx===wallTV.cx,'墙重排后挂错墙');
@@ -709,7 +709,7 @@ async function main(){
       });
       const second=app.store.getF('second-plane'),third=app.store.getF('third-plane');
       assert(second.placement.hostId===host.id && third.placement.hostId===host.id &&
-        second.baseElevation===890 && third.baseElevation===890 && !app.interact.furniturePairCollides(second,third),
+        second.baseElevation===890 && third.baseElevation===890 && !app.placement.overlaps(second,third),
         '同一岛台未为后续物件找到无穿插的落点');
       app.store.mutate(()=>{ host.rot=90; });
       assert(prop.cx===1600 && prop.cy===600,'飞机未随岛台旋转');
@@ -723,34 +723,30 @@ async function main(){
     return '摆件、岛台、水槽、台面边缘、自动找空位和联动';
   });
 
-  await check('furniture.volumeCollision', () => {
-    const {App:app}=win();
+  await check('furniture.freeLayout', () => {
+    const w=win(), {App:app}=w;
     const {store,interact,geom}=app;
     const before=store.snap(), undo=[...store.undoStack], redo=[...store.redoStack];
-    const cabinet={...geom.F('cabinet','碰撞检查柜',1400,1400,650,590),bodyHeight:950};
-    const freezer={...geom.F('box','碰撞检查冷柜',2600,1400,1150,601),bodyHeight:758};
+    const table=geom.F('table','餐桌',1600,1400,1400,800);
+    const chair=geom.F('chair','餐椅',1600,2100,450,480);
     try {
-      store.state.furniture=[cabinet,freezer];
+      store.state.furniture=[table,chair];
       const history=store.undoStack.length;
-      const edge=cabinet.cx+(cabinet.w+freezer.w)/2;
-      assert(!interact.updateFurniture(freezer,{cx:edge-150}), '冷柜能移入柜体');
-      const cold=()=>store.getF(freezer.id);
-      assert(cold().cx===2600 && store.undoStack.length===history, '被拒绝的移动写入方案或撤销栈');
-      assert(interact.updateFurniture(cold(),{cx:edge}), '相邻侧面接触不应算穿插');
-      assert(!interact.updateFurniture(cold(),{w:1350}), '能通过改宽让家具穿插');
-      assert(cold().w===1150 && store.undoStack.length===history+1, '失败的尺寸编辑改变了方案');
-      assert(!interact.furniturePairCollides(cabinet,{...cold(),cx:cabinet.cx,baseElevation:950}), '竖向接触不应算穿插');
-      assert(interact.furniturePairCollides(cabinet,{...cold(),cx:cabinet.cx,baseElevation:949}), '竖向体积穿插未识别');
-      const table=geom.F('table','餐桌',0,0,1400,800);
-      const chair={...geom.F('chair','餐椅',0,300,450,480),rot:180};
-      assert(!interact.furniturePairCollides(table,chair) &&
-        interact.furniturePairCollides(table,{...chair,cy:180}), '餐椅收进桌下与椅背穿进桌板未区分');
+      interact.select({kind:'furn',id:chair.id});
+      const field=w.document.querySelector('#fY');
+      field.value='1580';
+      field.dispatchEvent(new w.Event('change',{bubbles:true}));
+      const placed=store.getF(chair.id);
+      assert(placed.cy===1580 && app.placement.overlaps(table,placed) && store.undoStack.length===history+1,
+        '餐椅收进桌下时应保存指定位置');
+      store.undo();
+      assert(store.getF(chair.id).cy===2100, '餐椅调整未能撤销');
     } finally {
       store.restore(before); store.ui.sel=null;
       store.undoStack.splice(0,Infinity,...undo); store.redoStack.splice(0,Infinity,...redo);
       store.afterHistory();
     }
-    return '冷柜穿插和扩宽被拒，贴边和竖向接触有效';
+    return '属性可以把餐椅移入桌下并撤销';
   });
 
   await check('furniture.legacyTelevisionAndConsole', () => {

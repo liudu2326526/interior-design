@@ -80,7 +80,20 @@
     return `<div class="placement-picker form"><label class="full">${hintText(kind)}<select id="placementHost"><option value="">${tr('或从列表中选择','Or choose from the list')}</option>${options}</select></label></div><div class="actions"><button id="placeCancel" class="btn">${tr('取消选取','Cancel selection')}</button></div>`;
   }
   function change(id,fn){
-    return App.interact.applyFurnitureEdit([id],()=>fn(App.store.getF(id)));
+    const furniture = App.store.getF(id);
+    if (!furniture) return false;
+    try {
+      const before = App.store.snap();
+      fn(furniture);
+      App.placement.resolveAll();
+      if (App.store.snap() !== before) App.store.commit(before);
+      App.draw2d.renderAll();
+      return true;
+    } catch (error){
+      App.core.toast(error.message);
+      App.panel.renderPanel();
+      return false;
+    }
   }
   function place(target,wallSide,point){
     if (!activePick() || !target) return;

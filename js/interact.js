@@ -65,7 +65,7 @@
     if (!layoutSelect() || ![dx,dy].every(Number.isFinite) || (!dx && !dy)) return;
     const origins = groupOrigins();
     if (!origins.length || !origins.every(({cx,cy}) => [cx+dx,cy+dy].every(Number.isFinite))) return;
-    applyFurnitureEdit(origins.map(item => item.id), () => moveGroupFrom(origins, dx, dy));
+    App.store.mutate(() => moveGroupFrom(origins, dx, dy));
   }
 
   function measurePoints(measure, dx, dy, end){
@@ -104,21 +104,28 @@
     const candidate={...item,...patch};
     const placed=mounted(candidate)?App.ceilingFurniture.placeEdited(candidate):candidate;
     if (!placed){ placementHint(); App.panel.renderPanel(); return false; }
-    const applied = applyFurnitureEdit([item.id], () => {
-      if (mounted(item)) Object.assign(item,placed);
-      else {
-        if (patch.cx !== undefined || patch.cy !== undefined) App.placement.move(item, candidate.cx, candidate.cy);
-        if (patch.rot !== undefined) App.placement.rotate(item, candidate.rot);
-        for (const [key,value] of Object.entries(patch)) if (!['cx','cy','rot'].includes(key)) item[key] = value;
-      }
-    });
-    if (!applied) return false;
+    try {
+      App.store.mutate(()=>{
+        if (mounted(item)) Object.assign(item,placed);
+        else {
+          if (patch.cx !== undefined || patch.cy !== undefined) App.placement.move(item, candidate.cx, candidate.cy);
+          if (patch.rot !== undefined) App.placement.rotate(item, candidate.rot);
+          for (const [key,value] of Object.entries(patch)) if (!['cx','cy','rot'].includes(key)) item[key] = value;
+          App.placement.resolveAll();
+        }
+      });
+    } catch (error){ App.core.toast(error.message); return false; }
     if(mounted(placed)&&App.ceilingEditor?.active()) select({kind:'furn',id:item.id});
     return true;
   }
   function rotateSel(d){
     const f=App.store.ui.sel?.kind==='furn' && App.store.getF(App.store.ui.sel.id);
     if(f)updateFurniture(f,{rot:App.geom.norm(f.rot+d)});
+  }
+  function supportFor(item){
+    const placement = item?.placement;
+    if (placement?.kind !== 'surface') return null;
+    return placement.surface === 'bay' ? App.plan.roomDef(placement.hostId) : App.store.getF(placement.hostId);
   }
   function deleteSel(){
     const sel = App.store.ui.sel;
@@ -139,16 +146,11 @@
     const host = supportFor(f);
     if (n.placement) App.placement.detach(n);
     n.cx += 200; n.cy += 200;
-    let copy = n;
-    if (mounted(n)){
-      copy = App.ceilingFurniture.placeEdited(n) || App.ceilingFurniture.placeEdited({...n,cx:f.cx,cy:f.cy});
-      if (!copy){ placementHint(); return; }
-    } else if (host){
-      try { App.placement.onSurface(n,host); }
+    const copy = mounted(n) ? (App.ceilingFurniture.placeEdited(n) || App.ceilingFurniture.placeEdited({...n,cx:f.cx,cy:f.cy})) : n;
+    if(!copy){placementHint();return;}
+    if (host){
+      try { App.placement.onSurface(copy,host); }
       catch (error){ App.core.toast(error.message); return; }
-    } else if (solidLayoutItem(n) && !findFreeFloorPose(n)){
-      reportFurnitureConflict(layoutCollisions(n).items[0]);
-      return;
     }
     App.store.ui.sel = {kind:'furn', id:copy.id}; App.store.mutate(() => App.store.state.furniture.push(copy));
     if(mounted(copy))select({kind:'furn',id:copy.id});
@@ -213,20 +215,10 @@
     return collisionWalls;
   }
 
-  const contactTolerance = .01;
-  const solidLayoutItem = f => Boolean(f && !mounted(f) && f.type!=='rug' && !App.geom.isStructuralFurniture(f));
-  function collisionBoxes(item){
-    const elevation = App.placement.elevation(item);
-    return App.furnitureCollisionShapes?.boxes(item,elevation) || [{...item,base:elevation.base,top:elevation.top}];
-  }
-  function furniturePairCollides(a,b){
-    if (!solidLayoutItem(a) || !solidLayoutItem(b) || (a.id != null && a.id===b.id) ||
-        Math.abs(a.cx-b.cx)>Math.max(a.w,a.d)+Math.max(b.w,b.d) ||
-        Math.abs(a.cy-b.cy)>Math.max(a.w,a.d)+Math.max(b.w,b.d)) return false;
-    const boxesB = collisionBoxes(b);
-    return collisionBoxes(a).some(part => boxesB.some(other =>
-      Math.min(part.top,other.top)-Math.max(part.base,other.base)>contactTolerance && App.placement.overlaps(part,other)));
-  }
+  const coverings = new Set(['rug','baycushion']);
+  const seating = new Set(['chair','diningchair','officechair','stool','barstool']);
+  const tables = new Set(['table','roundtable','desk','island']);
+  const solidLayoutItem = f => Boolean(f && !mounted(f) && !coverings.has(f.type) && !App.geom.isStructuralFurniture(f));
   function layoutCollisions(f){
     if (!solidLayoutItem(f)) return {wall:false,items:[]};
     const volume = App.placement.elevation(f);
@@ -234,139 +226,15 @@
     const footprint = {...f,w:Math.max(1,f.w-12),d:Math.max(1,f.d-12)};
     const wall = f.placement?.kind !== 'wall' && currentCollisionWalls().some(piece =>
       volume.base + 6 < piece.wallHeight && App.placement.overlaps(footprint,piece));
-    const items = App.store.state.furniture.filter(other => furniturePairCollides(f,other));
+    const items = App.store.state.furniture.filter(other => {
+      if (other.id === f.id || !solidLayoutItem(other) || Math.abs(other.cx-f.cx) > Math.max(f.w,f.d)+Math.max(other.w,other.d) ||
+          Math.abs(other.cy-f.cy) > Math.max(f.w,f.d)+Math.max(other.w,other.d)) return false;
+      if (f.placement?.hostId === other.id || other.placement?.hostId === f.id) return false;
+      if (seating.has(f.type) && tables.has(other.type) || seating.has(other.type) && tables.has(f.type)) return false;
+      const b = App.placement.elevation(other);
+      return Math.min(volume.top,b.top)-Math.max(volume.base,b.base)>6 && App.placement.overlaps(footprint,other);
+    });
     return {wall,items};
-  }
-
-  function supportFor(item){
-    const mount = item?.placement;
-    if (mount?.kind !== 'surface') return null;
-    return mount.surface === 'bay' ? App.plan.roomDef(mount.hostId) : App.store.getF(mount.hostId);
-  }
-
-  const shapeKeys = ['w','d','height','bodyHeight','topShape','handedness','type','modelId'];
-  const geometryKeys = ['cx','cy','rot','baseElevation',...shapeKeys];
-  function geometryChanged(item,previous){
-    return !previous || geometryKeys.some(key => item[key] !== previous[key]) ||
-      item.placement?.hostId !== previous.placement?.hostId || item.placement?.kind !== previous.placement?.kind;
-  }
-
-  const furnitureById = before => new Map((Array.isArray(before) ? before :
-    JSON.parse(before).state.furniture).map(f => [f.id,f]));
-
-  function editedFurniture(old, ids){
-    const furniture = App.store.state.furniture;
-    const affected = new Set(ids);
-    const children = new Map();
-    for (const item of furniture){
-      if (item.placement?.kind !== 'surface' || item.placement.surface === 'bay') continue;
-      const hostId = item.placement.hostId;
-      if (!children.has(hostId)) children.set(hostId,[]);
-      children.get(hostId).push(item.id);
-    }
-    for (const id of affected) for (const child of children.get(id) || []) affected.add(child);
-    return furniture.filter(f => affected.has(f.id) && geometryChanged(f,old.get(f.id)));
-  }
-
-  function sameRelativePose(a,b,oldA,oldB){
-    if (!oldA || !oldB || shapeKeys.some(key => a[key] !== oldA[key] || b[key] !== oldB[key])) return false;
-    const delta = a.rot-oldA.rot;
-    if (Math.abs(Math.sin((b.rot-oldB.rot-delta)*Math.PI/360))>1e-6) return false;
-    const angle = delta*Math.PI/180, c = Math.cos(angle), s = Math.sin(angle);
-    const dx = oldB.cx-oldA.cx, dy = oldB.cy-oldA.cy;
-    const {elevation} = App.placement;
-    return Math.hypot(b.cx-a.cx-(dx*c-dy*s),b.cy-a.cy-(dx*s+dy*c))<=contactTolerance &&
-      Math.abs(elevation(b).base-elevation(a).base-elevation(oldB).base+elevation(oldA).base)<=contactTolerance &&
-      furniturePairCollides(oldA,oldB);
-  }
-
-  function furnitureConflict(before, ids){
-    const old = furnitureById(before);
-    for (const item of editedFurniture(old,ids)){
-      const other = App.store.state.furniture.find(f => furniturePairCollides(item,f) &&
-        !sameRelativePose(item,f,old.get(item.id),old.get(f.id)));
-      if (other) return other;
-    }
-    return null;
-  }
-
-  function furnitureSupportProblem(before, ids){
-    const edited = editedFurniture(furnitureById(before),ids);
-    const editedIds = new Set(edited.map(f => f.id));
-    for (const item of App.store.state.furniture){
-      const mount = item.placement;
-      if (mount?.kind !== 'surface' || !(editedIds.has(item.id) || editedIds.has(mount.hostId))) continue;
-      const host = supportFor(item);
-      if (host && !App.placement.isSupported(item,host)){
-        const name = App.core.furnitureName(item);
-        return App.core.tr(`「${name}」的底面会超出台面，请调整位置或尺寸`, `"${name}" would extend past its support surface. Adjust its position or size.`);
-      }
-    }
-    return null;
-  }
-
-  function furnitureConflictMessage(other){
-    if (!other) return App.core.tr('附近没有足够的摆放空间', 'No nearby space for this item');
-    const name = App.core.furnitureName(other);
-    return App.core.tr(`这里会与「${name}」发生碰撞，请换个位置或调整尺寸`, `This would collide with "${name}". Change its position or size.`);
-  }
-
-  function reportFurnitureConflict(other){ App.core.toast(furnitureConflictMessage(other)); }
-
-  function validateFurnitureEdit(before,ids){
-    App.placement.resolveAll();
-    const problem = furnitureSupportProblem(before,ids);
-    if (problem) throw new Error(problem);
-    const other = furnitureConflict(before,ids);
-    if (other) throw new Error(furnitureConflictMessage(other));
-  }
-
-  function applyFurnitureEdit(ids,edit){
-    const before = App.store.snap();
-    try {
-      edit();
-      validateFurnitureEdit(before,ids);
-    } catch (error){
-      const snapshot = JSON.parse(before);
-      App.store.state.furniture = snapshot.state.furniture;
-      if (snapshot.plan.wallMountIds) App.store.PLAN.wallMountIds = snapshot.plan.wallMountIds;
-      else delete App.store.PLAN.wallMountIds;
-      App.draw2d.renderAll();
-      App.core.toast(error.message);
-      return false;
-    }
-    App.store.commit(before);
-    App.draw2d.renderAll();
-    return true;
-  }
-
-  function findFreeFloorPose(f,room){
-    const start = {cx:f.cx,cy:f.cy};
-    const region = room || App.store.ROOMS.find(r => !r.bay && App.assistant.pointInPoly(start.cx,start.cy,r.poly));
-    const rooms = region ? [region] : App.store.ROOMS;
-    const trySpot = (cx,cy) => {
-      const candidate = {...f,cx,cy};
-      pushOut(candidate);
-      if (!insideFloor(candidate,rooms)) return false;
-      const {wall,items} = layoutCollisions(candidate);
-      if (wall || items.length) return false;
-      f.cx = candidate.cx;
-      f.cy = candidate.cy;
-      return true;
-    };
-    if (trySpot(start.cx,start.cy)) return true;
-    const spots = [];
-    // Search in increasing distance from the requested pose and keep the item in this room.
-    const step = Math.max(50,Math.min(250,Math.round(Math.min(f.w,f.d)/2)));
-    const reach = Math.min(4000, Math.max(1200, f.w, f.d));
-    const cells = Math.ceil(reach/step);
-    for (let i=-cells; i<=cells; i++){
-      for (let j=-cells; j<=cells; j++){
-        spots.push([i*step,j*step,i*i+j*j]);
-      }
-    }
-    spots.sort((a,b) => a[2]-b[2]);
-    return spots.some(([dx,dy]) => trySpot(start.cx+dx,start.cy+dy));
   }
 
   function furnitureWarnings(f){
@@ -445,21 +313,7 @@
     } else {
       pushOut(f);
     }
-    const firstPosition = [f.cx,f.cy];
-    if (mounted(f) && automatic) separateRepeatedPlacement(f,room);
-    else if (!surface?.host && solidLayoutItem(f) && automatic){
-      if (!findFreeFloorPose(f,room)){
-        reportFurnitureConflict(layoutCollisions(f).items[0]);
-        return null;
-      }
-    } else {
-      const other = App.store.state.furniture.find(item => furniturePairCollides(f,item));
-      if (other){
-        reportFurnitureConflict(other);
-        return null;
-      }
-    }
-    const moved = f.cx !== firstPosition[0] || f.cy !== firstPosition[1];
+    const moved = automatic && !surface?.host && separateRepeatedPlacement(f, room);
     App.store.ui.sel = {kind:'furn', id:f.id};
     const {type, w, d} = f;
     App.store.mutate(() => type === 'rug' ? App.store.state.furniture.unshift(f) : App.store.state.furniture.push(f));
@@ -604,36 +458,6 @@
     const [a, b] = [...touches.values()];
     return {d:Math.max(1, Math.hypot(b.x-a.x, b.y-a.y)), c:svgXY((a.x+b.x)/2, (a.y+b.y)/2)};
   }
-  function previewFurnitureEdit(d,ids,edit){
-    const state = App.store.state, saved = state.furniture;
-    const previous = d.preview || saved;
-    const furniture = previous.map(f => f.placement ? {...f,placement:{...f.placement}} : {...f});
-    state.furniture = furniture;
-    try {
-      edit();
-      validateFurnitureEdit(previous,ids);
-      d.preview = furniture;
-      d.moved = true;
-      d.problem = null;
-      App.draw2d.renderFurn();
-      App.draw2d.renderSel();
-    } catch (error){
-      d.problem = error.message;
-    } finally {
-      state.furniture = saved;
-    }
-  }
-  function finishFurnitureDrag(d,cancel){
-    const accepted = !cancel && d.revision===App.store.revision;
-    if (accepted && d.preview){
-      App.store.state.furniture = d.preview;
-      if (App.store.snap() !== d.before) App.store.commit(d.before);
-    }
-    App.draw2d.renderAll();
-    if (!accepted) return;
-    if (d.problem) App.core.toast(d.problem);
-    else if (d.moved && d.id) reportPlacement(App.store.getF(d.id));
-  }
   // 结束当前拖动：移动过的家具记入撤销栈
   function endDrag(cancel){
     const d = drag; drag = null; App.core.svg.classList.remove('panning');
@@ -654,8 +478,10 @@
       return;
     }
     if (d.kind === 'groupMove'){
-      if (d.moved || d.problem) finishFurnitureDrag(d,cancel);
+      if (d.moved && cancel) App.store.state.furniture = d.original;
+      else if (d.moved) App.store.commit(d.before);
       else if (!cancel) toggleGroupedItem(d.tapId);
+      App.draw2d.renderAll();
       return;
     }
     if (d.kind === 'pan'){
@@ -671,12 +497,8 @@
       if(item)Object.assign(item,d.original);
       App.draw2d.renderAll();return;
     }
-    if (!cancel && !d.moved && !d.problem && d.tapId && d.tapId!==d.id){
+    if (!cancel && !d.moved && d.tapId && d.tapId!==d.id){
       select({kind:'furn',id:d.tapId});
-      return;
-    }
-    if (d.revision !== undefined){
-      if (d.moved || d.problem) finishFurnitureDrag(d,cancel);
       return;
     }
     if (d.moved){
@@ -695,7 +517,7 @@
       touches.set(e.pointerId, {x:e.clientX, y:e.clientY});
       App.core.svg.setPointerCapture(e.pointerId);
       if (touches.size >= 2){                    // 第二根手指落下：取消单指操作，进入双指缩放 / 平移
-        endDrag(!!drag?.original || drag?.revision!==undefined || ['measure','pan','dimension','ceiling','mep'].includes(drag?.kind));
+        endDrag(!!drag?.original || ['measure','pan','dimension','ceiling','mep'].includes(drag?.kind));
         const {d, c} = pinchInfo();
         pinch = {d, c, s:App.store.view.s, px:App.store.view.x0 + c[0]/App.store.view.s, py:App.store.view.y0 + c[1]/App.store.view.s};
         return;
@@ -758,7 +580,7 @@
       } else if (e.shiftKey || !groupedItems().some(member => member.id === id)){
         toggleGroupedItem(id);
       } else {
-        drag = {kind:'groupMove',tapId:id,origins:groupOrigins(),revision:App.store.revision,
+        drag = {kind:'groupMove',tapId:id,origins:groupOrigins(),original:App.core.deepCopy(App.store.state.furniture),
           start:p,sx:e.clientX,sy:e.clientY,before:App.store.snap(),moved:false};
         App.core.svg.setPointerCapture(e.pointerId);
       }
@@ -786,7 +608,6 @@
     if(drag?.id){
       const f=App.store.getF(drag.id);
       if(mounted(f))drag.original={...f,ceiling:{...f.ceiling}};
-      else drag.revision=App.store.revision;
     }
     App.core.svg.setPointerCapture(e.pointerId);
   });
@@ -810,7 +631,6 @@
       return;
     }
     const far = Math.hypot(e.clientX-drag.sx, e.clientY-drag.sy) >= App.core.TAP;
-    if (drag.revision !== undefined && drag.revision !== App.store.revision){ endDrag(true); return; }
     if (drag.kind === 'ceiling'){ App.ceilingEditor.movePointer(drag,e,p,far); return; }
     if (drag.kind === 'mep'){ App.mepEditor.movePointer(drag,p,far); return; }
     if (drag.kind === 'measure'){
@@ -821,8 +641,9 @@
       if (!drag.moved && !far) return;
       const dx = Math.round((p.x-drag.start.x)/10)*10, dy = Math.round((p.y-drag.start.y)/10)*10;
       if (drag.kind === 'groupMove'){
-        previewFurnitureEdit(drag,drag.origins.map(item => item.id),() => moveGroupFrom(drag.origins,dx,dy));
-        return;
+        moveGroupFrom(drag.origins,dx,dy);
+        App.draw2d.renderFurn();
+        App.draw2d.renderSel();
       } else if (App.store.state.measures[drag.index]){
         const next = measurePoints(drag.original,dx,dy,drag.end);
         if (Math.hypot(next.a.x-next.b.x,next.a.y-next.b.y) < 1) return;
@@ -877,13 +698,12 @@
       if(!placed)return;
       Object.assign(target,placed);
     } else {
-      previewFurnitureEdit(drag,[target.id],() => {
-        const candidate = App.store.getF(target.id);
-        if (drag.kind === 'size') { candidate.w = f.w; candidate.d = f.d; }
-        if (drag.kind === 'rot') App.placement.rotate(candidate,f.rot);
-        else App.placement.move(candidate,f.cx,f.cy);
-      });
-      return;
+      try {
+        if (drag.kind === 'size') { target.w = f.w; target.d = f.d; }
+        if (drag.kind === 'rot') App.placement.rotate(target,f.rot);
+        else App.placement.move(target,f.cx,f.cy);
+        App.placement.resolveAll();
+      } catch (error){ if (!drag.error) App.core.toast(error.message); drag.error = true; return; }
     }
     drag.moved = true;
     App.draw2d.renderFurn(); App.draw2d.renderSel();
@@ -1332,6 +1152,5 @@
     select, updateFurniture, rotateSel, deleteSel, duplicateSel, pushOut, furnitureWarnings, toggleWall, setTool, syncModeHint, applyView,
     fitView, zoomCenter, setRatio, snapMove, snapPoint, buildLib, openCeilingLibrary, placeLibraryAsset, mountCeilingModel, planPointAt,
     groupedItems, groupableItem, layoutSelect, layoutCollisions, multiActive, setMultiSelect, syncMultiSelect, toggleGroupedItem, nudgeGroup, updateMeasure,
-    furniturePairCollides, furnitureConflict, furnitureSupportProblem, reportFurnitureConflict, applyFurnitureEdit,
   });
 })();
