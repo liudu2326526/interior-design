@@ -266,6 +266,24 @@
         offer('curtain-1600','curtain','窗帘盒','Curtain pocket',1600,180,'#d8d7c9'),
       ]),
     ]),
+    // 软装：参数化内置模型。窗帘按所挂窗洞计算宽高，挂画、壁灯挂墙，台灯可放在台面上。
+    category('softdecor','软装','Soft furnishings',[
+      group('drapes','窗帘','Curtains',[
+        offer('drape-double','drape','窗帘（布帘＋纱帘）','Curtains (drape and sheer)',1800,180,'#b59a7c',{layer:'double'}),
+        offer('drape-blackout','drape','遮光布帘','Blackout drape',1800,160,'#8d7a68',{layer:'blackout'}),
+        offer('drape-sheer','drape','纱帘','Sheer curtain',1800,120,'#f2ebe0',{layer:'sheer'}),
+      ]),
+      group('wall-decor','挂画与壁灯','Wall art & sconces',[
+        offer('wallart-900','wallart','横幅挂画','Landscape wall art',900,30,'#3a2c23'),
+        offer('wallart-600','wallart','竖幅挂画','Portrait wall art',600,30,'#3a2c23',{bodyHeight:800,heightSource:'spec'}),
+        offer('wallart-1600','wallart','大幅挂画','Large wall art',1600,35,'#3a2c23',{bodyHeight:800,heightSource:'spec'}),
+        offer('walllamp-200','walllamp','壁灯','Wall sconce',200,150,'#b28d55'),
+      ]),
+      group('table-lamps','台灯','Table lamps',[
+        offer('tablelamp-350','tablelamp','台灯','Table lamp',350,350,'#efe8dc'),
+        offer('tablelamp-260','tablelamp','小台灯','Small table lamp',260,260,'#9b7951',{bodyHeight:420,heightSource:'spec'}),
+      ]),
+    ]),
     category('study','书房 · 休闲','Study & leisure',[
       group('desks','书桌','Desks',[
         existing('书桌','desk-1200','Desk'),
@@ -310,7 +328,9 @@
     ]),
   ];
   const LIB = FURNITURE_CATALOG.map(({name,groups}) => ({cat:name,items:groups.flatMap(({items}) => items)}));
-  const typeColor = t => { for (const c of legacyLibrary) for (const i of c.items) if (i[0]===t) return i[4]; return '#eee'; };
+  // 软装类型不在旧家具库里，缺省颜色取新目录的第一项。
+  const decorColors = {drape:'#b59a7c', wallart:'#3a2c23', walllamp:'#b28d55', tablelamp:'#efe8dc'};
+  const typeColor = t => { for (const c of legacyLibrary) for (const i of c.items) if (i[0]===t) return i[4]; return decorColors[t] || '#eee'; };
   const types = Object.freeze([...new Set(['component', ...LIB.flatMap(category => category.items.map(item => item[0]))])]);
   const typeNames = Object.freeze({
     component:'自定义构件',
@@ -323,6 +343,7 @@
     dishwasher:'洗碗机', ovencol:'蒸烤箱高柜', downlight:'筒灯', spot:'射灯', pendant:'吊灯', linear:'线形灯',
     track:'轨道灯', ceilingac:'嵌入式空调', ductac:'风管机', vent:'风口', access:'检修口', curtain:'窗帘轨道',
     desk:'书桌', officechair:'办公椅', bookshelf:'书架', piano:'钢琴', treadmill:'跑步机', shoecab:'鞋柜与玄关柜',
+    drape:'窗帘', wallart:'挂画', walllamp:'壁灯', tablelamp:'台灯',
   });
   const ceilingTypes = Object.freeze(FURNITURE_CATALOG.find(category => category.id === 'ceiling')
     .groups.flatMap(group => group.items.map(([type]) => type)));
@@ -335,6 +356,13 @@
     toilet: ['坐便器', '座厕'],
     washer: ['洗衣设备'],
     wardrobe: ['衣橱'],
+    // 图纸上单写「窗帘」的多是窗顶的帘线或窗帘盒（识别不会把窗帘绑定到窗），裸词「窗帘」归顶装窗帘盒；
+    // 布艺窗帘用「窗帘布」「布帘」「纱帘」等词查询。
+    curtain: ['窗帘', '窗帘轨道', '窗帘轨', '窗帘箱', 'curtain track'],
+    drape: ['窗帘布', '布帘', '纱帘', '遮光帘', '布艺窗帘', 'curtains', 'drapes'],
+    wallart: ['装饰画', '画', '画框', '挂画', 'painting', 'artwork'],
+    walllamp: ['墙灯', '床头壁灯', 'sconce'],
+    tablelamp: ['床头灯', '桌灯', 'desk lamp'],
   };
   const normalize = value => value.normalize('NFKC').trim().toLowerCase();
   const searchEntries = FURNITURE_CATALOG.flatMap(category => category.groups.flatMap(group =>

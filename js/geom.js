@@ -203,6 +203,9 @@
         item.bodyHeight = App.furnitureHeight.normalize(f).bodyHeight ?? model.h;
       }
     } else Object.assign(item, App.furnitureHeight.normalize(f));
+    // 落地灯、台灯、壁灯的亮度与色温（吊顶灯具仍在 ceiling 里）。
+    const light = App.lampModel?.isLightType(type) && App.lampModel.normalizeLight(f.light);
+    if (light) item.light = light;
     if (type === 'cornersofa' && ['left', 'right'].includes(f.handedness)) item.handedness = f.handedness;
     if (tableTopType(type)){
       if (tableTopShapes.includes(f.topShape)) item.topShape = f.topShape;
@@ -290,6 +293,61 @@
   const ln = (x1,y1,x2,y2,ex='') => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" ${ST} ${ex}/>`;
   const pa = (d,f='none',ex='') => `<path d="${d}" fill="${f}" ${ST} ${ex}/>`;
   const DASH = 'stroke-dasharray="4 3"';
+
+  // 折线上按弧长取点和室内侧法线（窗帘平面图例与三维共用同一局部坐标：+y 指向室内）。
+  function pathSampler(points){
+    const segments = [];
+    let length = 0;
+    for (let i = 1; i < points.length; i++){
+      const [x, y] = points[i - 1], dx = points[i][0] - x, dy = points[i][1] - y, len = Math.hypot(dx, dy);
+      if (len < 1e-6) continue;
+      segments.push({x, y, ux:dx / len, uy:dy / len, len, start:length});
+      length += len;
+    }
+    // 局部 +y 为室内：轨道总体沿 +x 时取 (−uy,ux)，沿 −x 时取反，弧线两端也保持同一侧。
+    const flip = points.length > 1 && points.at(-1)[0] < points[0][0] ? -1 : 1;
+    const at = distance => {
+      const s = segments.find(item => item.start + item.len >= distance - 1e-9) || segments.at(-1);
+      const t = Math.max(0, Math.min(s.len, distance - s.start));
+      return {x:s.x + s.ux * t, y:s.y + s.uy * t, nx:-s.uy * flip, ny:s.ux * flip};
+    };
+    return segments.length ? {length, at} : null;
+  }
+  function drapeTrack(f, w){
+    const frame = f?.placement?.kind === 'window' && App.placement?.drapeFrame?.(f);
+    return frame?.points?.length >= 2 ? frame.points : [[-w / 2, 0], [w / 2, 0]];
+  }
+  function drapeSVG(w, d, c, f){
+    const track = pathSampler(drapeTrack(f, w));
+    if (!track) return rc(-w / 2, -d / 2, w, d, c);
+    const half = track.length / 2;
+    const line = points => points.map(([x, y], i) => (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1)).join('');
+    const wave = (from, to, offset, amp, pitch) => {
+      const points = [], n = Math.max(2, Math.round((to - from) / (pitch / 2)));
+      for (let i = 0; i <= n; i++){
+        const p = track.at(from + (to - from) * i / n), k = offset + (i % 2 ? amp : -amp);
+        points.push([p.x + p.nx * k, p.y + p.ny * k]);
+      }
+      return line(points);
+    };
+    const railCount = Math.max(2, Math.ceil(track.length / 200) + 1);
+    const rail = Array.from({length:railCount}, (_, i) => {
+      const p = track.at(track.length * i / (railCount - 1)); return [p.x, p.y];
+    });
+    let svg = `<path d="${line(rail)}" fill="none" stroke="transparent" stroke-width="${Math.max(d, 120)}" pointer-events="stroke"/>`;
+    svg += pa(line(rail), 'none', 'stroke-opacity=".55"');
+    const layers = App.furnitureHeight.drapeLayers(f?.type === 'drape' ? f : {layer:'double'});
+    for (const {name, open} of layers){
+      const offset = layers.length > 1 ? (name === 'sheer' ? -d * .25 : d * .22) : 0;
+      const stack = half * (.15 + .85 * (1 - open));
+      const sheer = name === 'sheer', amp = sheer ? Math.min(14, d * .12) : Math.min(28, d * .2);
+      const colour = sheer ? '#9aa9ae' : shade(c, .8), extra = `stroke="${colour}" stroke-width="${sheer ? 1 : 1.6}" vector-effect="non-scaling-stroke"${sheer ? ' stroke-dasharray="3 2"' : ''}`;
+      for (const [from, to] of [[0, stack], [track.length - stack, track.length]]){
+        svg += `<path data-drape-layer="${name}" d="${wave(from, to, offset, amp, sheer ? 90 : 120)}" fill="none" ${extra}/>`;
+      }
+    }
+    return svg;
+  }
 
   function winderSVG(part, w, d, color){
     const pivot = [part.pivot[0] * w, part.pivot[1] * d];
@@ -430,6 +488,18 @@
       case 'beanbag': return ec(0,0,w/2,d/2,c) + ec(-w*.04,-d*.06,w*.3,d*.28,shade(c,1.12),'opacity=".9"');
       case 'sidetable': return details.topShape === 'rect' ? rc(x,y,w,d,c,'rx="18"')
         : ec(0,0,w/2,d/2,c) + (details.topShape ? '' : ec(0,0,w*.12,d*.12,'none','opacity=".5"'));
+      case 'drape': return drapeSVG(w, d, c, details);
+      case 'wallart': {
+        const inset = Math.min(w * .08, 60);
+        return rc(x, y, w, d, shade(c, .9)) + ln(x + inset, y + d, x + w - inset, y + d, 'stroke-width="2.2" stroke-opacity=".75"');
+      }
+      case 'walllamp': {
+        const r = Math.min(w / 2, d);
+        return rc(-w * .3, y, w * .6, Math.min(30, d * .25), shade(c, .85)) +
+          pa(`M${-r} ${y}A${r} ${r} 0 0 0 ${r} ${y}Z`, '#f6e7c8') + `<circle cx="0" cy="${y + r * .45}" r="${r * .18}" fill="#fff4d6" ${ST}/>`;
+      }
+      case 'tablelamp':
+        return `<circle r="${m * .48}" fill="#efe3c8" ${ST}/><circle r="${m * .3}" fill="#f9efd6" ${ST}/><circle r="${m * .1}" fill="${c}" ${ST}/>`;
       case 'floorlamp': {
         const shadePanels=Array.from({length:12},(_,i)=>{
           const fill=['#f4ead5','#eee1c7','#e5d5b8','#eddfc4'][i%4];
@@ -483,7 +553,7 @@
   Object.assign(App.geom, {
     normRect, normPoint, normPoly, polyCenter, arcGeometry, curvePoint, curveFraction, closestCurvePoint,
     curveDistance, curveBounds, curveOutline, curvedSpan, arcFields, isCurvedSpan, roomCurves,
-    roomOutline, patURL, LIB, FURNITURE_CATALOG, catalogItemDetails, placeCatalogItem,
+    roomOutline, patURL, LIB, FURNITURE_CATALOG, catalogItemDetails, placeCatalogItem, pathSampler,
     drawingItemTypes, componentCount, isStructuralFurniture, uid, F, normalizeComponentParts,
     tableTopType, tableTopShape, tableHeight, sofaCushions, sinkBasins, vanityBasins, roundTablePlaces,
     normalizeFurn, roomArea, roomPerimeter, bbox, aabb, fmt,

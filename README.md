@@ -131,3 +131,7 @@ tests/                零依赖自测：run.mjs 启服务 + headless Chrome，se
   ```bash
   node tests/run.mjs
   ```
+
+  浏览器窗口固定为 1440×1000（iframe 1120 px，宽屏桌面布局），Mac 与 Linux 跑同一种布局；单条检查超过 90 秒记为失败并继续。
+  `STUDIO_TEST_SUITE=duplex,finePreview` 只跑这些前缀的浏览器检查（跳过单元测试）。大户型性能检查（125-C 2×2 拼接，可两层）
+  不在默认全集里，需要 `STUDIO_TEST_SUITE=perf node tests/run.mjs`，数字写在检查详情中，建议在真实显卡上运行。

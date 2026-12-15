@@ -34,10 +34,10 @@
         target: () => '#viewSeg',
         title: tr('切换到 3D 看空间', 'See the space in 3D'),
         body: touch
-          ? tr('点「3D」查看全屋。单指转动视角，双指缩放。点「漫游」走进房间，点「2D」继续编辑平面图。',
-               'Tap 3D to see the home. Drag with one finger to orbit, pinch to zoom, or use Walk to look around inside. Tap 2D to resume editing.')
-          : tr('点「3D」切换视图。鸟瞰能看全屋，漫游能从室内看。点「2D」回到平面图继续编辑。',
-               'Click 3D to switch views. Orbit shows the whole home, and Walk lets you explore from inside. Click 2D to keep editing the plan.'),
+          ? tr('点「3D」查看全屋。单指转动视角，双指缩放。点「漫游」走进房间，点「精细预览」看光影和材质纹理，点「2D」继续编辑平面图。',
+               'Tap 3D to see the home. Drag with one finger to orbit, pinch to zoom, or use Walk to look around inside. Fine preview shows lighting and material textures. Tap 2D to resume editing.')
+          : tr('点「3D」切换视图。鸟瞰能看全屋，漫游能从室内看，「精细预览」显示光影和材质纹理。点「2D」回到平面图继续编辑。',
+               'Click 3D to switch views. Orbit shows the whole home, Walk lets you explore from inside, and Fine preview shows lighting and material textures. Click 2D to keep editing the plan.'),
       },
       {
         target: () => compact() ? '#toolbarMore' : '#toolbarOptions > .menu summary',

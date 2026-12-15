@@ -9,8 +9,18 @@
     stove:34, ksink:20, fridge:1800, cabinet:850, toilet:790, vanity:480,
     shower:2000, bathtub:560, washer:850, dryer:850, aircon:1800, acwall:300,
     dishwasher:840, ovencol:2100, purifier:720, officechair:1320, piano:1280, treadmill:1310,
+    drape:2500, wallart:600, walllamp:300, tablelamp:550,
   };
-  const bottomOffsets = {baycushion:450, shoecab:160, vanity:330, stove:862, ksink:862, acwall:2200};
+  const bottomOffsets = {baycushion:450, shoecab:160, vanity:330, stove:862, ksink:862, acwall:2200,
+    drape:15, wallart:1150, walllamp:1550};
+  // 软装：可挂墙的类型、默认中心高度（mm），以及窗帘层次与遮光系数。
+  const WALL_TYPES = new Set(['tv','wallart','walllamp']);
+  const wallCenters = {tv:1200, wallart:1450, walllamp:1700};
+  const DRAPE_LAYERS = ['blackout','sheer','double'];
+  const drapeDefaults = {open:.85, overhang:150, drop:'floor', layer:'double'};
+  const layerOpacity = {blackout:.95, sheer:.45};
+  // 窗帘不参与家具重叠提示：挂在墙面或窗前，与地面家具上下错开。
+  const decorTypes = new Set(['drape','wallart','walllamp']);
   const maxHeight = 30000;
   const standHeight = 60;
   const sources = new Set(['drawing','ai','spec','user']);
@@ -118,6 +128,14 @@
   }
 
   function normalizePlacement(raw){
+    if (record(raw) && raw.kind === 'window'){
+      const {windowId,open,overhang,drop} = raw;
+      if (typeof windowId !== 'string' || !/^(?:win|slide)(?:0|[1-9]\d{0,4})$/.test(windowId)) return null;   // 窗 winN 或推拉门 slideN
+      return {kind:'window',windowId,
+        open:inRange(open,0,1) ? open : drapeDefaults.open,
+        overhang:inRange(overhang,0,600) ? overhang : drapeDefaults.overhang,
+        drop:['floor','sill'].includes(drop) ? drop : drapeDefaults.drop};
+    }
     if (!record(raw) || !safeId(raw.hostId)) return null;
     const {kind,hostId} = raw;
     if (kind === 'wall'){
@@ -154,8 +172,11 @@
     }
     if (raw.type === 'tvstand' && raw.cabinetOnly === true) fields.cabinetOnly = true;
     const placement = normalizePlacement(raw.placement);
-    if (placement && (placement.kind !== 'wall' || raw.type === 'tv')) fields.placement = placement;
+    const allowed = placement && (placement.kind === 'wall' ? WALL_TYPES.has(raw.type) :
+      placement.kind === 'window' ? raw.type === 'drape' : true);
+    if (allowed) fields.placement = placement;
     else if (raw.placementLost === true) fields.placementLost = true;
+    if (raw.type === 'drape' && DRAPE_LAYERS.includes(raw.layer)) fields.layer = raw.layer;
     return fields;
   }
 
@@ -180,7 +201,20 @@
     return seen.size ? ids : undefined;
   }
 
-  const api = {defaults, normalize, clearInstallation, normalizePlacement, normalizeWallIds, safeId, standHeight, standFootprint, migrateLegacyTVStands};
+  // 各层帘片及其开合度。双层时布帘按 open 收拢，纱帘白天常拉上：取 open×0.4，全开时一起收起。
+  function drapeLayers(f){
+    const open = inRange(f?.placement?.open,0,1) ? f.placement.open : drapeDefaults.open;
+    const layer = DRAPE_LAYERS.includes(f?.layer) ? f.layer : drapeDefaults.layer;
+    if (layer !== 'double') return [{name:layer,open}];
+    return [{name:'sheer',open:open >= 1 ? 1 : open*.4},{name:'blackout',open}];
+  }
+  // 窗帘对窗洞补光的保留系数：1 为不遮挡。每层按 (1−开合度)×遮光系数遮挡，双层相乘。
+  function drapeCover(f){
+    if (f?.type !== 'drape' || f.placement?.kind !== 'window' || f.placementLost) return 1;
+    return drapeLayers(f).reduce((keep,{name,open}) => keep*(1-layerOpacity[name]*(1-open)),1);
+  }
+
+  const api = {defaults, normalize, drapeCover, drapeLayers, WALL_TYPES, wallCenters, decorTypes, DRAPE_LAYERS, drapeDefaults, clearInstallation, normalizePlacement, normalizeWallIds, safeId, standHeight, standFootprint, migrateLegacyTVStands};
   globalThis.InteriorFurnitureHeight = api;
   if (globalThis.App) globalThis.App.furnitureHeight = api;
 })();

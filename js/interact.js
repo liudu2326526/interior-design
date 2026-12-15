@@ -11,7 +11,7 @@
   const multiButton = App.core.$('#multiSelectLayout');
   let multiScene = null;
   const multiActive = () => layoutSelect() && multiScene !== null && multiScene === App.projects.activeSceneKey;
-  const groupableItem = item => Boolean(item && !mounted(item) && item.placement?.kind !== 'wall' && !App.geom.isStructuralFurniture(item));
+  const groupableItem = item => Boolean(item && !mounted(item) && item.placement?.kind !== 'wall' && item.placement?.kind !== 'window' && !App.geom.isStructuralFurniture(item));
   const groupedItems = () => App.store.ui.sel?.kind === 'furnGroup'
     ? App.store.ui.sel.ids.map(App.store.getF).filter(groupableItem) : [];
 
@@ -152,7 +152,11 @@
       try { App.placement.onSurface(copy,host); }
       catch (error){ App.core.toast(error.message); return; }
     }
-    App.store.ui.sel = {kind:'furn', id:copy.id}; App.store.mutate(() => App.store.state.furniture.push(copy));
+    App.store.ui.sel = {kind:'furn', id:copy.id};
+    App.store.mutate(() => {
+      App.store.state.furniture.push(copy);
+      App.appearanceModel.copyFurniture(App.store.state, f.id, copy.id);
+    });
     if(mounted(copy))select({kind:'furn',id:copy.id});
     reportPlacement(copy);
   }
@@ -215,7 +219,8 @@
     return collisionWalls;
   }
 
-  const coverings = new Set(['rug','baycushion']);
+  // 地毯、飘窗垫贴地，窗帘、挂画、壁灯挂在窗前或墙上，都不参与重叠提示。
+  const coverings = new Set(['rug','baycushion',...App.furnitureHeight.decorTypes]);
   const seating = new Set(['chair','diningchair','officechair','stool','barstool']);
   const tables = new Set(['table','roundtable','desk','island']);
   const solidLayoutItem = f => Boolean(f && !mounted(f) && !coverings.has(f.type) && !App.geom.isStructuralFurniture(f));
@@ -310,10 +315,10 @@
     } else if (surface?.host){
       try { App.placement.onSurface(f,surface.host,surface.centered ? undefined : [x,y]); }
       catch (error){ App.core.toast(error.message); return null; }
-    } else {
+    } else if (!App.placement.autoMount(f)){
       pushOut(f);
     }
-    const moved = automatic && !surface?.host && separateRepeatedPlacement(f, room);
+    const moved = automatic && !surface?.host && !f.placement && separateRepeatedPlacement(f, room);
     App.store.ui.sel = {kind:'furn', id:f.id};
     const {type, w, d} = f;
     App.store.mutate(() => type === 'rug' ? App.store.state.furniture.unshift(f) : App.store.state.furniture.push(f));

@@ -289,6 +289,7 @@
   function resetChatHistory(){
     cancelCeilingReply?.();
     cancelMepReply?.();
+    cancelAppearanceReply?.();
     for (const {attachmentUrls} of chatState.msgs) for (const url of attachmentUrls || []) URL.revokeObjectURL(url);
     chatState.msgs.length = 0;
     chatEls.msgs.replaceChildren();
@@ -360,7 +361,8 @@
   }
 
   function editableChatState(){
-    const {renders, walk, ...editable} = App.io.studio.getState();
+    // 机位与路线不交给 AI 编辑，只占上下文。
+    const {renders, walk, cameras, ...editable} = App.io.studio.getState();
     return {...editable,ceiling:App.ceilingFurniture.project(editable.ceiling,editable.furniture)};
   }
 
@@ -393,8 +395,21 @@
       }
     }
     const mode = App.mepEditor?.active?.() ? 'mep' : App.io.studio.is3D() ? '3d' : App.ceilingEditor?.active() ? 'ceiling' : '2d';
-    const context = {mode, selection:sel.kind ? sel : null, ceilingSelection:ceiling || null, plan, state, view, revision};
+    const context = {mode, selection:sel.kind ? sel : null, ceilingSelection:ceiling || null, plan, state, view, revision,
+      appearance:appearanceChatContext(state), ...(App.decorPlacement ? {decor:App.decorPlacement.context(App.store.state)} : {})};
     return [context, images];
+  }
+
+  // 材质目录摘要和每件家具可换的部位，让助手只用目录里适用的饰面试搭。
+  function appearanceChatContext(state){
+    const model = App.appearanceModel, catalog = App.appearanceCatalog;
+    const current = state.appearance?.furnitureSlots || {};
+    return {
+      catalog:catalog.list().map(({id, name, kind, surfaces, tints, floorMat, price}) =>
+        ({id, name, kind, surfaces, tints, ...(floorMat ? {floorMat} : {}), price})),
+      furniture:state.furniture.filter(f => model.slotsFor(f.type).length).map(f =>
+        ({id:f.id, slots:model.slotsFor(f.type), ...(current[f.id] ? {current:current[f.id]} : {})})),
+    };
   }
 
   async function chatFurniture(raw, bubble, sceneKey){
@@ -457,6 +472,7 @@
 
   let cancelCeilingReply = null;
   let cancelMepReply = null;
+  let cancelAppearanceReply = null;
 
   const chatSceneChanged = context =>
     JSON.stringify(context.plan) !== JSON.stringify(App.io.studio.getPlan()) ||
@@ -578,12 +594,16 @@
         const host=names.get(op.hostId) || context.plan.rooms.find(r=>r.id===op.hostId)?.name || op.hostId;
         const old=context.state.furniture.find(f=>f.id===op.id)?.placement;
         const previous=old ? tr('（更换当前安装面）',' (replaces current mount)') : '';
-        line.textContent=op.mode==='wall' ? tr(name+' 挂到墙 '+host+'，屏幕中心 '+(op.centerHeight??1200)+' mm',name+' on wall '+host+', centre '+(op.centerHeight??1200)+' mm') :
+        const opening=op.windowId ? App.placement?.openingName?.(op.windowId) ?? op.windowId : null;
+        line.textContent=op.mode==='window' ? tr(name+' 挂到'+(opening || '最近的窗或推拉门')+'，宽高按洞口计算（估算）',
+            name+' at '+(opening ? opening.toLowerCase() : 'the nearest window or sliding door')+', sized from the opening (estimated)') :
+          op.mode==='wall' ? tr(name+' 挂到墙 '+host+'，屏幕中心 '+(op.centerHeight??1200)+' mm',name+' on wall '+host+', centre '+(op.centerHeight??1200)+' mm') :
           op.mode==='surface' ? tr(name+' 放到「'+host+'」表面',name+' on '+host) : tr(name+' 底部离地 '+op.baseElevation+' mm',name+' base '+op.baseElevation+' mm');
         line.textContent+=previous;
       } else if (op.op==='editScene'){
         line.textContent=op.changes.map(c=>c.path.slice(1).join('.')+' → '+(c.action==='remove' ? tr('移除','Remove') : JSON.stringify(c.value))).join(' · ');
-      } else line.textContent=(op.op==='addFurniture' ? tr('添加','Add') : op.op)+' '+name;
+      } else if (op.op==='addDecor') line.textContent=tr('新增软装 ','Add decor ')+(op.name || App.decorPlacement?.kindName(op.kind) || op.kind);
+      else line.textContent=(op.op==='addFurniture' ? tr('添加','Add') : op.op)+' '+name;
       summary.append(line);
     }
     const apply=document.createElement('button'), cancel=document.createElement('button');
@@ -609,6 +629,388 @@
       ['windowHeights','sillHeight','placement','baseElevation','bodyHeight'].includes(key)));
   }
 
+  /* AI 试搭：回复只改饰面时逐项列出，勾选项写入 ui.appearancePreview 实时预览（不进撤销），确认后以一条 editScene 应用。 */
+  const isRecord = value => Object.prototype.toString.call(value) === '[object Object]';
+  const appearanceEdit = change => change?.path?.[0] === 'state' && change.path[1] === 'appearance';
+  const roomMatEdit = change => change?.action !== 'remove' && typeof change?.value === 'string' && change.path?.length === 4 &&
+    change.path[0] === 'state' && change.path[1] === 'rooms' && typeof change.path[2] === 'string' && change.path[3] === 'mat';
+  const roomMatChange = (roomId, mat) => ({action:'replace', path:['state', 'rooms', roomId, 'mat'], value:mat});
+
+  // 试搭回复：只含 addDecor 与只改饰面（可附带房间计价材料）的 editScene，且至少有一项饰面或新增软装；否则返回 null。
+  function tryonReply(ops){
+    if (!Array.isArray(ops) || !ops.length || !ops.every(op => op?.op === 'addDecor' ||
+        (op?.op === 'editScene' && Array.isArray(op.changes) && op.changes.length))) return null;
+    const decor = ops.filter(op => op.op === 'addDecor');
+    const changes = ops.filter(op => op.op === 'editScene').flatMap(op => op.changes);
+    if (!changes.every(change => appearanceEdit(change) || roomMatEdit(change))) return null;
+    return decor.length || changes.some(appearanceEdit) ? {changes, decor} : null;
+  }
+  // 每条 editScene 都只改饰面（可附带房间计价材料）时返回合并后的改动，否则返回 null。
+  function appearanceReplyChanges(ops){
+    const reply = tryonReply(ops);
+    return reply && !reply.decor.length ? reply.changes : null;
+  }
+
+  // 在 {appearance, rooms} 草稿上按 editScene 规则执行一项改动，并像 io 一样预置缺失的外观容器。
+  function patchAppearanceDraft(draft, {action, path, value}){
+    const missing = () => new Error(App.core.tr(`目标不存在：${path.join('.')}`, `Missing target: ${path.join('.')}`));
+    if (path[1] === 'appearance' && path.length > 2){
+      let node = draft.appearance ??= {version:1};
+      for (const key of path.slice(2, Math.min(path.length - 1, path[2] === 'roomFloors' ? 3 : 4))){
+        if (!isRecord(node)) break;
+        node = Object.hasOwn(node, key) ? node[key] : (node[key] = {});
+      }
+    }
+    let node = draft;
+    for (const key of path.slice(1, -1)){
+      if (!isRecord(node) || !Object.hasOwn(node, key)) throw missing();
+      node = node[key];
+    }
+    const key = path.at(-1);
+    if (!isRecord(node) || (action !== 'add' && !Object.hasOwn(node, key))) throw missing();
+    if (action === 'remove') delete node[key];
+    else node[key] = structuredClone(value);
+  }
+
+  // 试搭清单的行：每项饰面差异一行。地面行并入同房间的计价材料改动；
+  // 回复没写计价材料而地面贴图带有 floorMat 时自动同步，与属性面板的选法一致。每行单独校验，失效行不可勾选。
+  // decor：App.decorPlacement.resolveBatch 的结果。新增物件各占一行，指向其 ref 的饰面并入该行。
+  function appearanceProposal(plan, state, changes, decor = []){
+    const model = App.appearanceModel, catalog = App.appearanceCatalog, materials = plan.materials;
+    const draftOf = () => ({rooms:structuredClone(state.rooms), ...(state.appearance ? {appearance:structuredClone(state.appearance)} : {})});
+    const decorItems = decor.filter(entry => entry.result).map(entry => entry.result.item);
+    const ctx = {...model.contextFor(plan, state.furniture.concat(decorItems)), previous:state.appearance};
+    // 先逐项严格校验写入的饰面：diffItems 会把格式不对的饰面当成“恢复默认”或直接略过，不能让它混进可勾选的行。
+    const invalid = [];
+    changes = changes.filter(change => {
+      if (!appearanceEdit(change) || change.action === 'remove') return true;
+      try {
+        const draft = draftOf();
+        patchAppearanceDraft(draft, change);
+        model.validate(draft.appearance, ctx, catalog);
+        return true;
+      } catch(e){
+        const [, , group, target, part] = change.path;
+        invalid.push({item:null, target:{kind:{roomFloors:'roomFloor', furnitureSlots:'furnitureSlot', wallFaces:'wallFace'}[group], target,
+          slot:part, side:part}, room:group === 'roomFloors' ? target : null, mat:null, changes:[change], error:e.message});
+        return false;
+      }
+    });
+    const after = draftOf();
+    for (const change of changes) patchAppearanceDraft(after, change);
+    const mats = new Map(Object.keys(after.rooms).filter(id => after.rooms[id]?.mat !== state.rooms[id]?.mat).map(id => [id, after.rooms[id].mat]));
+    const matRow = (roomId, mat, synced) => ({before:state.rooms[roomId]?.mat, after:mat, synced});
+    const rows = model.diffItems(state.appearance, after.appearance).map(item => {
+      const row = {item, changes:model.toSceneChanges([item]), mat:null};
+      if (item.kind !== 'roomFloor') return row;
+      row.room = item.target;
+      const floorMat = item.after && catalog.get(item.after.assetId)?.floorMat;
+      const mat = mats.get(item.target) ?? (floorMat && Object.hasOwn(materials, floorMat) ? floorMat : null);
+      if (mat && mat !== state.rooms[item.target]?.mat){
+        row.mat = matRow(item.target, mat, !mats.has(item.target));
+        row.changes.push(roomMatChange(item.target, mat));
+      }
+      mats.delete(item.target);
+      return row;
+    });
+    for (const [roomId, mat] of mats){
+      const row = {item:null, room:roomId, mat:matRow(roomId, mat, false), changes:[roomMatChange(roomId, mat)]};
+      // 只换计价材料时，与之不符的地面贴图一并移除（提交时也会这样处理），在清单里写明。
+      const finish = state.appearance?.roomFloors?.[roomId], floorMat = finish && catalog.get(finish.assetId)?.floorMat;
+      if (floorMat && floorMat !== mat){
+        row.item = {kind:'roomFloor', target:roomId, before:finish, after:null, path:['state', 'appearance', 'roomFloors', roomId]};
+        row.changes.unshift(...model.toSceneChanges([row.item]));
+        row.clearsFinish = true;
+      }
+      rows.push(row);
+    }
+    for (const row of rows){
+      try {
+        const draft = draftOf();
+        for (const change of row.changes) patchAppearanceDraft(draft, change);
+        model.validate(draft.appearance, ctx, catalog);
+        if (row.mat && !Object.hasOwn(materials, row.mat.after))
+          throw new Error(App.core.tr(`没有地面材料 ${row.mat.after}`, `Unknown floor material ${row.mat.after}`));
+      } catch(e){ row.error = e.message; }
+    }
+    return [...decorRows(decor, [...rows, ...invalid]), ...rows.filter(row => !row.linkedTo), ...invalid.filter(row => !row.linkedTo)];
+  }
+
+  // 新增软装的行：先放物件，再放指向它的饰面；饰面不能脱离物件单独应用。浏览器里再整行试算一次，避免能勾选却提交失败。
+  function decorRows(decor, finishRows){
+    const rows = decor.map(entry => ({decor:entry.result, ref:entry.ref, op:entry.op, item:null, mat:null, room:entry.result?.roomId ?? null,
+      changes:entry.result ? [{action:'add', path:['state', 'furniture', '-'], value:entry.result.item}] : [], linked:[], linkedErrors:[],
+      ...(entry.error ? {error:entry.error} : {})}));
+    const byRef = new Map(rows.map(row => [row.ref, row]));
+    for (const row of finishRows){
+      const target = row.item?.kind === 'furnitureSlot' ? row.item.target : row.target?.kind === 'furnitureSlot' ? row.target.target : null;
+      const owner = target && byRef.get(target);
+      if (!owner) continue;
+      row.linkedTo = owner.ref;
+      if (row.error || !row.item) owner.linkedErrors.push({slot:row.item?.slot ?? row.target?.slot, error:row.error});
+      else { owner.linked.push(row.item); owner.changes.push(...row.changes); }
+    }
+    const prepare = App.io?.studio?.prepareSceneEdit;
+    if (prepare) for (const row of rows){
+      if (row.error) continue;
+      try { prepare(decorSceneChanges([row], ref => ref)); }
+      catch(e){ row.error = e.message; }
+    }
+    return rows;
+  }
+
+  // 所选行组成一条 editScene：挂装标识 → 物件 → 饰面 → 计价材料。idOf 把 new-… 换成真实编号。
+  function decorSceneChanges(rows, idOf){
+    const mounts = {}, objects = [], finishes = [], mats = [], existing = App.store?.PLAN?.wallMountIds || {};
+    for (const row of rows){
+      for (const change of row.changes){
+        if (change.path[1] === 'furniture'){
+          const value = {...change.value, id:idOf(change.value.id)};
+          const mount = row.decor?.wallMount;
+          if (mount && value.placement?.kind === 'wall'){
+            // 墙在此期间已有挂装标识时沿用它。
+            const hostId = existing[mount.key] || mount.id;
+            if (!existing[mount.key]) mounts[mount.key] = hostId;
+            value.placement = {...value.placement, hostId};
+          }
+          objects.push({...change, value});
+        } else if (change.path[1] === 'appearance'){
+          const path = change.path.slice();
+          if (path[2] === 'furnitureSlots' && typeof path[3] === 'string') path[3] = idOf(path[3]);
+          finishes.push({...change, path});
+        } else mats.push(change);
+      }
+    }
+    const fresh = Object.entries(mounts);
+    const mountChange = fresh.length ? [{action:'add', path:['plan', 'wallMountIds'], value:{...existing, ...Object.fromEntries(fresh)}}] : [];
+    return [...mountChange, ...objects, ...finishes, ...mats];
+  }
+
+  // 所选行的预览，结构同 appearance；null 表示预览中移除该绑定。
+  function appearancePreviewOf(rows){
+    const preview = {};
+    for (const item of rows.flatMap(row => [row.item, ...(row.linked || [])])){
+      if (!item) continue;
+      const [, , group, id, slot] = item.path;
+      if (slot === undefined) (preview[group] ??= {})[id] = item.after;
+      else ((preview[group] ??= {})[id] ??= {})[slot] = item.after;
+    }
+    return preview;
+  }
+  // 所选新增物件的预览：{floor, ceiling}，物件编号仍是 new-…；没有时为 null。
+  function decorPreviewOf(rows){
+    const items = rows.filter(row => row.decor && !row.error).map(row => row.decor.item);
+    if (!items.length) return null;
+    const ceiling = item => App.ceilingFurniture?.is ? App.ceilingFurniture.is(item) : item.type === 'pendant';
+    return {floor:items.filter(item => !ceiling(item)), ceiling:items.filter(ceiling)};
+  }
+
+  function tryonStyles(){
+    if (document.getElementById('chatTryonStyles')) return;
+    const style = document.createElement('style');
+    style.id = 'chatTryonStyles';
+    style.textContent = `
+      .chat-tryon{display:grid;gap:5px;margin-top:8px;max-height:340px;overflow:auto}
+      .chat-tryon-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;align-items:start;
+        border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:#fffdf8;cursor:pointer}
+      .chat-tryon-row input{margin:3px 0 0}
+      .chat-tryon-row.is-off{background:#fff;color:var(--muted)}
+      .chat-tryon-row.is-invalid{cursor:default;background:#fbf3f1}
+      .chat-tryon-row.is-new{border-left:3px dashed #b0874f}
+      .chat-tryon-what{font-weight:600;overflow-wrap:anywhere}
+      .chat-tryon-what small{font-weight:400;color:var(--muted)}
+      .chat-tryon-change,.chat-tryon-note{grid-column:2;display:flex;flex-wrap:wrap;align-items:center;gap:3px 5px;font-size:12px}
+      .chat-tryon-note{color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+      .chat-tryon-note.err{color:#8e2f22}
+      .chat-tryon-finish{display:inline-flex;align-items:center;gap:4px;min-width:0}
+      .chat-tryon i{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid #0000002a;flex:none}
+      .chat-tryon + .actions .btn:disabled{opacity:.45;cursor:not-allowed}`;
+    document.head.append(style);
+  }
+
+  const swatchColor = color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : '#d9d4cb';
+  function finishLabel(finish){
+    const {tr, esc} = App.core;
+    if (!finish) return `<span class="chat-tryon-finish">${tr('模型默认', 'Model default')}</span>`;
+    const entry = App.appearanceCatalog.get(finish.assetId);
+    return `<span class="chat-tryon-finish"><i style="background:${swatchColor(finish.tint || entry?.swatch)}"></i><span>${esc(entry ? tr(entry.name, entry.en) : finish.assetId)}</span></span>`;
+  }
+  function matLabel(key){
+    const {name, price, sw} = App.plan.matInfo(key);
+    return `<span class="chat-tryon-finish"><i style="background:${swatchColor(sw)}"></i><span>${App.core.esc(App.core.nm(name))} ¥${price}/m²</span></span>`;
+  }
+  function tryonTarget(row){
+    const {tr} = App.core, item = row.item ?? row.target;
+    if (!item || item.kind === 'roomFloor') return [App.core.roomName(row.room), item ? tr('地面贴图', 'Floor finish') : tr('地面材料', 'Floor material')];
+    if (item.kind === 'furnitureSlot'){
+      const f = App.store.getF(item.target);
+      return [f ? App.core.furnitureName(f) : item.target, f && item.slot ? App.appearanceModel.slotLabel(item.slot, f.type) : tr('材质', 'Finish')];
+    }
+    // 墙面以朝向的房间称呼，墙段编号和左右侧只作补充。
+    const ids = App.store.PLAN.wallMountIds || {}, key = Object.keys(ids).find(k => ids[k] === item.target);
+    const room = App.store.ROOMS.find(r => App.appearanceUI?.roomWallFaces?.(r.id)?.some(face => face.mountId === item.target && face.side === item.side));
+    const side = item.side === 'right' ? tr('右侧', 'right side') : item.side === 'left' ? tr('左侧', 'left side') : '';
+    const where = [key ? tr(`墙 ${key}`, `wall ${key}`) : '', side].filter(Boolean).join(tr('', ' '));
+    return room ? [App.core.roomName(room.id), tr(`墙面（${where}）`, `Wall (${where})`)] : [key ? tr(`墙 ${key}`, `Wall ${key}`) : item.target, side];
+  }
+  // 新增软装一行：名称 · 新增 · 房间，尺寸（估算标注）、安装、灯光、待询价，并入的饰面，以及说明。
+  function decorTryonRow(row, index){
+    const {tr, esc} = App.core, D = App.decorPlacement, note = text => `<span class="chat-tryon-note">${esc(text)}</span>`;
+    const item = row.decor?.item, kind = row.decor?.kind ?? row.op?.kind;
+    const name = item?.name || row.op?.name || (D ? D.kindName(kind) : kind) || row.ref;
+    const where = row.room ? App.core.roomName(row.room) : '';
+    const lines = [];
+    if (row.decor){
+      const text = D.describe(row.decor);
+      lines.push(`<span class="chat-tryon-change">${esc(text.size)}</span>`, note(text.mount));
+      if (text.light) lines.push(note(text.light));
+      for (const finish of row.linked){
+        lines.push(`<span class="chat-tryon-change">${esc(App.appearanceModel.slotLabel(finish.slot, item.type))}：${finishLabel(finish.after)}</span>`);
+      }
+      lines.push(note(tr('待询价', 'Price on request')));
+      for (const text of row.decor.notes) lines.push(note(text));
+    }
+    for (const {slot, error} of row.linkedErrors) lines.push(`<span class="chat-tryon-note err">${esc(tr(`饰面${slot ? '（' + slot + '）' : ''}无效，未并入：`, `Finish${slot ? ' (' + slot + ')' : ''} invalid and left out: `) + error)}</span>`);
+    if (row.error) lines.push(`<span class="chat-tryon-note err">${esc(tr('无法应用：', 'Cannot apply: ') + row.error)}</span>`);
+    return `<label class="chat-tryon-row is-new${row.error ? ' is-invalid' : ''}" data-tryon-ref="${esc(row.ref)}">
+      <input type="checkbox" data-tryon-row="${index}"${row.error ? ' disabled' : ' checked'}>
+      <span class="chat-tryon-what">${esc(name)} <small>· ${esc(tr('新增', 'New'))}${where ? ' · ' + esc(where) : ''}</small></span>${lines.join('')}</label>`;
+  }
+  function tryonRow(row, index){
+    if (row.ref) return decorTryonRow(row, index);
+    const {tr, esc} = App.core, [name, part] = tryonTarget(row), lines = [];
+    if (row.item){
+      lines.push(`<span class="chat-tryon-change">${finishLabel(row.item.before)}<span>→</span>${finishLabel(row.item.after)}</span>`);
+      const entry = row.item.after && App.appearanceCatalog.get(row.item.after.assetId);
+      // 地面贴图按其计价材料进预算；其他饰面目录里没有可靠单价，标为待询价。
+      if (entry && row.item.kind === 'roomFloor' && entry.floorMat && App.store.MATS[entry.floorMat]){
+        if (!row.mat) lines.push(`<span class="chat-tryon-note">${tr('计价不变', 'Budget unchanged')}：${matLabel(entry.floorMat)}</span>`);
+      } else if (entry) lines.push(`<span class="chat-tryon-note">${Number.isFinite(entry.price) ? `¥${entry.price}` : tr('待询价', 'Price on request')}</span>`);
+      if (row.clearsFinish) lines.push(`<span class="chat-tryon-note">${tr('地面贴图与新的计价材料不符，一并移除', 'The floor finish no longer matches the budget material and is removed')}</span>`);
+    }
+    if (row.mat){
+      const {before, after, synced} = row.mat, room = App.store.ROOMS.find(r => r.id === row.room);
+      const delta = room ? (App.plan.matInfo(after).price - App.plan.matInfo(before).price) * App.geom.roomArea(room) * 1.05 : null;
+      lines.push(`<span class="chat-tryon-change">${tr('计价材料', 'Budget material')}：${matLabel(before)}<span>→</span>${matLabel(after)}</span>`);
+      const notes = [];
+      if (Number.isFinite(delta)) notes.push(tr(`本房间约 ${delta < 0 ? '−' : '+'}¥${Math.abs(Math.round(delta)).toLocaleString()}（估算，含 5% 损耗）`,
+        `About ${delta < 0 ? '−' : '+'}¥${Math.abs(Math.round(delta)).toLocaleString()} for this room (estimate, 5% waste)`));
+      if (synced) notes.push(tr('按地面贴图同步', 'Synced with the floor finish'));
+      if (!row.item || row.clearsFinish) notes.push(tr('计价材料不在 3D 预览中，应用后生效', 'The budget material is not previewed; it takes effect when applied'));
+      lines.push(`<span class="chat-tryon-note">${notes.join(' · ')}</span>`);
+    }
+    if (row.error) lines.push(`<span class="chat-tryon-note err">${esc(tr('无法应用：', 'Cannot apply: ') + row.error)}</span>`);
+    return `<label class="chat-tryon-row${row.error ? ' is-invalid' : ''}">
+      <input type="checkbox" data-tryon-row="${index}"${row.error ? ' disabled' : ' checked'}>
+      <span class="chat-tryon-what">${esc(name)} <small>· ${esc(part)}</small></span>${lines.join('')}</label>`;
+  }
+  function tryonRoom(rows){
+    for (const row of rows){
+      if (row.room) return row.room;
+      const f = row.item?.kind === 'furnitureSlot' && App.store.getF(row.item.target);
+      if (f) return roomAtPoint(f.cx, f.cy);
+    }
+    return null;
+  }
+
+  function previewAppearanceReply(changes, bubble, context, focus, decor = []){
+    const {tr} = App.core;
+    let rows;
+    try { rows = appearanceProposal(App.store.PLAN, App.store.state, changes, decor.length ? App.decorPlacement.resolveBatch(decor) : []); }
+    catch(e){ chatMeta(bubble, e.message); return; }
+    if (!rows.length){ chatMeta(bubble, tr('材质没有变化', 'The finishes are unchanged')); return; }
+    if (rows.every(row => row.error)){ chatMeta(bubble, tr('无法应用：', 'Cannot apply: ') + rows[0].error); return; }
+    cancelAppearanceReply?.();
+    tryonStyles();
+    const sceneKey = App.projects.activeSceneKey;
+    const list = document.createElement('div'), actions = document.createElement('div');
+    list.className = 'chat-tryon';
+    list.innerHTML = rows.map(tryonRow).join('');
+    const boxes = [...list.querySelectorAll('input[data-tryon-row]')];
+    actions.className = 'actions';
+    const [apply, cancel, view] = ['btn primary', 'btn', 'btn'].map(className => Object.assign(document.createElement('button'), {type:'button', className}));
+    cancel.textContent = tr('取消', 'Cancel');
+    view.textContent = tr('在精细预览中查看', 'View in fine preview');
+    actions.append(apply, cancel, view);
+    bubble.el.append(list, actions);
+    // 勾选项写入两份不进撤销的预览：饰面（appearancePreview）与新增物件（furniturePreview）。
+    let preview = null, objects = null;
+    const hasDecor = rows.some(row => row.ref);
+    const picked = () => boxes.filter(box => box.checked && !box.disabled).map(box => rows[Number(box.dataset.tryonRow)]);
+    // 用 sceneRevision 而非 revision：存机位、改路线输出不改场景，试搭清单应继续可用（可边试搭边导出视频）。
+    // 发送到收到回复之间的场景改动由 chatSceneChanged 比对；清单建立后的改动由 sceneRevision 捕获。
+    const sceneRevision = App.store.sceneRevision;
+    const stale = () => App.projects.activeSceneKey !== sceneKey || App.store.ui.appearancePreview !== preview ||
+      App.store.ui.furniturePreview !== objects || App.store.sceneRevision !== sceneRevision || chatSceneChanged(context);
+    const staleText = () => hasDecor ? tr('方案已改变，请基于当前方案重新生成试搭。', 'The design changed. Generate the try-on again.') :
+      tr('方案已改变，请基于当前方案重新生成材质修改。', 'The design changed. Generate the finish changes again.');
+    const discard = (message, redraw = true) => {
+      if (App.store.ui.appearancePreview === preview) App.store.ui.appearancePreview = null;
+      if (App.store.ui.furniturePreview === objects) App.store.ui.furniturePreview = null;
+      cancelAppearanceReply = null;
+      for (const box of boxes) box.disabled = true;
+      actions.remove();
+      if (message) chatMeta(bubble, message);
+      if (redraw) App.draw2d.renderAll();
+    };
+    const update = () => {
+      const selected = picked();
+      preview = App.store.ui.appearancePreview = appearancePreviewOf(selected);
+      objects = App.store.ui.furniturePreview = decorPreviewOf(selected);
+      apply.textContent = tr(`应用所选（${selected.length} 项）`, `Apply selected (${selected.length})`);
+      apply.disabled = !selected.length;
+      for (const box of boxes) box.closest('.chat-tryon-row').classList.toggle('is-off', !box.checked);
+      App.draw2d.renderAll();
+    };
+    list.onchange = () => { if (stale()) discard(staleText()); else update(); };
+    cancelAppearanceReply = () => discard(tr('预览已关闭', 'Preview closed'));
+    cancel.onclick = cancelAppearanceReply;
+    view.onclick = async () => {
+      if (stale()){ discard(staleText()); return; }
+      const roomId = tryonRoom(picked()) || focus?.room;
+      if (roomId && App.plan.roomDef(roomId)) await App.io.studioEnterRoom(roomId);
+      else await App.io.setView('3d');
+      if (App.projects.activeSceneKey !== sceneKey || !App.io.studio.is3D()) return;
+      App.view3d?.setFinePreview?.(true);
+      if (cancelAppearanceReply === cancel.onclick) showMeta();
+    };
+    apply.onclick = () => {
+      if (stale()){ discard(staleText()); return; }
+      const selected = picked(), added = selected.filter(row => row.ref), ids = new Map();
+      for (const row of added){
+        let id;
+        do { id = App.geom.uid(); } while (App.store.getF(id) || [...ids.values()].includes(id));
+        ids.set(row.ref, id);
+      }
+      const changes = decorSceneChanges(selected, ref => ids.get(ref) ?? ref);
+      // 所选组合整体再试算一次（编号、台面、挂装标识和饰面等整体校验）；失败时保留清单，用户可调整勾选。
+      // 同批新物件之间的重叠不在这里检查：resolveBatch 按顺序解析时已让墙面、台面上的物件互相避让，落地和顶装重叠写在该行说明里。
+      try { App.io.studio.prepareSceneEdit(changes); }
+      catch(e){ chatMeta(bubble, tr('所选组合无法应用：', 'The selection cannot be applied: ') + e.message); return; }
+      discard('', false);
+      const result = App.io.studio.applyOps([{op:'editScene', changes}]);
+      chatMeta(bubble, !result.applied ? result.errors[0] : added.length ?
+        tr(`已应用 ${selected.length} 项（新增 ${added.length} 件），可撤销`, `Applied ${selected.length} items (${added.length} new). Undo is available.`) :
+        tr(`已应用 ${selected.length} 项材质修改，可撤销`, `Applied ${selected.length} finish changes. Undo is available.`));
+      if (!result.applied){ App.draw2d.renderAll(); return; }
+      const first = [...ids.values()].find(id => App.store.getF(id));
+      if (first){
+        // 选中第一件新增物件，3D 中飞到它所在的房间。
+        const f = App.store.getF(first), roomId = roomAtPoint(f.cx, f.cy);
+        App.io.studio.select({kind:'furn', id:first});
+        if (App.io.studio.is3D() && roomId) App.io.studio.flyToRoom(roomId);
+      } else if (focus) chatFocus(focus);
+    };
+    const invalid = rows.filter(row => row.error).length;
+    const showMeta = () => chatMeta(bubble, (App.io.studio.is3D() ? (hasDecor ? tr('3D 中正在预览所勾选的软装与材质，尚未写入方案', 'Previewing the selected decor and finishes in 3D. The design is not changed yet') :
+      tr('3D 中正在预览所勾选的材质，尚未写入方案', 'Previewing the selected finishes in 3D. The design is not changed yet')) :
+      hasDecor ? tr('平面图中虚线为试搭物件；切换到 3D 查看预览，尚未写入方案', 'Dashed outlines show the try-on items. Switch to 3D to see the preview. The design is not changed yet') :
+      tr('切换到 3D 查看预览，尚未写入方案', 'Switch to 3D to see the preview. The design is not changed yet')) +
+      (invalid ? tr(`；${invalid} 项无法应用`, `; ${invalid} cannot be applied`) : ''));
+    update();
+    showMeta();
+  }
+
   // 局部方案编辑按发送时的索引寻址。期间继续编辑则用最新方案重新生成补丁。
   function chatResult(r, bubble, context){
     const ops = Array.isArray(r.ops) ? r.ops : [];
@@ -628,6 +1030,16 @@
       if (ops.every(op => op?.op === 'editScene' && op.changes?.length &&
           op.changes.every(change => change.path?.[0] === 'state' && change.path[1] === 'ceiling'))){
         previewCeilingReply(ops.flatMap(op => op.changes), bubble, context, r.focus);
+        return;
+      }
+      const tryon = tryonReply(ops);
+      if (tryon){
+        if (tryon.decor.length && chatSceneChanged(context)){
+          chatMeta(bubble, App.core.tr('等待回复时方案已改变，请基于当前方案重发这条指令。',
+            'The design changed while the assistant was working. Send the request again for the current design.'));
+          return;
+        }
+        previewAppearanceReply(tryon.changes, bubble, context, r.focus, tryon.decor);
         return;
       }
       if (ops.some(hasElevationEdit)){
@@ -670,6 +1082,7 @@
     if (!message && !chatState.attachments.length) return;
     cancelCeilingReply?.();
     cancelMepReply?.();
+    cancelAppearanceReply?.();
     const sceneKey = App.projects.activeSceneKey;
     const files = chatState.attachments.splice(0);
     resetChatDraft();
@@ -1247,6 +1660,18 @@
     renderHistory();
   }
 
+  // 效果图按方案饰面表现材质：附上目录名称、类别和显示色，目录外的材质只保留原数据。
+  function renderAppearance(appearance){
+    if (!appearance) return undefined;
+    const describe = value => {
+      if (typeof value?.assetId !== 'string') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, describe(item)]));
+      const entry = App.appearanceCatalog.get(value.assetId);
+      return entry ? {...value, name:entry.name, kind:entry.kind, color:value.tint || entry.swatch} : value;
+    };
+    const {version, ...groups} = appearance;
+    return describe(groups);
+  }
+
   function renderScene(cam, kind){
     const state = App.io.studio.getState(), plan = App.io.studio.getPlan();
     const room = cam.roomId && App.plan.roomDef(cam.roomId);
@@ -1256,6 +1681,7 @@
       ceiling:App.ceilingFurniture.view(),
       materials:plan.materials,
       roomMaterials:Object.fromEntries(Object.entries(state.rooms).map(([id, v]) => [id, v.mat])),
+      appearance:renderAppearance(state.appearance),
       camera:{
         view:App.view3d?.viewInfo?.() || null,
         preset:cam.key,
@@ -1438,6 +1864,7 @@
 
   Object.assign(App.assistant, {
     aiResponseMessage, aiTextChunks, takeSSE, publicAiOffline, pointInPoly, chatState, chatEls, chatRelang, chatPane, resetChatHistory, startFurnitureCreation,
+    appearanceReplyChanges, appearanceProposal, appearancePreviewOf, tryonReply, decorPreviewOf, decorSceneChanges,
     chatInit, renderState, renderEls, roomLatestRender, rRecTitle, renderAvailability, renderStatus,
     renderErr, renderShowRec, renderHistory, renderRelang, renderViewSync, openLightbox, renderInit,
     renderGenerate, captureWalkReference, resetRenderReference,

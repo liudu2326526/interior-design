@@ -199,7 +199,8 @@
     }
     return issues;
   }
-  const api={inspect};
+  // windowRun 供窗帘按窗洞取沿窗中心线复用（直窗、弧窗）。
+  const api={inspect,windowRun};
   globalThis.InteriorWindowFurnitureReview=api;
   if (globalThis.App) globalThis.App.windowFurnitureReview=api;
 })();

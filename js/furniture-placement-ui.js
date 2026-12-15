@@ -146,25 +146,66 @@
     const wall = Object.entries(App.store.PLAN.wallMountIds || {}).find(([,id]) => id === mount.hostId)?.[0];
     return wall ? tr('墙','Wall ') + (Number(wall.slice(1))+1) : tr('安装面','Mount');
   }
+  // 所挂洞口名称：窗 N 或推拉门 N。
+  const openingName = id => App.placement.openingName?.(id) ?? tr('窗 ','Window ') + (Number(String(id).slice(3)) + 1);
+  const isSlide = mount => String(mount?.windowId || '').startsWith('slide');
+  // 挂墙中心离地的来源：手工设定、图纸或 AI 给定（估算）；未给时取类型默认值，标「默认 · 待确认」。
+  function centreSource(f){
+    if (f.placement?.kind !== 'wall') return '';
+    const key = ['user','drawing','ai'].includes(f.baseSource) ? f.baseSource : 'default';
+    const text = key === 'default' ? tr('默认 · 待确认','Default · to confirm') : key === 'ai' ? tr('估算 · 待确认','Estimated · to confirm') : sourceLabel(key);
+    return `<small data-centre-source="${key}">${esc(text)}</small>`;
+  }
   function heightFields(f){
     if (App.ceilingFurniture.is(f)) return '';
     const {base,top,height} = App.placement.elevation(f);
-    const mount = f.placement, isTV = f.type === 'tv';
+    const mount = f.placement, isTV = f.type === 'tv', wallType = App.placement.wallMountable(f);
     const center = mount?.centerHeight ?? top-height/2;
+    if (mount?.kind === 'window'){
+      // 窗帘的上下沿由窗洞、窗帘盒和落地方式计算，窗高未经图纸或手工确认时标「估算」。
+      const note = f.heightSource === 'ai' ? (isSlide(mount) ? tr('估算 · 门高待确认','Estimated · door height unconfirmed') : tr('估算 · 窗高待确认','Estimated · window height unconfirmed')) :
+        isSlide(mount) ? tr('按推拉门洞计算','From the sliding door opening') : tr('按窗洞计算','From the window opening');
+      return `<div><label>${tr('底部离地','Bottom above floor')} (mm)<input id="fBaseElevation" type="number" value="${integer(base)}" readonly><small>${esc(tr('随','Follows ') + openingName(mount.windowId))}</small></label></div>
+      <div><label>${tr('帘高','Curtain height')} (mm)<input id="fBodyHeight" type="number" value="${integer(height)}" readonly><small data-drape-height-source="${f.heightSource === 'ai' ? 'estimated' : 'computed'}">${note} · ${tr('顶部标高','Top elevation')} ${integer(top)} mm</small></label></div>`;
+    }
     return `<div><label>${tr('底部离地','Bottom above floor')} (mm)<input id="fBaseElevation" type="number" min="0" max="30000" step="any" value="${integer(base)}" ${mount?'readonly':''}><small>${mount ? esc(tr('随','Follows ') + mountName(mount)) : sourceLabel(f.baseSource,f.baseElevation !== undefined)}</small></label>
       ${!mount && f.elevationOrigin?.base != null ? `<button type="button" class="restore-elevation" id="restoreFBase">${tr('恢复原离地','Restore original base')}</button>` : ''}</div>
       <div><label>${isTV ? tr('屏幕高度','Screen height') : App.geom.tableTopType(f.type) ? tr('台面离底','Tabletop above base') : tr('自身高度','Body height')} (mm)<input id="fBodyHeight" type="number" min="1" max="30000" step="any" value="${integer(height)}"><small>${sourceLabel(f.heightSource,f.bodyHeight !== undefined || f.height !== undefined)} · ${tr('顶部标高','Top elevation')} ${integer(top)} mm</small></label>
       ${f.elevationOrigin?.height != null ? `<button type="button" class="restore-elevation" id="restoreFHeight">${tr('恢复原高度','Restore original height')}</button>` : ''}</div>
-      ${isTV ? `<label class="full">${tr('屏幕中心离地','Screen centre above floor')} (mm)<input id="screenCentre" type="number" min="0" step="any" value="${integer(center)}" ${mount?.kind==='surface'?'readonly':''}></label>` : ''}`;
+      ${wallType ? `<label class="full">${isTV ? tr('屏幕中心离地','Screen centre above floor') : tr('中心离地','Centre above floor')} (mm)<input id="screenCentre" type="number" min="0" step="any" value="${integer(center)}" ${mount?.kind==='surface'?'readonly':''}>${centreSource(f)}</label>` : ''}`;
+  }
+  // 窗帘：开合度、两侧外延、落地或到窗台、层次，以及重新绑定窗。
+  function drapeControls(f){
+    const mount = f.placement?.kind === 'window' ? f.placement : null;
+    const defaults = App.furnitureHeight.drapeDefaults;
+    const value = key => mount?.[key] ?? defaults[key];
+    const layer = f.layer || defaults.layer;
+    const ids = App.placement.openingIds?.() ?? App.store.WINS.map((_,i) => 'win'+i);
+    const windows = ids.map(id => `<option value="${id}" ${mount?.windowId===id?'selected':''}>${esc(openingName(id))}</option>`).join('');
+    const status = mount ? tr('挂在','Hung at ') + openingName(mount.windowId) :
+      f.placementLost ? tr('原窗户已移除','The window was removed') : tr('未绑定窗户','Not bound to a window');
+    return `<div id="fDrapeControls" class="form" data-drape-window="${mount ? esc(mount.windowId) : ''}">
+      <p class="muted full" style="margin:8px 0 0">${tr('窗帘','Curtain')} · ${esc(status)}</p>
+      <label class="full">${tr('开合度','Opening')} <output id="fDrapeOpenValue">${Math.round(value('open')*100)}%</output>
+        <input id="fDrapeOpen" type="range" min="0" max="100" step="5" value="${Math.round(value('open')*100)}" ${mount?'':'disabled'}></label>
+      <label>${tr('两侧外延','Overhang each side')} (mm)<input id="fDrapeOverhang" type="number" min="0" max="600" step="10" value="${integer(value('overhang'))}" ${mount?'':'disabled'}></label>
+      <label>${tr('下沿','Hem')}<select id="fDrapeDrop" ${mount?'':'disabled'}><option value="floor">${tr('落地','To the floor')}</option>
+        <option value="sill" ${value('drop')==='sill' && !isSlide(mount)?'selected':''} ${isSlide(mount)?'disabled':''}>${tr('到窗台','To the sill')}</option></select></label>
+      <label>${tr('层','Layers')}<select id="fDrapeLayer"><option value="double">${tr('双层（布帘＋纱帘）','Double (drape and sheer)')}</option>
+        <option value="blackout" ${layer==='blackout'?'selected':''}>${tr('布帘','Drape')}</option>
+        <option value="sheer" ${layer==='sheer'?'selected':''}>${tr('纱帘','Sheer')}</option></select></label>
+      <label>${tr('所挂窗或推拉门','Window or sliding door')}<select id="fDrapeWindow"><option value="">${tr('重新绑定窗或推拉门…','Bind to a window or sliding door…')}</option>${windows}</select></label>
+    </div>`;
   }
   function placementControls(f){
     if (App.ceilingFurniture.is(f)) return '';
-    const mount = f.placement, isTV = f.type === 'tv';
+    if (f.type === 'drape') return drapeControls(f);
+    const mount = f.placement, isTV = f.type === 'tv', wallType = App.placement.wallMountable(f);
     const {mode,canRest} = App.surfaceRules.classify(f);
     return `<div id="fPlacementControls"><p class="muted" id="fPlacementMode" style="margin:8px 0 0">${tr('摆放方式','Placement')} · ${App.surfaceRules.label(mode)}</p>
       <div class="actions">${canRest ? `<button class="btn" id="placeSurface">${tr('放在台面','Place on surface')}</button>` : ''}
-        ${isTV || mount?.kind==='wall' ? `<button class="btn" id="placeWall">${tr('挂到墙上','Mount on wall')}</button>` : ''}
-        ${isTV && mount?.kind==='wall' ? `<button class="btn" id="flipWallSide">${tr('翻到墙另一侧','Move to opposite wall face')}</button>` : ''}
+        ${wallType || mount?.kind==='wall' ? `<button class="btn" id="placeWall">${tr('挂到墙上','Mount on wall')}</button>` : ''}
+        ${wallType && mount?.kind==='wall' ? `<button class="btn" id="flipWallSide">${tr('翻到墙另一侧','Move to opposite wall face')}</button>` : ''}
         ${mount ? `<button class="btn" id="placeDetach">${tr('解除关联','Detach')}</button>` : ''}</div>
       ${picker(f)}</div>`;
   }
@@ -196,9 +237,30 @@
       App.placement.onWall(item,mount.hostId,mount.centerHeight,-mount.side);
     }));
     handler('#placeCancel', () => { cancelPick(); App.panel.renderPanel(); });
+    bindDrape(f);
     handler('#placeDetach', () => change(f.id,App.placement.detach));
     const list = $('#placementHost');
     if (list) list.onchange = () => { if (list.value && activePick()) place(picking.kind === 'surface' ? findHost(list.value) : list.value); };
+  }
+  function bindDrape(f){
+    const $ = App.core.$;
+    const rebind = settings => change(f.id,item => App.placement.onWindow(item,item.placement?.windowId,settings));
+    const open = $('#fDrapeOpen'), output = $('#fDrapeOpenValue');
+    if (open){
+      open.oninput = () => { if (output) output.textContent = open.value + '%'; };
+      open.onchange = () => rebind({open:open.valueAsNumber/100});
+    }
+    const overhang = $('#fDrapeOverhang');
+    if (overhang) overhang.onchange = () => {
+      if (overhang.reportValidity() && Number.isFinite(overhang.valueAsNumber)) rebind({overhang:overhang.valueAsNumber});
+      else App.panel.renderPanel();
+    };
+    const drop = $('#fDrapeDrop');
+    if (drop) drop.onchange = () => rebind({drop:drop.value});
+    const layer = $('#fDrapeLayer');
+    if (layer) layer.onchange = () => change(f.id,item => { item.layer = layer.value; });
+    const target = $('#fDrapeWindow');
+    if (target) target.onchange = () => { if (target.value) change(f.id,item => App.placement.onWindow(item,target.value)); };
   }
   App.furniturePlacementUI = {placementControls,heightFields,overlapSelector,bind,activePick,cancelPick,pickTarget,rememberHits,setHits};
 })();

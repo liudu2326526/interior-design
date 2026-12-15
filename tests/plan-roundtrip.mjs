@@ -77,3 +77,87 @@ test('the server accepts the same mixed MEP and room-type edit paths as the brow
   ops[0].changes.push({action:'add', path:['state','mep','__proto__'], value:{}});
   assert.throws(() => parsePatch(JSON.stringify({reply:'预览', ops})), /路径无效/);
 });
+
+test('the server accepts every editScene field the browser accepts, including state.appearance', async () => {
+  const source = await readFile(new URL('../js/io.js', import.meta.url), 'utf8');
+  const block = source.match(/const sceneFields = \{([\s\S]*?)\n  \};/)?.[1];
+  assert.ok(block, 'io.js sceneFields not found');
+  const fields = Object.fromEntries([...block.matchAll(/(plan|state): new Set\(\[([^\]]*)\]\)/g)]
+    .map(([, root, list]) => [root, [...list.matchAll(/'([^']+)'/g)].map(match => match[1])]));
+  assert.ok(fields.state.includes('appearance'));
+  for (const [root, names] of Object.entries(fields)){
+    for (const name of names){
+      const ops = [{op:'editScene', changes:[{action:'replace', path:[root, name], value:{}}]}];
+      assert.deepEqual(parsePatch(JSON.stringify({reply:'预览', ops})).ops, ops, `${root}.${name}`);
+    }
+  }
+  const ops = [{op:'editScene', changes:[
+    {action:'add', path:['state','appearance','furnitureSlots','f1','upholstery'], value:{assetId:'rough-linen', tint:'#9aa58f'}},
+    {action:'add', path:['state','appearance','roomFloors','living'], value:{assetId:'oak-floor', rotationDeg:90}},
+    {action:'remove', path:['state','appearance','wallFaces','wall-a','left']},
+    {action:'replace', path:['state','rooms','living','mat'], value:'wood'},
+  ]}];
+  assert.deepEqual(parsePatch(JSON.stringify({reply:'试搭', ops})).ops, ops);
+  for (const path of [['state','appearanceX'], ['state','appearance','constructor'], ['state','walk']]){
+    const bad = [{op:'editScene', changes:[{action:'add', path, value:{}}]}];
+    assert.throws(() => parsePatch(JSON.stringify({reply:'预览', ops:bad})), /路径无效/, path.join('.'));
+  }
+});
+
+test('addDecor passes the server with unknown keys stripped and malformed requests flagged per item', () => {
+  const ops = [
+    {op:'addDecor', ref:'new-1', kind:'drape', name:'米白双层窗帘', layer:'double', mount:{window:'win3', room:'living', drop:'floor', overhang:150, extra:1}, price:999},
+    {op:'addDecor', ref:'new-2', kind:'floorlamp', w:450, d:450, light:{kelvin:2700, intensity:80}, mount:{floor:{cx:4200, cy:3100, rot:0}}},
+    {op:'addDecor', ref:'new-3', kind:'pendant', mount:{ceiling:{cx:3600, cy:2400, hang:700}}},
+    {op:'addDecor', ref:'new-4', kind:'tablelamp', mount:{surface:'f-side'}},
+    {op:'editScene', changes:[{action:'add', path:['state','appearance','furnitureSlots','new-1','fabric'], value:{assetId:'rough-linen'}}]},
+  ];
+  const parsed = parsePatch(JSON.stringify({reply:'试搭', ops})).ops;
+  assert.deepEqual(parsed[0], {op:'addDecor', ref:'new-1', kind:'drape', mount:{window:'win3', room:'living', drop:'floor', overhang:150}, name:'米白双层窗帘', layer:'double'});
+  assert.deepEqual(parsed[1].light, {kelvin:2700, intensity:80});
+  assert.deepEqual(parsed[2].mount, {ceiling:{cx:3600, cy:2400, hang:700}});
+  assert.deepEqual(parsed[3].mount, {surface:'f-side'});
+  assert.equal(parsed.length, 5);
+  // 结构无效的单项不拒绝整条回复：该项只保留 ref/kind/name 并带 invalid 原因，其余操作和文字照常。
+  const bad = extra => parsePatch(JSON.stringify({reply:'x', ops:[{op:'addDecor', ref:'new-1', kind:'plant', mount:{floor:{cx:1, cy:1}}, ...extra}]})).ops[0];
+  assert.match(bad({ref:'New_1'}).invalid, /ref/);
+  assert.match(bad({kind:'sofa'}).invalid, /类型/);
+  assert.match(bad({mount:{floor:{cx:1, cy:1}, wall:'w1'}}).invalid, /一种/);
+  assert.match(bad({mount:{floor:{cx:'1', cy:1}}}).invalid, /坐标/);
+  assert.match(bad({light:{kelvin:20000}}).invalid, /灯光/);
+  assert.match(bad({mount:{window:'win1', drop:'ceiling'}, kind:'drape'}).invalid, /drop/);
+  assert.deepEqual(bad({light:{intensity:120}, kind:'floorlamp', name:'落地灯', price:1}), {op:'addDecor', invalid:'灯光参数无效', ref:'new-1', kind:'floorlamp', name:'落地灯'});
+  // 窗帘可挂到推拉门 slideN；其他编号格式在服务端就被标为无效。
+  const slide = {op:'addDecor', ref:'new-9', kind:'drape', mount:{window:'slide0', room:'living'}};
+  assert.deepEqual(parsePatch(JSON.stringify({reply:'x', ops:[slide]})).ops[0].mount, {window:'slide0', room:'living'});
+  assert.match(parsePatch(JSON.stringify({reply:'x', ops:[{...slide, mount:{window:'door1'}}]})).ops[0].invalid, /推拉门编号/);
+  // 重复 ref：第一件照常，第二件标为无效；同一回复的饰面与文字不丢。
+  const dup = parsePatch(JSON.stringify({reply:'客厅试搭', ops:[ops[3], ops[3], ops[4]]}));
+  assert.equal(dup.reply, '客厅试搭');
+  assert.equal(dup.ops.length, 3);
+  assert.equal(dup.ops[0].invalid, undefined);
+  assert.match(dup.ops[1].invalid, /new-4 重复/);
+  assert.deepEqual(dup.ops[2], ops[4]);
+  // 无效的 editScene 仍拒绝整条回复。
+  assert.throws(() => parsePatch(JSON.stringify({reply:'x', ops:[ops[0], {op:'editScene', changes:[]}]})), /方案编辑/);
+});
+
+test('editScene may only add plan.wallMountIds entries, never remove or reassign them', () => {
+  const edit = change => parsePatch(JSON.stringify({reply:'x', ops:[{op:'editScene', changes:[change]}]})).ops;
+  const table = {action:'add', path:['plan','wallMountIds'], value:{w0:'wall-a', w3:'wall-b'}};
+  assert.deepEqual(edit(table), [{op:'editScene', changes:[table]}]);
+  const single = {action:'add', path:['plan','wallMountIds','w5'], value:'wall-c'};
+  assert.deepEqual(edit(single), [{op:'editScene', changes:[single]}]);
+  for (const change of [
+    {action:'remove', path:['plan','wallMountIds']},
+    {action:'remove', path:['plan','wallMountIds','w0']},
+    {action:'replace', path:['plan','wallMountIds','w0'], value:'wall-z'},
+    {action:'add', path:['plan','wallMountIds','w0','x'], value:'wall-z'},
+    {action:'add', path:['plan','wallMountIds','x0'], value:'wall-z'},
+    {action:'add', path:['plan','wallMountIds','w1'], value:'not-a-wall-id'},
+    {action:'replace', path:['plan','wallMountIds'], value:{w0:'wall-a', w1:'wall-a'}},
+    {action:'replace', path:['plan','wallMountIds'], value:['wall-a']},
+  ]){
+    assert.throws(() => edit(change), /挂装标识只能/, JSON.stringify(change));
+  }
+});

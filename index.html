@@ -226,6 +226,8 @@ main.is3d #plan{opacity:0;pointer-events:none}
 main.is3d .scalebar{opacity:0}
 #view3d{position:absolute;inset:0;opacity:0;visibility:hidden;transition:opacity .45s ease,visibility 0s linear .45s}
 main.is3d #view3d{opacity:1;visibility:visible;transition:opacity .45s ease}
+/* 淡出期间 3D 画布仍可见：离开 3D 的瞬间就不再接收点击和拖放，落点交给平面图 */
+main:not(.is3d) #view3d{pointer-events:none}
 #view3d canvas{display:block;outline:none}
 #walkOverlay{position:absolute;inset:0;display:none;align-items:flex-end;justify-content:flex-start;padding:16px;z-index:3;pointer-events:none}
 #walkOverlay>div{background:var(--panel);border:1px solid var(--line);box-shadow:0 3px 14px rgba(43,40,36,.15);border-radius:14px;padding:14px 18px;width:min(360px,100%);pointer-events:auto}
@@ -254,6 +256,38 @@ main.is3d #view3d{opacity:1;visibility:visible;transition:opacity .45s ease}
 @media (pointer:coarse){
   .walk-dialog .btn,#walkStart{min-height:44px}
 }
+/* 机位与路线 */
+.camera-dialog{width:min(720px,calc(100% - 28px))}
+.camera-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
+.camera-sub{margin:12px 0 4px;font-size:13px;color:var(--muted)}
+.camera-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.camera-list>li{display:flex;align-items:center;gap:8px;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.camera-thumb{flex:none;width:72px;height:44px;border-radius:4px;object-fit:cover;background:#e9e2d6}
+.camera-meta{flex:1;min-width:0;display:grid;gap:2px}
+.camera-meta input,.camera-route-head input{font:inherit;border:1px solid transparent;border-radius:4px;background:transparent;padding:2px 4px;min-width:0}
+.camera-meta input:hover,.camera-meta input:focus,.camera-route-head input:hover,.camera-route-head input:focus{border-color:var(--line);background:#fff}
+.camera-meta small{color:var(--muted)}
+.camera-dialog .warn{color:#8a5a12}
+.camera-row-acts{display:flex;gap:4px}
+.camera-route{border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px}
+.camera-route.on{border-color:var(--accent)}
+.camera-route.bad{border-color:#c0392b}
+.camera-route-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.camera-route-head input{font-weight:600;flex:1}
+.camera-route-head small{color:var(--muted)}
+.camera-route-shots{display:flex;flex-wrap:wrap;gap:4px;list-style:none;margin:6px 0;padding:0}
+.camera-route-shots li{display:flex;align-items:center;gap:2px;padding:2px 2px 2px 8px;border:1px solid var(--line);border-radius:14px;background:#fff;font-size:12px}
+.camera-route-shots .btn{padding:0 5px;min-height:0;border:0!important;font-size:12px}
+.camera-route-opts,.camera-route-acts{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:12px;margin-top:4px}
+.camera-route-opts input[type=number]{width:56px}
+#cameraMap{display:block;width:100%;height:clamp(140px,38dvh,320px);margin-top:8px;background:var(--paper);border:1px solid var(--line);border-radius:8px}
+#cameraMap[hidden]{display:none}
+.camera-check{list-style:none;margin:6px 0 0;padding:0;font-size:12px;display:grid;gap:2px}
+.camera-check .ok{color:var(--teal)}
+.camera-check .bad{color:#b03a2e}
+#cameraProgress{display:flex;align-items:center;gap:8px;margin-top:8px}
+#cameraProgress[hidden]{display:none}
+#cameraProgressBar{flex:1}
 #cross{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;z-index:2;display:none;pointer-events:none}
 #cross:before,#cross:after{content:"";position:absolute;background:#fff;box-shadow:0 0 2px #000}
 #cross:before{left:6px;top:0;width:2px;height:14px}#cross:after{top:6px;left:0;height:2px;width:14px}
@@ -506,6 +540,8 @@ main.animating #roomBar{opacity:.85}
   z-index:4;opacity:0;visibility:hidden;transition:opacity .2s,transform .2s,visibility 0s linear .2s;max-width:calc(100% - 24px)}
 main.drawer-panel #fab{opacity:0;visibility:hidden}
 #fab.show{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity .2s,transform .2s}
+/* 精细预览状态条在左下角，选中物体时浮动工具栏也在底部：把状态条抬到工具栏上方，避免重叠。 */
+main:has(#fab.show) #fineStatus{bottom:70px!important}
 #fab .name{padding:0 8px 0 6px;font-weight:600;max-width:9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #fab .btn{border:1px solid transparent}
 #fab .sep{width:1px;align-self:stretch;margin:4px 2px;background:var(--line)}
@@ -1271,7 +1307,8 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script id="studio3dImports" type="application/json">
 {"imports":{
   "three":"./vendor/three-0.160.0-f01d50594f24/build/three.module.min.js",
-  "three/addons/":"./vendor/three-0.160.0-f01d50594f24/examples/jsm/"
+  "three/addons/":"./vendor/three-0.160.0-f01d50594f24/examples/jsm/",
+  "mp4-muxer":"./vendor/mp4-muxer-5.2.2-2e8d5746e145/build/mp4-muxer.mjs"
 }}
 </script>
 <script src="./js/recovery.js?v=1"></script>
@@ -1426,6 +1463,12 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
         </div>
         <div class="grp only3d" id="walkTools">
           <button class="btn" id="walkChoose" type="button" aria-haspopup="dialog" aria-controls="walkPicker" data-en="Standing point">站立点</button>
+          <button class="btn" id="cameraOpen" type="button" aria-haspopup="dialog" aria-controls="cameraDialog" data-en="Shots"
+            title="保存漫游机位、组成路线并导出视频" data-en-title="Save walk shots, build routes and export video">机位</button>
+        </div>
+        <div class="grp only3d" id="previewQuality">
+          <button class="btn chip" id="finePreview" type="button" aria-pressed="false" data-en="Fine preview"
+            title="只改变光影和贴图显示，不改动方案数据" data-en-title="Changes only lighting and texture display, never the design data">精细预览</button>
         </div>
       </div>
       <div class="toolbar-display">
@@ -1494,7 +1537,7 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
               <button class="btn chip on" type="button" aria-pressed="true" data-mep3d-system="gas" data-en="Gas points">燃气</button>
               <select id="mep3dCircuit" aria-label="高亮水电回路" data-en-aria-label="Highlight circuit" hidden></select>
             </div>
-            <div class="grp only3d"><label class="range"><span data-en="Sun">日照</span> <input type="range" id="sun" min="7" max="18" step=".25" value="10" style="width:84px"><span id="sunT">10:00</span></label></div>
+            <div class="grp only3d"><label class="range"><span data-en="Time">时间</span> <input type="range" id="sun" min="5" max="22" step=".25" value="10" style="width:84px"><span id="sunT">10:00</span></label></div>
           </div>
         </details>
       </div>
@@ -1752,6 +1795,33 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
     <p id="walkPointStatus" role="status" aria-live="polite"></p>
   </div>
 </dialog>
+<dialog class="walk-dialog camera-dialog" id="cameraDialog" aria-labelledby="cameraDialogTitle" aria-describedby="cameraDialogHint">
+  <div class="walk-dialog-head">
+    <h2 id="cameraDialogTitle" data-en="Shots and routes">机位与路线</h2>
+    <form method="dialog"><button class="btn" type="submit" data-en="Close">关闭</button></form>
+  </div>
+  <div class="walk-dialog-body">
+    <p class="muted" id="cameraDialogHint" data-en="Shots are saved with this design and can be undone. Routes are checked against walls before export; videos are illustrative.">机位随方案保存，可撤销。路线导出前先检查穿墙，视频画面为示意。</p>
+    <div class="camera-actions">
+      <button class="btn primary" id="cameraSave" type="button" data-en="Save current shot">保存当前机位</button>
+      <span class="muted" id="cameraSaveHint" role="status" aria-live="polite"></span>
+    </div>
+    <h3 class="camera-sub" data-en="Shots">机位</h3>
+    <ol id="cameraShots" class="camera-list"></ol>
+    <div class="camera-actions">
+      <button class="btn" id="cameraRouteNew" type="button" data-en="New route from ticked shots">用勾选的机位新建路线</button>
+    </div>
+    <h3 class="camera-sub" data-en="Routes">路线</h3>
+    <div id="cameraRoutes"></div>
+    <svg id="cameraMap" role="img" aria-label="路线检查平面图" data-en-aria-label="Route check plan" hidden></svg>
+    <ul id="cameraCheck" class="camera-check" role="status" aria-live="polite"></ul>
+    <div id="cameraProgress" hidden>
+      <progress id="cameraProgressBar" max="1" value="0"></progress>
+      <span id="cameraProgressText" role="status" aria-live="polite"></span>
+      <button class="btn" id="cameraCancel" type="button" data-en="Cancel">取消</button>
+    </div>
+  </div>
+</dialog>
 <div id="tour" role="dialog" aria-modal="true" aria-labelledby="tourTitle" aria-describedby="tourBody">
   <div class="veil"></div>
   <div class="hole" id="tourHole" hidden></div>
@@ -1930,49 +2000,59 @@ body[data-workspace="ceiling"] #toolbarCeilingCommands,body[data-workspace="mep"
 <script src="./js/core.js?v=8"></script>
 <script src="./js/swing-door-groups.js?v=1"></script>
 <script src="./js/plan.js?v=10"></script>
-<script src="./js/furniture-catalog.js?v=3"></script>
+<script src="./js/furniture-catalog.js?v=5"></script>
 <script src="./js/open-furniture-catalog-data.js?v=13"></script>
 <script src="./js/open-furniture-models.js?v=7"></script>
-<script src="./js/furniture-height.js?v=2"></script>
-<script src="./js/geom.js?v=15"></script>
+<script src="./js/furniture-height.js?v=4"></script>
+<script src="./js/lamp-model.js?v=1"></script>
+<script src="./js/geom.js?v=16"></script>
 <script src="./js/custom-furniture.js?v=3"></script>
 <script src="./js/dimension-geometry.js"></script>
 <script src="./js/dimensions.js?v=6"></script>
 <script src="./js/ceiling-model.js?v=7"></script>
 <script src="./js/ceiling-furniture.js?v=6"></script>
-<script src="./js/furniture-surface-rules.js?v=1"></script>
-<script src="./js/furniture-placement.js?v=8"></script>
+<script src="./js/furniture-surface-rules.js?v=2"></script>
+<script src="./js/furniture-placement.js?v=11"></script>
 <script src="./js/window-height.js"></script>
-<script src="./js/window-furniture-review.js?v=1"></script>
+<script src="./js/window-furniture-review.js?v=2"></script>
+<script src="./js/decor-placement.js?v=4"></script>
 <script src="./js/mep-catalog.js"></script>
 <script src="./js/mep-placement.js?v=2"></script>
 <script src="./js/mep-model.js?v=2"></script>
 <script src="./js/mep-network.js?v=7"></script>
 <script src="./js/mep-rules.js?v=1"></script>
-<script src="./js/store.js?v=12"></script>
+<script src="./js/appearance-catalog.js?v=2"></script>
+<script src="./js/appearance-model.js?v=2"></script>
+<script src="./js/camera-model.js?v=2"></script>
+<script src="./js/camera-route.js?v=1"></script>
+<script src="./js/room-framing.js?v=1"></script>
+<script src="./js/store.js?v=15"></script>
 <script src="./js/duplex.js?v=2"></script>
 <script src="./js/dimension-calibration.js?v=6"></script>
-<script src="./js/draw2d.js?v=19"></script>
+<script src="./js/draw2d.js?v=20"></script>
 <script src="./js/furniture-elevation.js?v=2"></script>
-<script src="./js/furniture-placement-ui.js?v=7"></script>
-<script src="./js/wall-design.js?v=2"></script>
-<script src="./js/panel.js?v=27"></script>
-<script src="./js/interact.js?v=32"></script>
+<script src="./js/furniture-placement-ui.js?v=10"></script>
+<script src="./js/lamp-ui.js?v=1"></script>
+<script src="./js/wall-design.js?v=3"></script>
+<script src="./js/appearance-ui.js?v=2"></script>
+<script src="./js/panel.js?v=30"></script>
+<script src="./js/interact.js?v=34"></script>
 <script src="./js/ceiling-editor.js?v=14"></script>
 <script src="./js/print-report.js?v=2"></script>
 <script src="./js/toolbar-responsive.js?v=1"></script>
-<script src="./js/io.js?v=24"></script>
+<script src="./js/io.js?v=29"></script>
 <script src="./js/ceiling-showcase.js?v=2"></script>
 <script src="./js/import.js?v=18"></script>
 <script src="./js/ceiling-import.js?v=4"></script>
-<script src="./js/assistant.js?v=16"></script>
+<script src="./js/assistant.js?v=21"></script>
 <script src="./js/schemes-compare.js?v=5"></script>
-<script src="./js/schemes-ui.js?v=4"></script>
-<script src="./js/projects.js?v=19"></script>
+<script src="./js/schemes-ui.js?v=5"></script>
+<script src="./js/projects.js?v=20"></script>
 <script src="./js/room-start.js?v=1"></script>
-<script src="./js/tour.js?v=5"></script>
+<script src="./js/tour.js?v=6"></script>
 <script src="./js/duplex-3d.js?v=5"></script>
-<script src="./js/view3d-loader.js?v=1" data-models="./js/view3d-models.js?v=7" data-engine="./js/view3d.js?v=45"></script>
+<script src="./js/camera-ui.js?v=2"></script>
+<script src="./js/view3d-loader.js?v=1" data-models="./js/view3d-models.js?v=11" data-engine="./js/view3d.js?v=51"></script>
 <script src="./js/mep-editor.js?v=15"></script>
 </body>
 </html>

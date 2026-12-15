@@ -6,7 +6,7 @@
   const App = globalThis.App;
 
   /* ======================= 渲染 ======================= */
-  const NOLABEL = ['plant','floorlamp','sidetable','barstool','beanbag'];
+  const NOLABEL = ['plant','floorlamp','sidetable','barstool','beanbag','drape','wallart','walllamp','tablelamp'];
   const textMetrics = document.createElement('canvas').getContext('2d');
   const planFont = getComputedStyle(App.core.svg).fontFamily;
 
@@ -140,10 +140,26 @@
     return {floor:ordered.join(''), mounted:mounted.join('')};
   }
 
+  // AI 试搭勾选的新增物件：虚线半透明轮廓，没有 data-fid，不响应指针，不能选中。
+  function previewMarkup(){
+    const preview = App.store.ui.furniturePreview, {esc} = App.core, out = {floor:'', mounted:''};
+    if (!preview) return out;
+    for (const f of [...(preview.floor || []), ...(preview.ceiling || [])].filter(furnitureVisible)){
+      const top = App.ceilingFurniture.is(f), title = esc(App.core.tr('试搭（未应用）：', 'Try-on (not applied): ') + App.core.furnitureName(f));
+      const shape = top
+        ? `<g data-mounted-symbol="${esc(f.type)}" data-length="${f.w}" data-width="${f.d}" transform="${App.ceilingEditor.symbolScale(f.type,f.w,f.d,App.store.view.s)}">${App.ceilingEditor.fixtureSymbol(f.type,f.color)}</g>`
+        : furnitureShape(f);
+      const outline = `<rect x="${-f.w/2}" y="${-f.d/2}" width="${f.w}" height="${f.d}" fill="none" stroke="#b0874f" stroke-width="1.5" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>`;
+      out[top ? 'mounted' : 'floor'] += `<g class="furn-preview" data-preview-ref="${esc(f.id)}" pointer-events="none" opacity=".6"
+        transform="translate(${f.cx} ${f.cy}) rotate(${f.rot || 0})"><title>${title}</title>${shape}${outline}</g>`;
+    }
+    return out;
+  }
   function renderFurn(){
     const {floor,mounted} = furnitureMarkup(App.store.state.furniture.filter(furnitureVisible));
-    App.core.$('#gFurn').innerHTML = floor;
-    App.core.$('#gMountedFurniture').innerHTML = mounted;
+    const ghost = previewMarkup();
+    App.core.$('#gFurn').innerHTML = floor + ghost.floor;
+    App.core.$('#gMountedFurniture').innerHTML = mounted + ghost.mounted;
     mountedScale=App.store.view.s;
   }
   function floorFurnitureMarkup(){

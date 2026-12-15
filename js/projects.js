@@ -463,6 +463,16 @@
       row.schemes.some(scheme => scheme.id === id) ? {...row,activeSchemeId:id} : null);
     return result.ok;
   }
+  // 新方案沿用当前方案已保存的机位与路线，另存后能在相同机位比较；新方案已带机位时不覆盖。
+  function carryCameras(scene, source){
+    const copy = (target, from) => {
+      if (target && target.cameras === undefined && from?.cameras) target.cameras = App.core.deepCopy(from.cameras);
+    };
+    copy(scene.state, source?.state);
+    for (const floor of scene.building?.floors || []){
+      copy(floor.state, source?.building?.floors?.find(item => item.id === floor.id)?.state);
+    }
+  }
   async function createScheme({from = 'baseline', name, snapshot, origin, expectedSceneKey, reviewVersion} = {}){
     const sourceKey = expectedSceneKey ?? activeEditKey();
     const requestedName = cleanName(name);
@@ -475,6 +485,7 @@
       if (!scene?.plan) return null;
       scene.state = {...scene.state, renders:[]};
       for (const floor of scene.building?.floors || []) floor.state = {...floor.state, renders:[]};
+      carryCameras(scene, source.snapshot);
       const createdAt = Date.now();
       const number = nextSchemeNumber(row, requestedName);
       const scheme = {
@@ -1344,6 +1355,8 @@
     projectEndpoint, projectRows, putProject, openNewProject, sceneSignature, renderProjects,
     projectImportSubmitted, openProjects, getActiveProject, switchScheme, createScheme, renameScheme,
     deleteScheme, renameProject, flushActiveProject, openImportedProject, projectSchemesJSON, defaultSchemeName, renderSaveStatus, selectFloor,
+    // 项目系统就绪：默认户型、IndexedDB 读取和首个项目都已装好（自测与外部脚本据此开始）
+    ready: () => projectBoot || Promise.resolve(),
   });
   Object.defineProperties(App.projects, {
     activeProjectId: {get: () => activeProjectId},

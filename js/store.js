@@ -13,11 +13,14 @@
   let BOUNDS = App.plan.FALLBACK_PLAN.bounds;
   let planRev = 0;                     // 每次换方案 +1：3D 用它判断顶层几何要不要重建
   let stateRev = 0;
+  let sceneRev = 0;                    // 只在场景（机位与路线以外）变化时 +1，试搭预览据此判断是否过期
   // PLAN 各字段同步成模块级别名；planRev 变化会让 3D 顶层重建
   function installPlan(plan){
     PLAN = plan; planRev++;
     ui.ceilingPreview = null;
     ui.mepPreview = null;
+    ui.appearancePreview = null;
+    ui.furniturePreview = null;
     WALLS = plan.walls.map(w => {
       if (Array.isArray(w)) return w;
       const curve = App.geom.curvedSpan(w);
@@ -127,6 +130,9 @@
     s.furniture = App.furnitureHeight.migrateLegacyTVStands(s.furniture);
     s.measures = (Array.isArray(s.measures) ? s.measures : []).filter(m => m && m.a && m.b && [m.a.x, m.a.y, m.b.x, m.b.y].every(Number.isFinite));
     s.dimensionMarks = App.dimensions.normalizeMarks(s.dimensionMarks);
+    normalizeAppearance(s);
+    // 机位与路线进入撤销；旧 walk.views 在这里迁成机位一次。
+    App.cameraModel.adopt(s);
     s.walk = normalizeWalk(s.walk);
     s.renders = (Array.isArray(s.renders) ? s.renders : readRenders()).filter(r => r && typeof r.url === 'string').slice(-30);
     s.mep = App.mepModel.normalize(s.mep, PLAN, s);
@@ -143,7 +149,7 @@
   /* ======================= 状态 / 历史 / 存储 ======================= */
   let state;
   const ui = {tool:'select', sel:null, mA:null, mCur:null,
-    layers:{dims:true, labels:true, furn:true, grid:false, bearing:false, wallSnap:true}, ceilingPreview:null, mepPreview:null};
+    layers:{dims:true, labels:true, furn:true, grid:false, bearing:false, wallSnap:true}, ceilingPreview:null, mepPreview:null, appearancePreview:null, furniturePreview:null};
   const view = {x0:0, y0:0, s:.06};
   const undoStack = [], redoStack = [];
   let onProjectSave = () => {};
@@ -162,20 +168,53 @@
     onProjectSave();
   }
   const snap = () => JSON.stringify({plan: PLAN, state: {...state, renders: undefined, walk: undefined}});
-  function restore(snapshot){
+  // 两份快照（已解析）只差机位与路线时为 true：存机位、改路线输出不改场景，
+  // 不应清掉未应用的试搭预览（appearancePreview / furniturePreview），也不推进 sceneRevision。
+  const sceneJson = o => JSON.stringify({plan:o?.plan, state:{...o?.state, renders:undefined, walk:undefined, cameras:undefined}});
+  function camerasOnly(a, b){
+    if (!a?.state || !b?.state || JSON.stringify(a.state.cameras ?? null) === JSON.stringify(b.state.cameras ?? null)) return false;
+    return sceneJson(a) === sceneJson(b);
+  }
+  // current 为撤销 / 重做前的快照；给出时可识别只改机位的一步，保留试搭预览。
+  function restore(snapshot, current){
     let o; try { o = JSON.parse(snapshot); } catch(e){ return; }
+    let keepTryon = false;
+    if (current && o?.plan && o.state){ try { keepTryon = camerasOnly(JSON.parse(current), o); } catch(e){} }
     stateRev++;
+    if (!keepTryon) sceneRev++;
     if (ui.sel?.kind === 'measure') ui.sel = null;
     ui.mepPreview = null;
-    if (o && o.plan && o.state){ const r = App.plan.sanitizePlan(o.plan); if (r.ok) installPlan(r.plan); state = fixState({...o.state, renders: state.renders, walk:state.walk}); }
+    if (!keepTryon){
+      ui.appearancePreview = null;
+      ui.furniturePreview = null;
+    }
+    // 只差机位时户型完全相同，不重装户型（重装会推进 planRev、清掉预览并让 3D 重建）。
+    if (o && o.plan && o.state){ const r = keepTryon ? null : App.plan.sanitizePlan(o.plan); if (r?.ok) installPlan(r.plan); state = fixState({...o.state, renders: state.renders, walk:state.walk}); }
     else if (o && Array.isArray(o.furniture)) state = fixState({...o, renders: state.renders, walk:state.walk});   // 兼容旧格式快照
   }
+  // Finishes of deleted furniture, rooms or walls leave in the same undo step as their target.
+  function normalizeAppearance(s){
+    const appearance = App.appearanceModel.normalize(s.appearance, App.appearanceModel.contextFor(PLAN, s.furniture));
+    if (appearance) s.appearance = appearance; else delete s.appearance;
+  }
   function commit(before){
+    const old = JSON.parse(before);
     App.placement.resolveAll(state);
-    state.mep = App.mepModel.reconcile(before, PLAN, state);
+    state.mep = App.mepModel.reconcile(old, PLAN, state);
+    normalizeAppearance(state);
+    if (state.appearance?.roomFloors){
+      App.appearanceModel.alignFloors(state, old.state, {catalog:App.appearanceCatalog, materials:MATS});
+      normalizeAppearance(state);
+    }
+    const keepTryon = camerasOnly(old, {plan:PLAN, state});
     stateRev++;
+    if (!keepTryon) sceneRev++;
     ui.ceilingPreview = null;
     ui.mepPreview = null;
+    if (!keepTryon){
+      ui.appearancePreview = null;
+      ui.furniturePreview = null;
+    }
     undoStack.push(before);
     if (undoStack.length > 150) undoStack.shift();
     redoStack.length = 0;
@@ -184,8 +223,8 @@
   function mutate(fn){ const b = snap(); fn(); commit(b); App.draw2d.renderAll(); }
   // 撤销 / 重做 / 换方案后：除状态外，材质图案、尺寸标注、门窗也都可能变
   function afterHistory(){ validateSel(); App.geom.buildDefs(); App.draw2d.renderDims(); App.draw2d.renderOpenings(); save(); App.draw2d.renderAll(); }
-  function undo(){ if (!undoStack.length) return App.core.toast(App.core.tr('没有可撤销的操作', 'Nothing to undo')); redoStack.push(snap()); restore(undoStack.pop()); afterHistory(); }
-  function redo(){ if (!redoStack.length) return; undoStack.push(snap()); restore(redoStack.pop()); afterHistory(); }
+  function undo(){ if (!undoStack.length) return App.core.toast(App.core.tr('没有可撤销的操作', 'Nothing to undo')); const now = snap(); redoStack.push(now); restore(undoStack.pop(), now); afterHistory(); }
+  function redo(){ if (!redoStack.length) return; const now = snap(); undoStack.push(now); restore(redoStack.pop(), now); afterHistory(); }
   function selOk(sel){
     if (!sel || !sel.kind) return false;
     if (sel.kind === 'furn') return !!getF(sel.id);
@@ -219,6 +258,7 @@
     BOUNDS: {get: () => BOUNDS},
     planRev: {get: () => planRev},
     revision: {get: () => planRev + ':' + stateRev},
+    sceneRevision: {get: () => planRev + ':' + sceneRev},
     state: {get: () => state, set: value => { state = value; }},
     onProjectSave: {get: () => onProjectSave, set: value => { onProjectSave = value; }},
   });

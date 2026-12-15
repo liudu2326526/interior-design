@@ -586,6 +586,12 @@
     const retainedMeta = retainMep ? fallbackSnapshot.state.mepMeta : mepMeta;
     if (retainedMeta) state.mepMeta = App.core.deepCopy(retainedMeta);
     if (sourceValidation && !fallbackSnapshot) state.sourceValidation = App.core.deepCopy(sourceValidation);
+    // 识别会重编家具号，墙面标识也可能失效；只按房间编号保留地面饰面，并带上对应的计价材料。
+    const floors = App.appearanceModel.normalize({roomFloors:fallbackSnapshot?.state?.appearance?.roomFloors},
+      App.appearanceModel.contextFor(result.plan, []));
+    for (const [roomId, finish] of Object.entries(floors?.roomFloors || {})){
+      App.appearanceModel.setRoomFloor(state, roomId, finish, {catalog:App.appearanceCatalog, materials:result.plan.materials});
+    }
     return {version:2, plan:result.plan, state};
   }
 
@@ -609,6 +615,8 @@
       App.dimensions.clearDraft();
       App.dimensions.closeEditor();
     }
+    // 已有窗帘按几何对应新方案的窗与推拉门（编号随新列表）；对应不上的解除绑定，标记待重新绑定。
+    if (!opts.clearFurniture) App.placement.remapWindowMounts(App.store.state.furniture, App.placement.openingRemap(old, res.plan));
     const recognized = drawingFurniture(opts.furniture);
     if (opts.clearFurniture || recognized.length){
       const current = opts.clearFurniture ? [] : App.store.state.furniture;
@@ -623,6 +631,8 @@
       App.store.state.demolished = []; App.store.state.measures = []; App.store.state.rooms = {};
       delete App.store.state.mep;
       delete App.store.state.mepMeta;
+      delete App.store.state.appearance;
+      delete App.store.state.cameras;
     }
     App.store.state = App.store.fixState(App.store.state);
     App.store.ui.sel = null; App.store.ui.mA = App.store.ui.mCur = null;
@@ -670,7 +680,7 @@
       if (state[key] !== undefined && !Array.isArray(state[key]))
         throw new Error(tr(`${key} 必须是列表。`, `${key} must be an array.`));
     }
-    for (const key of ['rooms','ceiling','walk','mep','mepMeta','sourceValidation']){
+    for (const key of ['rooms','ceiling','walk','mep','mepMeta','sourceValidation','appearance','cameras']){
       if (state[key] != null && !record(state[key])) throw new Error(tr(`${key} 必须是对象。`, `${key} must be an object.`));
     }
     const ids = new Set();
@@ -765,8 +775,8 @@
   }
 
   const sceneFields = {
-    plan: new Set(['name', 'bounds', 'walls', 'wins', 'windowHeights', 'doors', 'slides', 'openingModels', 'rooms', 'materials']),
-    state: new Set(['furniture', 'rooms', 'demolished', 'measures', 'ceiling', 'mep']),
+    plan: new Set(['name', 'bounds', 'walls', 'wins', 'windowHeights', 'doors', 'slides', 'openingModels', 'rooms', 'materials', 'wallMountIds']),
+    state: new Set(['furniture', 'rooms', 'demolished', 'measures', 'ceiling', 'mep', 'appearance']),
   };
   const planSpanGroups = {
     walls:{prefix:'w', fields:['wallMountIds']},
@@ -850,6 +860,8 @@
   const ceilingChange = change => change?.path?.[0] === 'state' && change.path[1] === 'ceiling';
   const roomTypeChange = path => path?.length === 4 && path[0] === 'plan' && path[1] === 'rooms' && path[3] === 'type';
   const mepChange = change => (change?.path?.[0] === 'state' && change.path[1] === 'mep') || roomTypeChange(change?.path);
+  const appearanceChange = change => change?.path?.[0] === 'state' && change.path[1] === 'appearance';
+  const wallMountIdsChange = change => change?.path?.[0] === 'plan' && change.path[1] === 'wallMountIds';
   const hasMepChanges = op => op?.op === 'editScene' && Array.isArray(op.changes) && op.changes.some(mepChange);
 
   function mepChangesForOps(ops){
@@ -889,6 +901,27 @@
     });
   }
 
+  // 外观绑定可直接写到尚未建立的容器：appearance、roomFloors / furnitureSlots / wallFaces 及其下的家具或墙。
+  function seedAppearancePath(draft, path){
+    if (path.length < 3) return;
+    let node = draft.state.appearance ??= {version:1};
+    for (const key of path.slice(2, Math.min(path.length - 1, path[2] === 'roomFloors' ? 3 : 4))){
+      if (!isSceneRecord(node) || typeof key !== 'string' || key === '-' || unsafeSceneKeys.has(key)) return;
+      node = Object.hasOwn(node, key) ? node[key] : (node[key] = {});
+    }
+  }
+
+  // 严格校验外观改动；未改动的旧绑定随被删除的房间、家具或墙一起丢弃。
+  function validateAppearance(raw, previous, plan, furniture){
+    const model = App.appearanceModel;
+    const appearance = model.validate(raw, {...model.contextFor(plan, furniture), previous}, App.appearanceCatalog);
+    const at = (root, path) => path.slice(2).reduce((node, key) => node?.[key], root);
+    if (model.diffItems(previous, raw).some(item => item.after && !sceneDataRetained(at(raw, item.path), at(appearance, item.path)))){
+      throw new Error(App.core.tr('材质绑定无效，本次编辑未应用', 'Invalid finish bindings; the edit was not applied'));
+    }
+    return appearance;
+  }
+
   function checkSceneChanges(changes){
     if (!Array.isArray(changes) || !changes.length || changes.length > 200){
       throw new Error(App.core.tr('场景编辑需要 1 至 200 项改动', 'A scene edit needs 1 to 200 changes'));
@@ -900,6 +933,7 @@
     const draft = JSON.parse(App.store.snap());
     const priorCeiling = changes.some(ceilingChange) ? App.ceilingFurniture.current() : null;
     if (priorCeiling) draft.state.ceiling = App.core.deepCopy(priorCeiling);
+    const previousAppearance = App.core.deepCopy(App.store.state.appearance);
     // 追踪洞口和墙的原对象，使索引变化时高度、挂装及选中对象仍然对应。
     const originals=Object.fromEntries(Object.keys(planSpanGroups).map(group => [group,[...draft.plan[group]]]));
     for (const change of changes){
@@ -909,7 +943,14 @@
       const tracking=group && planSpanGroups[group];
       const previousItems=tracking && path.length<=3 && tracking.fields.some(field => draft.plan[field]) ? [...previous] : null;
       const replaced=group && path.length===3 && change.action==='replace' && previous?.[path[2]];
+      if (appearanceChange(change)) seedAppearancePath(draft, path);
+      const priorMountIds=wallMountIdsChange(change) ? Object.entries(draft.plan.wallMountIds || {}) : null;
       patchSceneValue(draft,change);
+      // 挂装标识只能追加：直接改 wallMountIds 时必须保留编辑前的每个条目（墙编辑引起的重新编号另行跟随）。
+      if (priorMountIds && priorMountIds.some(([address,id]) => draft.plan.wallMountIds?.[address] !== id)){
+        throw new Error(App.core.tr('挂装标识只能为尚无标识的墙追加，不能删除或改写已有条目，本次编辑未应用',
+          'Wall mount IDs can only be added for walls without one; existing entries cannot be removed or changed. The edit was not applied'));
+      }
       if (roomTypeChange(path)){
         const room = draft.plan.rooms[path[2]];
         if (change.action === 'remove') delete room.typeSource;
@@ -1058,10 +1099,25 @@
           mount.side *= -1;
         }
       }
+      if (JSON.stringify(stateDraft.appearance?.wallFaces?.[id]) === JSON.stringify(previousAppearance?.wallFaces?.[id])){
+        App.appearanceModel.flipWallFaces(stateDraft.appearance, id);
+        App.appearanceModel.flipWallFaces(previousAppearance, id);
+      }
     }
+    // 窗与推拉门编号随列表变化：未被本次改动的窗帘跟随原来的洞口；洞口被删除时解除绑定并标记待重新绑定。
+    App.placement.remapWindowMounts(items, (windowId, item) => {
+      const prior=App.store.getF(item.id)?.placement;
+      if (prior?.kind!=='window' || prior.windowId!==windowId) return undefined;
+      return String(windowId).startsWith('slide') ? remap('slides','slide',windowId) : remapWindow(windowId);
+    });
     const combined = App.ceilingFurniture.split(stateDraft.ceiling, items, Boolean(priorCeiling), priorCeiling);
     combined.furniture = validateChangedCeilingItems(combined, plan.rooms);
     App.windowHeight.validateScene(plan,combined.ceiling,demolished);
+    if (changes.some(appearanceChange)){
+      const appearance = validateAppearance(stateDraft.appearance, previousAppearance, plan, combined.furniture);
+      if (appearance) stateDraft.appearance = appearance;
+      else delete stateDraft.appearance;
+    }
 
     const selectedWindow = App.store.ui.sel?.kind === 'window' ? remapWindow(App.store.ui.sel.id) : null;
     const openingId = App.store.ui.sel?.kind === 'opening' ? App.store.ui.sel.id : null;
@@ -1176,6 +1232,11 @@
         App.placement.onWall(f,op.hostId,op.centerHeight,op.side);
         f.baseSource=op.baseSource ?? 'ai';
       }
+      else if (op.mode==='window'){
+        // 窗帘挂到窗：宽度、标高随窗洞计算；未给 windowId 时取最近的窗。
+        const settings=Object.fromEntries(['open','overhang','drop'].filter(key=>op[key]!==undefined).map(key=>[key,op[key]]));
+        App.placement.onWindow(f,op.windowId,settings);
+      }
       else if (op.mode==='surface'){
         const host=op.surface==='bay' ? App.store.ROOMS.find(r=>r.id===op.hostId) : App.store.getF(op.hostId);
         App.placement.onSurface(f,host);
@@ -1198,6 +1259,19 @@
       if (!App.ceilingFurniture.is(placed) && !placed.placement) App.interact.pushOut(placed);
       App.store.state.furniture.push(placed);
       return f.id;
+    },
+    // AI 试搭的新增软装（契约 §4 addDecor）：按窗、墙、顶面或地面解析成带安装关系的家具；ref 只是临时编号。
+    addDecor(op){
+      const resolved = App.decorPlacement.resolve(op);
+      const item = {...resolved.item};
+      if (resolved.wallMount){
+        const ids = App.store.PLAN.wallMountIds ??= {};
+        ids[resolved.wallMount.key] ??= resolved.wallMount.id;
+        item.placement = {...item.placement, hostId:ids[resolved.wallMount.key]};
+      }
+      do { item.id = App.geom.uid(); } while (App.store.getF(item.id));
+      App.store.state.furniture.push(item);
+      return item.id;
     },
     deleteFurniture(op){
       const f = App.store.getF(op.id); if (!f) return null;
@@ -1233,7 +1307,33 @@
     },
   };
 
-  // 一批操作整体作为一个撤销步骤；未知 id 跳过不抛错，返回 {applied, skipped, errors}
+  // 同批 addDecor 的临时编号 new-… 换成真实家具 ID：后续操作的 id / hostId、台面宿主和
+  // ["state","appearance","furnitureSlots",ref,slot] 饰面路径都指向新物件。引用的物件未添加（失败或排在其后）时该条失败。
+  function resolveDecorRefs(op, refs, pending){
+    const map = value => {
+      if (typeof value !== 'string' || !pending.has(value)) return value;
+      if (refs.has(value)) return refs.get(value);
+      throw new Error(App.core.tr(`引用的新增软装 ${value} 未添加`, `New decor ${value} was not added`));
+    };
+    if (!pending.size || !op || typeof op !== 'object') return op;
+    if (op.op === 'editScene'){
+      if (!Array.isArray(op.changes)) return op;
+      return {...op, changes:op.changes.map(change => {
+        const path = change?.path;
+        if (!Array.isArray(path) || path[0] !== 'state' || path[1] !== 'appearance' || path[2] !== 'furnitureSlots' || !pending.has(path[3])) return change;
+        return {...change, path:[...path.slice(0, 3), map(path[3]), ...path.slice(4)]};
+      })};
+    }
+    if (op.op === 'addDecor'){
+      return typeof op.mount?.surface === 'string' && pending.has(op.mount.surface) ? {...op, mount:{...op.mount, surface:map(op.mount.surface)}} : op;
+    }
+    const out = {...op};
+    for (const key of op.op === 'addFurniture' ? [] : ['id', 'hostId']) if (Object.hasOwn(op, key)) out[key] = map(op[key]);
+    return out;
+  }
+
+  // 一批操作整体作为一个撤销步骤；未知 id 跳过不抛错，返回 {applied, skipped, errors}。
+  // 含挂装（placeFurniture）或新增软装（addDecor）的批次是原子的：任一条失败整批还原，不提交部分结果。
   function applyOps(ops){
     let list = Array.isArray(ops) ? ops : [];
     const res = {applied:0, skipped:0, errors:[]};
@@ -1244,6 +1344,9 @@
     }
     const b = App.store.snap();
     const atomicPlacement=list.some(op=>op?.op==='placeFurniture');
+    const decorRefs=new Set(list.filter(op=>op?.op==='addDecor' && typeof op.ref==='string').map(op=>op.ref));
+    const atomic=atomicPlacement || list.some(op=>op?.op==='addDecor');
+    const addedDecor=new Map();
     const previousSelection=App.store.ui.sel;
     let touch = false;
     list.forEach((op, i) => {
@@ -1254,13 +1357,18 @@
       try {
         if (atomicPlacement && name==='addFurniture' && op.id && App.store.getF(op.id))
           throw new Error(App.core.tr('新增家具 ID 已被占用','The new furniture ID is already in use'));
-        const out = OPS[name](op);
+        if (name==='addDecor' && addedDecor.has(op.ref))
+          throw new Error(App.core.tr(`编号 ${op.ref} 重复`, `Duplicate ref ${op.ref}`));
+        const out = OPS[name](resolveDecorRefs(op, addedDecor, decorRefs));
         if (out === null || out === false){
           res.skipped++; res.errors.push(App.core.tr(`第 ${i + 1} 条（${name}）：目标不存在或参数无效`, `#${i + 1} (${name}): missing target or invalid arguments`));
-        } else { res.applied++; touch = true; }
+        } else {
+          if (name==='addDecor' && typeof out==='string') addedDecor.set(op.ref, out);
+          res.applied++; touch = true;
+        }
       } catch(e){ res.skipped++; res.errors.push(App.core.tr(`第 ${i + 1} 条（${name}）：${e.message}`, `#${i + 1} (${name}): ${e.message}`)); }
     });
-    if (atomicPlacement && res.skipped){
+    if (atomic && res.skipped){
       App.store.restore(b);
       App.store.ui.sel=previousSelection;
       App.store.afterHistory();
@@ -1279,6 +1387,7 @@
     applyOps,
     prepareCeilingEdit,
     prepareMepEdit,
+    prepareSceneEdit,
     getSelection: () => App.store.ui.sel ? {kind:App.store.ui.sel.kind, id:App.store.ui.sel.id} : {kind:null, id:null},
     select: sel => App.interact.select(sel),
     flyToRoom(id){ if (is3D() && App.view3d?.flyToRoom){
@@ -1298,7 +1407,7 @@
   };
 
   Object.assign(App.io, {
-    download, dataURLBlob, paintMepDraftBadge, is3D, TIPS, setView, toggleView, setWorkspaceMode, studioEnterRoom, toggleFullscreen, syncFullscreen,
+    download, projectFileName, dataURLBlob, paintMepDraftBadge, is3D, TIPS, setView, toggleView, setWorkspaceMode, studioEnterRoom, toggleFullscreen, syncFullscreen,
     hasMepChanges, mepChangesForOps,
     drawingFurniture, drawingCeilingMeta, snapshotFromRecognition, applyPlan, loadPlanFile, hasStoredPlan, hydrateDefaultPlan, refit, studio,
     validateProjectSnapshot,

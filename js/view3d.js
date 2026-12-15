@@ -42,8 +42,9 @@ globalThis.App.initializeView3d = async function(){
   const PC = () => App.store.PLAN ? {x: App.store.PLAN.bounds.x + App.store.PLAN.bounds.w/2, y: App.store.PLAN.bounds.y + App.store.PLAN.bounds.h/2} : {x:6000, y:5300};
   const wx = x => (x - PC().x) / 1000, wz = y => (y - PC().y) / 1000, M = v => v / 1000;
   const SW = () => stage.clientWidth, SH = () => stage.clientHeight;
+  // fine: display-only quality switch. It never enters state, history or the saved design.
   const opt = {cut:2.8, furn:true, labels:true, night:false, hour:10, mode:'orbit', transparency:0,
-    ceiling:null, mepDevices:false, mepRuns:false};
+    ceiling:null, mepDevices:false, mepRuns:false, fine:false};
   const layoutWorkspace = () => App.store.ui.mode === 'plan';
   const ceilingWorkspace = () => App.store.ui.mode === 'ceiling';
   const mepWorkspace = () => App.store.ui.mode === 'mep';
@@ -59,7 +60,7 @@ globalThis.App.initializeView3d = async function(){
   let renderer, labelRenderer, scene, camera, orbit, walkCtl, hemi, sun, ground, glassMat, wallMat, capMat, frameMat;
   let archFloor, archUp, furnG, labelG, lampG, ceilingG, mepG, colliders = [], selKey = null, selHelper = null;
   let attachedBays = [];
-  let sigArch = '', sigFurn = '', sigLabels = '', sigMep = '', syncedWorkspace, grow = 1, furnGrow = 1;
+  let sigArch = '', sigFurn = '', sigLabels = '', sigMep = '', sigAppearance = '', sigLamps = '', syncedWorkspace, grow = 1, furnGrow = 1;
   const xrayMats = new Map(), xrayMeshes = new Map();
   const mepGroups = new Map();
   let mepCircuit = null, captureView = false, archBuilds = 0;
@@ -108,6 +109,7 @@ globalThis.App.initializeView3d = async function(){
     hemi = new THREE.HemisphereLight(0xfffcf7, 0xf0efeb, 2.1);
     sun = new THREE.DirectionalLight(0xfff1dd, 2.6);
     sun.castShadow = true; sun.shadow.mapSize.setScalar(App.core.COARSE ? 2048 : 4096);   // 平板 GPU 用小一点的阴影贴图
+    sun.shadow.autoUpdate = false;                                                         // 按需刷新，见 syncSunShadow
     Object.assign(sun.shadow.camera, {left:-11, right:11, top:11, bottom:-11, near:1, far:60});
     sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
     ground = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), new THREE.MeshStandardMaterial({color:0xf2eee7, roughness:1}));
@@ -157,6 +159,7 @@ globalThis.App.initializeView3d = async function(){
     cv.addEventListener('pointermove', e => {
       if (!fdrag || e.pointerId !== fdrag.pid) return;
       if (!fdrag.moved && Math.hypot(e.clientX - fdrag.sx, e.clientY - fdrag.sy) < App.core.TAP) return;
+      if (!fdrag.dragging){ fdrag.dragging = true; fine?.setDragging(true); }
       if (fdrag.mounted) fdrag.attempted = true;
       const f = App.store.getF(fdrag.id);
       const g=fdrag.mounted ? ceilingAt(e.clientX,e.clientY) : dragAt(e.clientX,e.clientY,fdrag.pickY);
@@ -169,6 +172,7 @@ globalThis.App.initializeView3d = async function(){
         const height=ceilingModel.fixtureHeight(ceiling(),def,mounting);
         mountedFixtures.get(f.id)?.position.set(wx(proposed.cx),M(height),wz(proposed.cy));
         fdrag.proposed=proposed;fdrag.moved=true;cv.style.cursor='grabbing';
+        invalidate();
         return;
       }
       fdrag.moved = true; cv.style.cursor = 'grabbing';
@@ -183,10 +187,12 @@ globalThis.App.initializeView3d = async function(){
         model.position.set(wx(item.cx),M(App.placement.elevation(item).base),wz(item.cy));
         model.rotation.y=-item.rot*Math.PI/180;
       }
+      invalidate();
     });
     const endF = e => {
       if (!fdrag || e.pointerId !== fdrag.pid) return;
       const d = fdrag; fdrag = null; orbit.enabled = d.orbitEnabled; cv.style.cursor = '';
+      if (d.dragging) fine?.setDragging(false);
       if (!d.moved){
         if (d.attempted && e.type==='pointerup') App.core.toast(App.core.tr('顶装件需完整落在安装面内','The entire fixture must fit within the mounting surface'));
         return;
@@ -238,7 +244,7 @@ globalThis.App.initializeView3d = async function(){
     });
     new ResizeObserver(() => {
       const width = SW(), height = SH();
-      if (!width || !height) return;
+      if (!width || !height || recording) return;   // 录制中画布尺寸由导出固定，结束时再按舞台恢复
       renderer.setSize(width, height); labelRenderer.setSize(width, height);
       camera.aspect = width/height; camera.updateProjectionMatrix();
       if (active && wholeView && !anim){
@@ -246,11 +252,9 @@ globalThis.App.initializeView3d = async function(){
         if (fly) fly.B = fitted;
         else setPose(fitted);
       }
-      if (active){
-        renderer.render(scene, camera);
-        labelRenderer.render(scene, camera);
-      }
+      if (active) renderFrame();
     }).observe(stage);
+    createFineStatus();
     bindUI();
     inited = true;
   }
@@ -316,9 +320,443 @@ globalThis.App.initializeView3d = async function(){
     return floorMats[key] = new THREE.MeshStandardMaterial({map:t, roughness:s.rough});
   }
 
-  const {box, metal, buildFurniture} = App.view3dModels.create({THREE, RoundedBoxGeometry, wx, wz, M, mat, rng,
+  const {box, metal, buildFurniture, art} = App.view3dModels.create({THREE, RoundedBoxGeometry, wx, wz, M, mat, rng,
     materials:{get glassMat(){ return glassMat; }, get frameMat(){ return frameMat; }},
   });
+
+  /* ======================= 方案材质（state.appearance） ======================= */
+  // Shared materials (mat(), floorMat(), GLB templates) are never edited. A finish swaps the
+  // mesh's material reference to a derived material; the original stays here for restoring.
+  const baseMaterials = new WeakMap(), baseGeometries = new WeakMap();
+  const appearanceMaterials = new Map(), appearanceTextures = new Map(), appearanceGeometries = new Map();
+  const appearanceGeometrySet = new WeakSet(), textureFiles = new Map();
+  const NEUTRAL_FINISH = '#bdb6ab';
+  const MAP_SLOTS = [['color','map'], ['normal','normalMap'], ['rough','roughnessMap']];
+  // Open models carry no slot names, so their mesh and material names are matched instead.
+  const MODEL_SLOT_NAMES = [
+    ['pillows', /pillow|throw|cushion_?small|抱枕/i],
+    ['upholstery', /fabric|cloth|cushion|seat|textile|leather|uphol|velvet|linen|boucle|sofa|布|皮/i],
+    ['bedding', /bedding|sheet|duvet|blanket|quilt|pillow|linen|fabric|cloth|床品|被/i],
+    ['legs', /leg|foot|feet|腿|脚/i],
+    ['top', /top|marble|stone|glass|counter|台面/i],
+    ['frame', /frame|wood|base|struct|metal|steel|框/i],
+    ['body', /body|cabinet|carcass|door|drawer|panel|wood|柜/i],
+  ];
+  let textureLoader, appearanceInUse = false, defaultFinishes = new Map();
+  let appearanceRecords = {applied:new Map(), unmatched:new Map()};
+  const appearanceModel = () => App.appearanceModel;
+  const hasFinishes = appearance => ['roomFloors','furnitureSlots','wallFaces'].some(group => Object.keys(appearance?.[group] ?? {}).length);
+  const catalogEntry = finish => App.appearanceCatalog?.get?.(finish.assetId) ?? null;
+  const texturesAvailable = () => location.protocol !== 'file:';
+
+  function activeAppearance(){
+    const {state, ui} = App.store;
+    return appearanceModel()?.effective ? appearanceModel().effective(state.appearance, ui.appearancePreview) : state.appearance;
+  }
+
+  function appearanceScopes(){
+    const active = {active:true, plan:App.store.PLAN, up:archUp, slab:archFloor, furniture:furnG, appearance:activeAppearance()};
+    const scopes = [active];
+    if (building) for (const [id, context] of renderedFloors){
+      if (id === building.activeFloorId){ active.floorId = id; continue; }
+      const floor = buildingFloor(id);
+      scopes.push({floorId:id, plan:floor.plan, up:context.up, slab:context.slab, furniture:context.furniture, appearance:floor.state.appearance});
+    }
+    return scopes;
+  }
+
+  function defaultFinish(request){
+    const key = JSON.stringify(request);
+    if (!defaultFinishes.has(key)) defaultFinishes.set(key, App.appearanceCatalog?.defaultFine?.(request) ?? null);
+    return defaultFinishes.get(key);
+  }
+
+  // Linear mean of a colour map, measured from the decoded image so tinting stays correct even
+  // when the catalogue's recorded average lags behind a re-exported texture.
+  function meanColor(image){
+    const size = 16, canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const context = canvas.getContext('2d', {willReadFrequently:true});
+    context.drawImage(image, 0, 0, size, size);
+    const data = context.getImageData(0, 0, size, size).data, sum = [0, 0, 0];
+    const linear = v => (v /= 255) <= .04045 ? v/12.92 : ((v + .055)/1.055)**2.4;
+    for (let i = 0; i < data.length; i += 4) for (let k = 0; k < 3; k++) sum[k] += linear(data[i + k]);
+    return new THREE.Color(...sum.map(v => v/(size*size)));
+  }
+
+  // One Texture per map file; repeat and rotation variants are clones that share its Source.
+  function textureFile(path, color){
+    let file = textureFiles.get(path);
+    if (file) return file;
+    textureLoader ??= new THREE.TextureLoader();
+    file = {state:'loading', texture:null, mean:null};
+    file.ready = textureLoader.loadAsync(App.appearanceCatalog?.url?.(path) ?? path).then(texture => {
+      texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+      texture.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+      if (color){
+        try { file.mean = meanColor(texture.image); }
+        catch { file.mean = null; }
+      }
+      file.texture = texture;
+      file.state = 'ready';
+    }, () => { file.state = 'failed'; }).finally(() => { updateFineStatus(); invalidate(); });
+    textureFiles.set(path, file);
+    updateFineStatus();
+    return file;
+  }
+
+  // Greyscale scans of tintable fabrics and tiles are dark, so multiplying them up to a light tint clips
+  // the weave. Re-centre their luminance on a light grey once per file; the tint then only scales it.
+  const DETAIL_GREY = 200, DETAIL_CONTRAST = .85;
+  function detailTexture(file){
+    if (file.detail === undefined){
+      try {
+        const image = file.texture.image, canvas = document.createElement('canvas');
+        canvas.width = image.width; canvas.height = image.height;
+        const context = canvas.getContext('2d', {willReadFrequently:true});
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height), data = pixels.data;
+        let sum = 0;
+        for (let i = 0; i < data.length; i += 4) sum += data[i]*.2126 + data[i + 1]*.7152 + data[i + 2]*.0722;
+        const mean = sum/(data.length/4);
+        for (let i = 0; i < data.length; i += 4) for (let k = 0; k < 3; k++) data[i + k] = DETAIL_GREY + (data[i + k] - mean)*DETAIL_CONTRAST;
+        context.putImageData(pixels, 0, 0);
+        const texture = new THREE.CanvasTexture(canvas);
+        texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.anisotropy = file.texture.anisotropy;
+        file.detail = {texture, mean:meanColor(canvas)};
+      } catch { file.detail = null; }
+    }
+    return file.detail ?? {texture:file.texture, mean:file.mean};
+  }
+
+  function textureVariant(source, repeat, rotation){
+    const key = [source.uuid, ...repeat, rotation].join('|');
+    let texture = appearanceTextures.get(key);
+    if (!texture){
+      texture = source.clone();
+      texture.repeat.set(...repeat);
+      texture.rotation = rotation;
+      appearanceTextures.set(key, texture);
+    }
+    return texture;
+  }
+
+  function textureCounts(){
+    const files = [...textureFiles.values()];
+    const count = state => files.filter(file => file.state === state).length;
+    return {total:files.length, loading:count('loading'), ready:count('ready'), failed:count('failed')};
+  }
+
+  // Divide by the colour map's average so the textured surface averages to the chosen tint.
+  // Wood grain and stone keep their own colour and take only a hint of the tint.
+  function tintToMap(material, entry, mean){
+    const {tint, tintable} = material.userData.appearance, average = mean ?? new THREE.Color(entry.average ?? entry.swatch ?? NEUTRAL_FINISH);
+    const ratio = new THREE.Color(...['r','g','b'].map(k => Math.min(8, tint[k] / Math.max(average[k], .01))));
+    material.color.copy(tintable ? ratio : new THREE.Color(1, 1, 1).lerp(ratio, .2));
+  }
+
+  function attachMaps(material, entry, finish){
+    const [sx, sy] = entry.sizeMm ?? [1000, 1000], scale = finish.scale ?? 1;
+    const repeat = [1000/(sx*scale), 1000/(sy*scale)], rotation = THREE.MathUtils.degToRad(finish.rotationDeg ?? 0);
+    for (const [kind, slot] of MAP_SLOTS){
+      const path = entry.maps[kind];
+      if (!path) continue;
+      const file = textureFile(path, kind === 'color');
+      const attach = () => {
+        if (file.state !== 'ready' || material.userData.disposed) return;
+        const {texture, mean} = kind === 'color' && material.userData.appearance.tintable ? detailTexture(file) : {texture:file.texture, mean:file.mean};
+        material[slot] = textureVariant(texture, repeat, rotation);
+        if (kind === 'normal') material.normalScale.setScalar(entry.normalScale ?? 1);
+        if (kind === 'color') tintToMap(material, entry, mean);
+        // three.js multiplies roughness by the map; scale it so the product averages to the catalogue value.
+        // The shader clamps the product, so a factor above 1 is fine for glossy-mapped scans.
+        if (kind === 'rough') material.roughness = (entry.roughness ?? .8)/(entry.roughAverage || entry.roughness || 1);
+        material.needsUpdate = true;
+        invalidate();
+        schedulePrecompile();                    // 贴图到位会换着色器变体，合并几帧内的到位一起后台编译
+      };
+      if (file.state === 'ready') attach();
+      else file.ready.then(attach);
+    }
+  }
+
+  const CLOTH_KINDS = new Set(['fabric', 'carpet']);
+  function finishMaterial(finish, {use, shade = 1, base, plan}){
+    const entry = catalogEntry(finish);
+    const textured = opt.fine && Boolean(entry?.maps) && texturesAvailable();
+    // Design mode keeps the procedural floor pattern of the priced floor material.
+    if (!opt.fine && use === 'floor' && plan?.materials?.[entry?.floorMat]) return floorMat(entry.floorMat, plan.materials[entry.floorMat].sw);
+    const mode = textured ? 'fine' : 'design';
+    // Side and fallback roughness come from the mesh's own material, so they are part of the identity.
+    const key = [appearanceModel()?.finishKey?.(finish) ?? JSON.stringify(finish), mode, use, shade, base?.side ?? THREE.FrontSide,
+      entry?.roughness ?? base?.roughness ?? ''].join('|');
+    let material = appearanceMaterials.get(key);
+    if (material) return material;
+    const tint = new THREE.Color(finish.tint ?? entry?.swatch ?? NEUTRAL_FINISH).multiplyScalar(shade);
+    const params = {color:tint.clone(), roughness:entry?.roughness ?? base?.roughness ?? .8,
+      metalness:entry?.metalness ?? 0, side:base?.side ?? THREE.FrontSide};
+    // 布面（有无贴图都算）：压低镜面（F0、F90 都乘 .3）并加柔和绒光，阳光掠射时不再像缎面或塑料；
+    // 环境反射减半。皮革仍用标准材质，保留光泽。
+    const cloth = CLOTH_KINDS.has(entry?.kind);
+    material = cloth ? new THREE.MeshPhysicalMaterial({...params, specularIntensity:.3, sheen:textured ? .3 : .22, sheenRoughness:.85,
+      sheenColor:tint.clone().lerp(new THREE.Color(1, 1, 1), .15).multiplyScalar(.6)})
+      : new THREE.MeshStandardMaterial(params);
+    if (cloth) material.envMapIntensity = .5;
+    material.userData.appearance = {assetId:finish.assetId, tint, tintable:entry?.tintable !== false, mode};
+    if (envTex && (material.metalness > 0 || material.roughness < .4)){
+      material.envMap = envTex; material.userData.env = material.metalness > .5 ? 1 : .5; material.envMapIntensity = material.userData.env*envK;
+    }
+    if (textured) attachMaps(material, entry, finish);
+    appearanceMaterials.set(key, material);
+    return material;
+  }
+
+  function restoreMesh(mesh){
+    const geometry = baseGeometries.get(mesh);
+    if (geometry){ mesh.geometry = geometry; baseGeometries.delete(mesh); }
+    if (baseMaterials.has(mesh)) mesh.material = baseMaterials.get(mesh);
+    else baseMaterials.set(mesh, mesh.material);
+    return mesh.material;
+  }
+
+  function useGeometry(mesh, geometry, used){
+    if (geometry === mesh.geometry) return;
+    baseGeometries.set(mesh, mesh.geometry);
+    mesh.geometry = geometry;
+    used.geometries.add(geometry);
+  }
+
+  // Box projection in metres within `space` (the furniture root or the wall's floor group), so
+  // texture scale matches the catalogue size whatever the mesh's own scale. `sides` regroups the
+  // vertical faces of a curved wall by which side of the wall they face.
+  const relMatrix = new THREE.Matrix4();
+  const triangle = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const faceNormal = new THREE.Vector3(), faceCenter = new THREE.Vector3(), edge = new THREE.Vector3();
+  function metricGeometry(mesh, space, {uv, sides}){
+    const source = mesh.geometry;
+    relMatrix.copy(space.matrixWorld).invert().multiply(mesh.matrixWorld);
+    const key = [source.uuid, relMatrix.elements.map(v => v.toFixed(4)).join(','), uv ? 'uv' : '', sides ? 'sides' : ''].join('|');
+    let geometry = appearanceGeometries.get(key);
+    if (geometry) return geometry;
+    geometry = source.index ? source.toNonIndexed() : source.clone();
+    const position = geometry.attributes.position, count = position.count/3;
+    const uvs = uv ? new Float32Array(position.count*2) : null, classes = sides ? new Int8Array(count) : null;
+    const groupOf = t => geometry.groups.find(group => t*3 >= group.start && t*3 < group.start + group.count)?.materialIndex ?? 0;
+    for (let t = 0; t < count; t++){
+      for (let k = 0; k < 3; k++) triangle[k].fromBufferAttribute(position, t*3 + k).applyMatrix4(relMatrix);
+      faceNormal.subVectors(triangle[2], triangle[1]).cross(edge.subVectors(triangle[0], triangle[1])).normalize();
+      const ax = Math.abs(faceNormal.x), ay = Math.abs(faceNormal.y), az = Math.abs(faceNormal.z);
+      if (uvs) for (let k = 0; k < 3; k++){
+        const p = triangle[k], [u, v] = ax >= ay && ax >= az ? [p.z, p.y] : ay >= az ? [p.x, p.z] : [p.x, p.y];
+        uvs[(t*3 + k)*2] = u; uvs[(t*3 + k)*2 + 1] = v;
+      }
+      if (classes){
+        const group = groupOf(t);
+        if (group !== 1 || ay > .5){ classes[t] = group === 1 ? 1 : 0; continue; }
+        faceCenter.copy(triangle[0]).add(triangle[1]).add(triangle[2]).divideScalar(3).addScaledVector(faceNormal, .05);
+        const side = sides(faceCenter);
+        classes[t] = side === -1 ? 2 : side === 1 ? 3 : 1;
+      }
+    }
+    if (uvs) geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    if (classes){
+      const index = [];
+      geometry.clearGroups();
+      for (let materialIndex = 0; materialIndex < 4; materialIndex++){
+        const start = index.length;
+        for (let t = 0; t < count; t++) if (classes[t] === materialIndex) index.push(t*3, t*3 + 1, t*3 + 2);
+        if (index.length > start) geometry.addGroup(start, index.length - start, materialIndex);
+      }
+      geometry.setIndex(index);
+    }
+    appearanceGeometries.set(key, geometry);
+    appearanceGeometrySet.add(geometry);
+    return geometry;
+  }
+
+  function recordAppearance(scope, {kind, target, slot, finish, material, source}){
+    const entry = {kind, target, slot, assetId:finish.assetId, mode:material.userData.appearance?.mode ?? 'design',
+      materialId:material.id, source, specular:material.specularIntensity ?? 1, sheen:material.sheen ?? 0,
+      ...(scope.active ? {} : {floorId:scope.floorId})};
+    appearanceRecords.applied.set([scope.floorId, kind, target, slot].join('|'), entry);
+  }
+
+  // Wall side as App.placement.wallSide defines it (+1 right, -1 left along the drawn wall).
+  // Passive floors are not the editor's active plan, so their side is computed from their own walls.
+  function wallSideAt(scope, wallId, point){
+    const x = PC().x + point.x*1000, y = PC().y + point.z*1000;
+    if (scope.active) return App.placement.wallSide(wallId, x, y);
+    const wall = scope.plan.walls[Number(wallId.slice(1))];
+    if (!wall) return undefined;
+    let signed;
+    if (!Array.isArray(wall) || wall[6]){
+      const curve = Array.isArray(wall) ? wall[6] : App.geom.curvedSpan(wall);
+      signed = -Math.sign(curve.sweep)*(Math.hypot(x - curve.cx, y - curve.cy) - curve.radius);
+    } else signed = wall[2] - wall[0] >= wall[3] - wall[1] ? y - (wall[1] + wall[3])/2 : (wall[0] + wall[2])/2 - x;
+    return Math.abs(signed) < .01 ? undefined : Math.sign(signed);
+  }
+
+  function dressFloor(mesh, scope, used){
+    const base = restoreMesh(mesh), room = mesh.userData.room;
+    const explicit = scope.appearance?.roomFloors?.[room];
+    const finish = explicit ?? (opt.fine ? defaultFinish({surface:'floor', floorKind:mesh.userData.floorKind}) : null);
+    if (!finish) return;
+    const material = finishMaterial(finish, {use:'floor', base:Array.isArray(base) ? base[0] : base, plan:scope.plan});
+    mesh.material = Array.isArray(base) ? [material, ...base.slice(1)] : material;
+    used.materials.add(material);
+    watchXray(mesh, 'floor');
+    recordAppearance(scope, {kind:'roomFloor', target:room, slot:'floor', finish, material, source:explicit ? 'explicit' : 'default'});
+  }
+
+  function dressWall(mesh, scope, used){
+    const base = restoreMesh(mesh), {wallId} = mesh.userData;
+    const mountId = wallId && scope.plan.wallMountIds?.[wallId];
+    const faces = mountId ? scope.appearance?.wallFaces?.[mountId] : null;
+    const fallback = opt.fine ? defaultFinish({surface:'wall', color:'#' + wallMat.color.getHexString()}) : null;
+    if (!faces && !fallback) return;
+    const dressed = side => {
+      const explicit = side === 1 ? faces?.right : side === -1 ? faces?.left : undefined;
+      const finish = explicit ?? fallback;
+      if (!finish) return null;
+      const material = finishMaterial(finish, {use:'wall', base:wallMat});
+      used.materials.add(material);
+      recordAppearance(scope, explicit
+        ? {kind:'wallFace', target:mountId, slot:side === 1 ? 'right' : 'left', finish, material, source:'explicit'}
+        : {kind:'wallFace', target:wallId ?? 'lintel', slot:'wall', finish, material, source:'default'});
+      return material;
+    };
+    if (mesh.geometry.type === 'BoxGeometry'){
+      const {width, depth} = mesh.geometry.parameters, materials = base.slice();
+      // Box faces: 0 +x, 1 -x, 4 +z, 5 -z. The top cap (2) keeps the cut-wall colour.
+      for (const [index, nx, nz] of [[0, 1, 0], [1, -1, 0], [4, 0, 1], [5, 0, -1]]){
+        const probe = mesh.position.clone().add(new THREE.Vector3(nx*(width/2 + .05), 0, nz*(depth/2 + .05)));
+        materials[index] = dressed(wallId ? wallSideAt(scope, wallId, probe) : undefined) ?? base[index];
+      }
+      if (materials.every((material, i) => material === base[i])) return;
+      mesh.material = materials;
+      if (opt.fine) useGeometry(mesh, metricGeometry(mesh, scope.up, {uv:true}), used);
+    } else {
+      const sides = [undefined, -1, 1].map(dressed);
+      if (sides.every(material => !material)) return;
+      useGeometry(mesh, metricGeometry(mesh, scope.up, {uv:opt.fine, sides:point => wallId ? wallSideAt(scope, wallId, point) : undefined}), used);
+      mesh.material = [base[0], ...sides.map(material => material ?? base[1])];
+      if (mountId) noteWallSideProbes(mesh, scope, mountId);
+    }
+    watchXray(mesh, 'wall');
+  }
+
+  // 诊断：弧墙按左右分组后，每组取中间一个三角形，记录其面外 50 mm 处的平面坐标（mm）和三角形数，
+  // 供自测核对「朝向本房间的一侧」确实落在房间里。只写进 appearanceDiagnostics，不影响渲染。
+  const probeMatrix = new THREE.Matrix4();
+  function noteWallSideProbes(mesh, scope, mountId){
+    const geometry = mesh.geometry, position = geometry.attributes.position, index = geometry.index;
+    if (!index) return;
+    probeMatrix.copy(scope.up.matrixWorld).invert().multiply(mesh.matrixWorld);
+    for (const group of geometry.groups){
+      const slot = group.materialIndex === 2 ? 'left' : group.materialIndex === 3 ? 'right' : null;
+      const entry = slot && appearanceRecords.applied.get([scope.floorId, 'wallFace', mountId, slot].join('|'));
+      if (!entry) continue;
+      const triangles = group.count/3, start = group.start + Math.floor(triangles/2)*3;
+      for (let k = 0; k < 3; k++) triangle[k].fromBufferAttribute(position, index.getX(start + k)).applyMatrix4(probeMatrix);
+      faceNormal.subVectors(triangle[2], triangle[1]).cross(edge.subVectors(triangle[0], triangle[1])).normalize();
+      faceCenter.copy(triangle[0]).add(triangle[1]).add(triangle[2]).divideScalar(3).addScaledVector(faceNormal, .05);
+      entry.triangles = (entry.triangles || 0) + triangles;
+      entry.probeMm = [Math.round(PC().x + faceCenter.x*1000), Math.round(PC().y + faceCenter.z*1000)];
+    }
+  }
+
+  function modelSlot(mesh, material, bound){
+    const name = `${mesh.name} ${material.name}`;
+    return MODEL_SLOT_NAMES.find(([slot, pattern]) => bound.includes(slot) && pattern.test(name))?.[0];
+  }
+
+  function dressFurniture(root, scope, used){
+    const fid = root.userData.fid, finishes = scope.appearance?.furnitureSlots?.[fid] ?? null;
+    const model = root.children.find(child => child.userData.modelId);
+    const loading = root.children.some(child => child.userData.furnitureModelPlaceholder);
+    const bound = Object.keys(finishes ?? {}), matched = new Set();
+    if (!loading) root.updateMatrixWorld(true);
+    root.traverse(mesh => {
+      if (!mesh.isMesh || loading) return;
+      const base = restoreMesh(mesh);
+      if (Array.isArray(base)) return;
+      const slot = model ? bound.length && modelSlot(mesh, base, bound) : mesh.userData.slot;
+      if (!slot) return;
+      const explicit = finishes?.[slot];
+      // Open models keep their own textures unless the user chose a finish.
+      const finish = explicit ?? (opt.fine && !model && base.color ? defaultFinish({surface:mesh.userData.surface ?? slot, color:'#' + base.color.getHexString()}) : null);
+      if (!finish) return;
+      const material = finishMaterial(finish, {use:model ? 'model' : 'furniture', shade:explicit ? mesh.userData.shade ?? 1 : 1, base});
+      mesh.material = material;
+      used.materials.add(material);
+      if (opt.fine) useGeometry(mesh, metricGeometry(mesh, root, {uv:true}), used);
+      if (explicit) matched.add(slot);
+      recordAppearance(scope, {kind:'furnitureSlot', target:fid, slot, finish, material, source:explicit ? 'explicit' : 'default'});
+    });
+    if (loading) return;
+    for (const slot of bound) if (!matched.has(slot)){
+      appearanceRecords.unmatched.set([scope.floorId, fid, slot].join('|'), {target:fid, slot, assetId:finishes[slot].assetId,
+        modelId:model?.userData.modelId ?? null, ...(scope.active ? {} : {floorId:scope.floorId})});
+    }
+  }
+
+  function pruneAppearance(used){
+    for (const [key, material] of appearanceMaterials) if (!used.materials.has(material)){
+      material.userData.disposed = true;
+      material.dispose();
+      xrayMats.delete(material);
+      appearanceMaterials.delete(key);
+    }
+    const textures = new Set([...appearanceMaterials.values()].flatMap(material => MAP_SLOTS.map(([, slot]) => material[slot]).filter(Boolean)));
+    for (const [key, texture] of appearanceTextures) if (!textures.has(texture)){ texture.dispose(); appearanceTextures.delete(key); }
+    for (const [key, geometry] of appearanceGeometries) if (!used.geometries.has(geometry)){ geometry.dispose(); appearanceGeometries.delete(key); }
+  }
+
+  function applyAppearance(){
+    const scopes = appearanceScopes();
+    const pending = opt.fine || scopes.some(scope => hasFinishes(scope.appearance));
+    if (!pending && !appearanceInUse) return;
+    appearanceRecords = {applied:new Map(), unmatched:new Map()};
+    defaultFinishes = new Map();
+    const used = {materials:new Set(), geometries:new Set()};
+    for (const scope of scopes){
+      scope.up.updateMatrixWorld(true);
+      for (const mesh of scope.slab.children) if (mesh.isMesh && mesh.userData.room) dressFloor(mesh, scope, used);
+      scope.up.traverse(object => {
+        if (!object.isMesh) return;
+        if (object.userData.room) dressFloor(object, scope, used);
+        else if (object.userData.wall) dressWall(object, scope, used);
+      });
+      for (const root of scope.furniture.children) dressFurniture(root, scope, used);
+    }
+    pruneAppearance(used);
+    appearanceInUse = pending;
+    if (activeTransparency()) applyTransparency();
+    invalidate();
+  }
+
+  // An open model replaced the placeholder after the full pass ran.
+  function dressLoadedFurniture(root, owner){
+    const scope = appearanceScopes().find(item => item.furniture === owner);
+    const fid = root.userData.fid;
+    if (!scope?.appearance?.furnitureSlots?.[fid]) return;
+    for (const records of Object.values(appearanceRecords)){
+      for (const [key, entry] of records) if (entry.target === fid && (entry.floorId ?? null) === (scope.active ? null : scope.floorId)) records.delete(key);
+    }
+    const used = {materials:new Set(), geometries:new Set()};
+    dressFurniture(root, scope, used);
+    if (used.materials.size) appearanceInUse = true;
+    invalidate();
+  }
+
+  function appearanceDiagnostics(){
+    const {loading, ready, failed} = textureCounts();
+    return {applied:[...appearanceRecords.applied.values()], unmatched:[...appearanceRecords.unmatched.values()],
+      textures:{loading, ready, failed}};
+  }
 
   /* ======================= 外部家具模型 ======================= */
   const MAX_IDLE_FURNITURE_MODELS = 24;
@@ -360,16 +798,19 @@ globalThis.App.initializeView3d = async function(){
     const {fill,outline} = placeholderMaterials[state];
     mesh.material = fill;
     mesh.children[0].material = outline;
+    invalidate();
   }
 
   function addFurnitureToScene(item, hasPlacedItems, owner, usedIds){
-    const group = buildFurniture(item,hasPlacedItems);
+    const group = buildFurniture(item,hasPlacedItems,opt.fine);
     group.userData.component = App.geom.isStructuralFurniture(item);
     owner.add(group);
     const asset = item.modelId && location.protocol !== 'file:' && App.openFurnitureModels?.get(item.modelId);
+    // 模型替换后内置几何（床头柜上的台灯、柜下灯带）不再显示，它们的光源也一并去掉；灯具自身保留光源。
+    if (asset && !App.lampModel?.isLamp(item)) delete group.userData.emitters;
     if (asset){
       if (!furnitureModels.get(asset.id)?.template) addFurnitureModelPlaceholder(group,item);
-      useSceneModel(asset,group,item,owner,usedIds);
+      useSceneModel(asset,group,item,owner,usedIds,loaded => { dressLoadedFurniture(loaded,owner); if (owner !== furnG) scheduleBatch(); });
     }
     return group;
   }
@@ -433,6 +874,7 @@ globalThis.App.initializeView3d = async function(){
     // Keep the furniture root and its placement, pick target and emitters.
     clearGroup(group);
     group.add(scaled);
+    invalidate();
   }
 
   function resetSceneModels(owner, usedIds){
@@ -508,7 +950,8 @@ globalThis.App.initializeView3d = async function(){
         fitFurnitureModel(group, size, entry.template);
         done?.(group);
       }
-      if (pending.size && active && opt.night) updateRoomLights(true);
+      if (pending.size) fine?.invalidateGeometry();
+      if (pending.size && active && lampsLit()) updateRoomLights(true);
     }).catch(error => {
       entry.error = error;
       for (const group of pending.keys()) setFurniturePlaceholderState(group,'failed');
@@ -587,8 +1030,12 @@ globalThis.App.initializeView3d = async function(){
   /* ======================= 建筑 ======================= */
   function clearGroup(g){
     g.traverse(o => {
-      if (o.geometry && !sharedModelGeometries.has(o.geometry)) o.geometry.dispose();
+      // A dressed mesh holds a cached appearance geometry; its own geometry is kept aside.
+      const geometry = baseGeometries.get(o) ?? o.geometry;
+      if (geometry && !sharedModelGeometries.has(geometry) && !appearanceGeometrySet.has(geometry) && !geometry.userData?.cachedShape) geometry.dispose();
       if (o.isSkinnedMesh) o.skeleton?.dispose();
+      // 已移出挂画缓存的画面材质：网格清掉后不会再被复用，释放贴图（仍被别处使用时 three.js 会重新上传）。
+      if (o.material?.userData?.artEvicted){ o.material.map?.dispose(); o.material.dispose(); }
     });
     g.clear();
   }
@@ -597,7 +1044,8 @@ globalThis.App.initializeView3d = async function(){
     for (const m of Array.isArray(material) ? material : [material]){
       if (!xrayMats.has(m)) xrayMats.set(m, {kind, transparent:m.transparent, opacity:m.opacity, depthWrite:m.depthWrite, side:m.side});
     }
-    xrayMeshes.set(mesh, {kind, castShadow:mesh.castShadow});
+    // A dressed mesh is watched again for its new materials; keep its unmodified shadow flag.
+    if (!xrayMeshes.has(mesh)) xrayMeshes.set(mesh, {kind, castShadow:mesh.castShadow});
     return mesh;
   }
 
@@ -615,6 +1063,7 @@ globalThis.App.initializeView3d = async function(){
     // 有地面下管段时，由透明度揭开完成层，保持管段的原标高。
     const usesXray = kind => kind === 'floor' ? throughFloor : transparency > 0;
     const ceilingOpacity = 100 - transparency;
+    let xrayChanged = false;
     for (const [material, original] of xrayMats){
       const through = usesXray(original.kind);
       const transparent = through || original.transparent;
@@ -623,6 +1072,7 @@ globalThis.App.initializeView3d = async function(){
         material.transparent = transparent;
         material.side = side;
         material.needsUpdate = true;
+        xrayChanged = true;
       }
       const opacity = original.kind === 'ceiling' ? ceilingOpacity : ceilingOpacity + 4;
       material.opacity = through ? Math.min(opacity,100) / 100 : original.opacity;
@@ -632,21 +1082,25 @@ globalThis.App.initializeView3d = async function(){
     ground.visible = !throughFloor;
     updateCeilingVisibility();
     updateMepVisibility();
-    if (opt.night) updateRoomLights(true);
+    if (lampsLit()) updateRoomLights(true);
+    if (xrayChanged) fine?.invalidateGeometry();   // 透明的面不参与接触阴影
+    invalidate();
   }
 
   function wallBox([x0, y0, x1, y1], yb, yt, m){
     if (yt <= yb) return;
     const o = new THREE.Mesh(new THREE.BoxGeometry(M(x1-x0), yt-yb, M(y1-y0)), m || [wallMat, wallMat, capMat, wallMat, wallMat, wallMat]);
-    o.position.set(wx((x0+x1)/2), (yb+yt)/2, wz((y0+y1)/2)); o.castShadow = o.receiveShadow = true; archUp.add(watchXray(o, 'wall'));
+    o.position.set(wx((x0+x1)/2), (yb+yt)/2, wz((y0+y1)/2)); o.castShadow = o.receiveShadow = true; o.userData.wall = true; archUp.add(watchXray(o, 'wall'));
     // 漫游辅助：墙体棱线 + 踢脚线，让相邻墙面、墙角一眼可分（仅漫游模式显示）
-    const ln = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry), edgeMat); ln.position.copy(o.position); ln.userData.walkOnly = true; ln.visible = opt.mode === 'walk'; archUp.add(watchXray(ln, 'wall'));
+    const ln = new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry), edgeMat); ln.position.copy(o.position); ln.userData.walkOnly = true; ln.visible = walkLinesVisible(); archUp.add(watchXray(ln, 'wall'));
     if (yb <= .001){
       const p = o.geometry.parameters, sh = Math.min(.12, yt), sk = new THREE.Mesh(new THREE.BoxGeometry(p.width + .02, sh, p.depth + .02), skirtMat);
-      sk.position.set(o.position.x, sh/2, o.position.z); sk.userData.walkOnly = true; sk.visible = opt.mode === 'walk'; archUp.add(watchXray(sk, 'wall'));
+      sk.position.set(o.position.x, sh/2, o.position.z); sk.userData.walkOnly = true; sk.visible = walkLinesVisible(); archUp.add(watchXray(sk, 'wall'));
     }
     return o;
   }
+  // Walk-only edge lines and skirting help orientation; fine preview hides them.
+  const walkLinesVisible = () => opt.mode === 'walk' && !opt.fine;
   const edgeMat = new THREE.LineBasicMaterial({color:0x6f675b}), skirtMat = new THREE.MeshStandardMaterial({color:'#8b7f6e', roughness:.6});
   function shapeOf(poly, flip){ const s = new THREE.Shape(); poly.forEach(([x, y], i) => s[i ? 'lineTo' : 'moveTo'](wx(x), flip ? wz(y) : -wz(y))); return s; }
   function crossingVoids(poly, voids){
@@ -711,15 +1165,16 @@ globalThis.App.initializeView3d = async function(){
     if (top <= bottom) return;
     const solid = curvedSolid(curve, curve.thickness, bottom, top, [capMat, wallMat]);
     solid.castShadow = solid.receiveShadow = true;
+    solid.userData.wall = true;
     watchXray(solid, 'wall');
     // 圆弧采样之间的细小折线不作为漫游时的墙体棱线。
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(solid.geometry, 30), edgeMat);
     edges.position.copy(solid.position);
-    edges.userData.walkOnly = true; edges.visible = opt.mode === 'walk';
+    edges.userData.walkOnly = true; edges.visible = walkLinesVisible();
     archUp.add(watchXray(edges, 'wall'));
     if (bottom <= .001){
       const skirt = curvedSolid(curve, curve.thickness + 20, 0, Math.min(.12, top), skirtMat);
-      skirt.userData.walkOnly = true; skirt.visible = opt.mode === 'walk';
+      skirt.userData.walkOnly = true; skirt.visible = walkLinesVisible();
       watchXray(skirt, 'wall');
     }
   }
@@ -1006,16 +1461,17 @@ globalThis.App.initializeView3d = async function(){
     return watchXray(panel, 'ceiling');
   }
   function warmLight(kelvin){
-    // Visual white balance anchors for warm, neutral daylight and cool-white lamps.
-    const k=kelvin??3000;
-    return k<=5000 ? new THREE.Color('#ffac61').lerp(new THREE.Color('#fff6e8'),(k-1800)/3200)
-      : new THREE.Color('#fff6e8').lerp(new THREE.Color('#c4d9ff'),(k-5000)/5000);
+    // 色温换算在 lamp-model.js（黑体近似，2700–4000 K 与此前的暖白锚点接近）。
+    return new THREE.Color(App.lampModel.kelvinToHex(kelvin??App.lampModel.DEFAULTS.ceiling.kelvin));
   }
+  // scope 为 'fx:<灯具 id>' 时每盏灯独占一个发光材质，灯光滑杆可以直接改它而不重建建筑。
   function lens(color,brightness=1,scope=''){
     const key=scope+':'+color+':'+brightness;
     if (!lensMaterials.has(key)){
       const m=new THREE.MeshStandardMaterial({color,emissive:color,roughness:.45});
       m.userData.brightness=brightness;
+      if (scope.startsWith('fx:')) m.userData.fixtureId=scope.slice(3);
+      m.emissiveIntensity=brightness*lensLevel();
       lensMaterials.set(key,m);
     }
     return lensMaterials.get(key);
@@ -1057,7 +1513,8 @@ globalThis.App.initializeView3d = async function(){
     const power=(f.intensity??100)/100, lightColor='#'+warmLight(f.kelvin).getHexString();
     const painted=f.color || (['track','spot'].includes(type)?'#303437':'#f8f9f7');
     const body=mat(painted,{roughness:.56,metalness:.13});
-    const luminous=lens(lightColor,power), dark=mat('#282c2d',{roughness:.87});
+    const ownLens=!implicit && f.id && App.lampModel.isCeilingLight(f) && context?.id===building?.activeFloorId;
+    const luminous=lens(lightColor,power,ownLens ? 'fx:'+f.id : ''), dark=mat('#282c2d',{roughness:.87});
     const alloy=mat('#b6bcbe',{roughness:.38,metalness:.64}), reflector=mat('#939b9c',{roughness:.25,metalness:.72});
     const mesh=(geo,m,x,y,z,parent=root)=>{
       const obj=new THREE.Mesh(geo,m);
@@ -1204,14 +1661,16 @@ globalThis.App.initializeView3d = async function(){
       indicator.rotation.x=-Math.PI/2;
       indicator.receiveShadow=false;
       indicator.userData.fixtureId=f.id;
-      indicator.visible=opt.night;
+      indicator.userData.sites=sites;
+      indicator.visible=indicatorLit(indicator);
       fixtureIndicators.push(indicator);
     }
   }
   function registerFixtureLights(room, root, fixture, mount, offset, length, implicit, context){
     const type=fixture.type, level=(fixture.intensity??100)/100;
-    if (!level || !['downlight','spot','pendant','linear','track'].includes(type)) return [];
-    const color='#'+warmLight(fixture.kelvin).getHexString();
+    // 亮度为 0 的灯也登记光源（power 0 不参与分配），滑杆调亮时无需重建。
+    if (!['downlight','spot','pendant','linear','track'].includes(type)) return [];
+    const kelvin=fixture.kelvin??App.lampModel.DEFAULTS.ceiling.kelvin, color='#'+warmLight(kelvin).getHexString();
     const pitch=(fixture.tilt??0)*Math.PI/180, rotation=root.rotation.y;
     const directed=!implicit && ['track','spot','downlight'].includes(type);
     const direction=directed ? new THREE.Vector3(Math.sin(pitch),-Math.cos(pitch),0).applyAxisAngle(upAxis,rotation) : null;
@@ -1233,8 +1692,10 @@ globalThis.App.initializeView3d = async function(){
       });
     }
     const power=implicit ? 10 : ({spot:20,track:14,downlight:16,pendant:9,linear:8})[type];
+    const basePower=power/(type==='linear'?positions.length:1);
     const sites=positions.map(position=>({floorId:context?.id,roomId:room.id,position,direction,color,fixtureId:fixture.id,fixtureType:type,implicit,
-      power:level*power/(type==='linear'?positions.length:1),range:directed?9:7,angle:type==='downlight'?.67:.39}));
+      fid:implicit ? undefined : fixture.id,basePower,kelvin,percent:level*100,
+      power:level*basePower,range:directed?9:7,angle:type==='downlight'?.67:.39}));
     lightSites.push(...sites);
     return sites;
   }
@@ -1317,7 +1778,6 @@ globalThis.App.initializeView3d = async function(){
   function updateCeilingVisibility(){
     const full=opt.cut===FULL_WALL_MODE && grow>.99;
     ceilingG.visible=full && (captureView || ceilingLayerVisible());
-    lampG.visible=opt.night && grow>.99;
     for (const {ceilings} of renderedFloors.values()) if (ceilings!==ceilingG){
       const showWholeFloor=!roomView.id || opt.mode==='walk';
       const showEnclosure=Boolean(roomView.id) && duplexDisplayMode()==='building' &&
@@ -1335,24 +1795,61 @@ globalThis.App.initializeView3d = async function(){
         (roomView.id ? selected : App.assistant.pointInPoly(px,py,footprint)));
     }
   }
-  function resizeLightPool(pool, count, spot){
-    while (pool.length>count){
-      const light=pool.pop();
-      lampG.remove(light);
-      light.shadow.dispose();
+  // 天花随镜头显隐会改变太阳投影，显隐组合变了就让阴影贴图重画
+  let ceilingShadowKey = 0;
+  function watchCeilingShadows(){
+    let key = ceilingG.visible ? 1 : 2;
+    for (const group of ceilingG.children) key = (key * 31 + (group.visible ? 1 : 2)) | 0;
+    for (const {ceilings} of renderedFloors.values()){
+      key = (key * 31 + (ceilings.visible ? 1 : 2)) | 0;
+      for (const group of ceilings.children) key = (key * 31 + (group.visible ? 1 : 2)) | 0;
     }
-    while (pool.length<count){
-      const light=spot ? new THREE.SpotLight(0xffffff,0,8,.6,.42,2) : new THREE.PointLight(0xffffff,0,8,2);
-      // Only the nearest light of each kind gets a shadow map. Shadow maps are reused between edits.
-      light.castShadow=pool.length===0 && (spot || !App.core.COARSE);
-      if (light.castShadow){
-        light.shadow.mapSize.setScalar(spot ? 512 : 256);
+    if (key !== ceilingShadowKey){ ceilingShadowKey = key; sunShadowDirty = true; }
+  }
+  // 固定大小的光源池（桌面 8 点光 + 4 聚光，触屏 6 + 2）：灯数变化不再改变着色器里的光源数量，
+  // 夜景开关、走进灯多的房间都不会触发材质重编译。未分配的灯强度为 0。
+  // lampG 始终可见：three.js 只统计可见遍历到的光源，隐藏光源池会改变着色器里的点光/聚光数量并让全场材质同步重编译；
+  // 白天或进场动画中由 poolLit() 把全部强度置 0。
+  const LIGHT_POOL=App.core.COARSE ? {point:6,spot:2} : {point:8,spot:4};
+  function ensureLightPool(){
+    if (pointPool.length || spotPool.length) return;
+    for (const [pool,count,spot] of [[pointPool,LIGHT_POOL.point,false],[spotPool,LIGHT_POOL.spot,true]]){
+      for (let i=0;i<count;i++){
+        const light=spot ? new THREE.SpotLight(0xffffff,0,8,.6,.42,2) : new THREE.PointLight(0xffffff,0,8,2);
         light.shadow.camera.near=.035;
         light.shadow.bias=-.00035; light.shadow.normalBias=.012;
-        light.shadow.autoUpdate=false; light.shadow.needsUpdate=true;
+        light.shadow.autoUpdate=false;
+        light.userData.shadowSize=0;
+        pool.push(light); lampG.add(light);
       }
-      pool.push(light); lampG.add(light);
     }
+  }
+  // 投影预算：夜间普通视图 1 聚光（512）+ 1 点光（256，触屏无）；精细预览房间视角最多 2 聚光（1024）+ 1 点光（512）；
+  // 触屏或低性能显卡只给 1 个聚光。阴影贴图只在分配、门或几何变化时刷新。
+  let fineLowEnd=null;   // 精细预览模块加载后读一次是否为低性能显卡
+  function shadowBudget(){
+    const low=App.core.COARSE || (opt.fine && fineLowEnd===true);
+    const room=opt.fine && roomView.arrived && roomView.id && !low;
+    if (room) return {spot:[1024,1024],point:[512]};
+    if (low) return {spot:[512],point:[]};
+    return {spot:[512],point:[256]};
+  }
+  function applyShadowBudget(){
+    const budget=shadowBudget();
+    let changed=false;
+    for (const [pool,sizes] of [[pointPool,budget.point],[spotPool,budget.spot]]) pool.forEach((light,i)=>{
+      const size=sizes[i] || 0;
+      if (light.userData.shadowSize===size) return;
+      light.userData.shadowSize=size;
+      light.castShadow=size>0;
+      if (size){
+        light.shadow.mapSize.setScalar(size);
+        light.shadow.map?.dispose(); light.shadow.map=null;
+        light.shadow.needsUpdate=true;
+      }
+      changed=true;
+    });
+    return changed;
   }
 
   function activeLightSites(showFurniture){
@@ -1364,20 +1861,27 @@ globalThis.App.initializeView3d = async function(){
   }
   const lastLightPosition=new THREE.Vector3(Infinity,Infinity,Infinity);
   let lastLightUpdate=-Infinity, lastLightRoom, furnitureWasLit=false;
+  let assignedRoomPower=0, poolWasLit=false;
+  const poolLit=()=>lampsLit() && grow>.99;
   function updateRoomLights(force, now=performance.now()){
-    lampG.visible=opt.night && grow>.99;
-    if (!force && (!lampG.visible || now-lastLightUpdate<160)) return;
+    ensureLightPool();
+    const lit=poolLit();
+    // 熄灯（黄昏退回白天、进场动画重新开始）要立即把光源池强度清零，不等节流。
+    if (lit!==poolWasLit){ poolWasLit=lit; force=true; }
+    if (!force && (!lit || now-lastLightUpdate<160)) return;
     lastLightUpdate=now;
     const focus=opt.mode==='walk' || roomView.id ? camera.position : orbit.target;
     const includeFurniture=ordinaryFurnitureVisible() && furnGrow>.99;
     const doorsMoving=doors.some(d=>Math.abs(Number(d.open)-d.progress)>.003);
     if (!force && !doorsMoving && lastLightRoom===roomView.id && includeFurniture===furnitureWasLit &&
         focus.distanceToSquared(lastLightPosition)<.015) return;
+    invalidate();
     lastLightRoom=roomView.id;
     furnitureWasLit=includeFurniture;
-    if (lampG.visible) lastLightPosition.copy(focus);
+    if (lit) lastLightPosition.copy(focus);
     else lastLightPosition.set(Infinity,Infinity,Infinity);
-    const visible=lampG.visible ? activeLightSites(includeFurniture).filter(site=>site.power>0 && lightInRoom(site)) : [];
+    const budgetChanged=applyShadowBudget();
+    const visible=lit ? activeLightSites(includeFurniture).filter(site=>site.power>0 && lightInRoom(site)) : [];
     let nearRoom=roomView.id;
     if (!nearRoom && opt.mode==='walk'){
       const origin=PC(), x=origin.x+focus.x*1000, y=origin.y+focus.z*1000;
@@ -1397,40 +1901,181 @@ globalThis.App.initializeView3d = async function(){
       if (site.roomId) rooms.add(site.roomId);
       if (site.fixtureId) fixtures.add(site.fixtureId);
     }
-    const selected=roomLights.concat(fixtureLights,extraLights).slice(0,App.core.COARSE ? 12 : 16);
-    const points=selected.filter(site=>!site.direction), spots=selected.filter(site=>site.direction);
-    if (lampG.visible){
-      resizeLightPool(pointPool,points.length,false);
-      resizeLightPool(spotPool,spots.length,true);
+    // 按优先级填满固定池：聚光位用完后，定向灯退化为点光（亮度打折）继续照明。
+    const points=[], spots=[];
+    for (const site of roomLights.concat(fixtureLights,extraLights)){
+      if (site.direction && spots.length<spotPool.length) spots.push(site);
+      else if (points.length<pointPool.length) points.push(site);
+      if (spots.length>=spotPool.length && points.length>=pointPool.length) break;
     }
+    const level=nightLevel();
+    assignedRoomPower=0;
     function assign(pool,list){
       pool.forEach((light,i)=>{
         const site=list[i];
-        light.intensity=site?.power??0;
-        if (!site){ light.userData.site=null; return; }
+        const fallback=Boolean(site?.direction && light.isPointLight);
+        light.intensity=(site?.power??0)*level*(fallback ? .6 : 1);
+        if (!site){ light.userData.site=null; light.userData.fallback=false; return; }
+        if (!roomView.id || site.roomId===roomView.id) assignedRoomPower+=site.power;
         const changed=light.userData.site!==site;
-        light.userData.site=site;
+        light.userData.site=site; light.userData.fallback=fallback;
         light.position.copy(site.position); light.color.set(site.color); light.distance=site.range;
         if (light.isSpotLight){
           light.angle=site.angle;
           light.target.position.copy(site.position).add(site.direction); light.target.updateMatrixWorld();
         }
-        if (light.castShadow && (force || changed || doorsMoving)) light.shadow.needsUpdate=true;
+        if (light.castShadow && (force || changed || doorsMoving || budgetChanged)) light.shadow.needsUpdate=true;
       });
     }
     assign(pointPool,points); assign(spotPool,spots);
+    updateRoomBounce(nearRoom, focus, lit);
   }
 
+  /* 灯光反弹（示意）：光源池只有 12 盏灯，也没有全局光照，夜里背光面只剩月光蓝的半球光。
+     每个房间按亮着的灯实际发出的光通量 Φ、房间表面积 A 与色温估一份均匀的暖色间接光：
+     积分球近似 E = Φ·ρ/(A·(1−ρ))，再乘 BOUNCE_K（显示标定）；没分到光源池的灯（走动时门外的房间、
+     灯多于池位的房间）的直射也按 UNASSIGNED_K·Φ/A 折成均匀环境光。没有灯的房间保持月光蓝，白天为 0。
+     精细预览在着色器里按房间盒子逐像素加（view3d-fine.js），普通视图只把镜头所在房间的反弹并进半球光。 */
+  const BOUNCE_RHO=.45, BOUNCE_K=.35, UNASSIGNED_K=.3, BOUNCE_MAX=1.4;
+  let roomBounce=[], bounceFocus=null;
+  const bounceColor=new THREE.Color();
+  // 点光向四周发光 4π·I；聚光按锥角 2π(1−cos θ)·I（three.js 的强度单位为坎德拉）。
+  const siteFlux=site=>site.power*(site.direction ? 2*Math.PI*(1-Math.cos(site.angle ?? .6)) : 4*Math.PI);
+  function roomSurface(room){
+    const poly=room.poly ?? [];
+    let area=0, perimeter=0;
+    for (let i=0,j=poly.length-1;i<poly.length;j=i++){
+      area+=(poly[j][0]+poly[i][0])*(poly[j][1]-poly[i][1]);
+      perimeter+=Math.hypot(poly[i][0]-poly[j][0],poly[i][1]-poly[j][1]);
+    }
+    const floorArea=Math.abs(area)/2e6, height=ceilingG.children.find(g=>g.userData.room===room.id)?.userData.height ?? 2.8;
+    return {floorArea, surface:2*floorArea+perimeter/1000*height};
+  }
+  function updateRoomBounce(nearRoom, focus, lit){
+    const level=nightLevel();
+    roomBounce=[]; bounceFocus=null;
+    if (lit){
+      const floorId=building?.activeFloorId, includeFurniture=ordinaryFurnitureVisible() && furnGrow>.99;
+      const share=new Map();
+      for (const light of [...pointPool,...spotPool]) if (light.userData.site && light.intensity>0) share.set(light.userData.site, light.userData.fallback ? .6 : 1);
+      const parent=id=>attachedBays.find(bay=>bay.id===id)?.roomId ?? id;
+      const acc=new Map();
+      for (const site of activeLightSites(includeFurniture)){
+        if (!(site.power>0) || !site.roomId || (site.floorId && floorId && site.floorId!==floorId)) continue;
+        const id=parent(site.roomId), flux=siteFlux(site)*level;
+        if (!acc.has(id)) acc.set(id,{flux:0,unassigned:0,r:0,g:0,b:0});
+        const a=acc.get(id);
+        bounceColor.set(site.color);
+        a.flux+=flux; a.unassigned+=flux*(1-(share.get(site) ?? 0));
+        a.r+=bounceColor.r*flux; a.g+=bounceColor.g*flux; a.b+=bounceColor.b*flux;
+      }
+      for (const [roomId,a] of acc){
+        const room=App.store.ROOMS.find(r=>r.id===roomId);
+        if (!room || !(a.flux>0)) continue;
+        const {floorArea,surface}=roomSurface(room);
+        if (!(surface>1)) continue;
+        // 小卫生间一盏灯也很亮，上限 BOUNCE_MAX 防止门外的小房间整片过曝。
+        const irradiance=Math.min(BOUNCE_MAX,(BOUNCE_K*BOUNCE_RHO/(1-BOUNCE_RHO)*a.flux+UNASSIGNED_K*a.unassigned)/surface);
+        const peak=Math.max(a.r,a.g,a.b)/a.flux || 1;
+        const rgb=[a.r,a.g,a.b].map(v=>v/a.flux/peak*irradiance);
+        const [x0,y0,x1,y1]=App.geom.bbox(room.poly);
+        const distance=Math.hypot(wx((x0+x1)/2)-focus.x, wz((y0+y1)/2)-focus.z);
+        roomBounce.push({roomId, flux:a.flux, unassigned:a.unassigned, floorArea, surface, irradiance, rgb, distance});
+      }
+      roomBounce.sort((a,b)=>Number(b.roomId===nearRoom)-Number(a.roomId===nearRoom) || a.distance-b.distance);
+      if (nearRoom) bounceFocus=roomBounce.find(b=>b.roomId===nearRoom) ?? null;
+      else if (opt.mode==='orbit' && roomBounce.length){
+        // 俯瞰整层：取全层面积加权平均的六成，平移镜头时整体色调不跳。
+        const total=roomBounce.reduce((s,b)=>s+b.surface,0), k=.6/total;
+        bounceFocus={roomId:null, irradiance:roomBounce.reduce((s,b)=>s+b.irradiance*b.surface,0)*k,
+          rgb:[0,1,2].map(i=>roomBounce.reduce((s,b)=>s+b.rgb[i]*b.surface,0)*k)};
+      }
+    }
+    applyNightHemi();
+    fine?.setRoomBounce?.(roomBounce);
+  }
+  // 半球光：白天与原来一致；夜里精细预览保持月光（反弹在着色器里按房间加），普通视图叠加镜头所在房间的反弹。
+  function applyNightHemi(){
+    const n=nightLevel();
+    hemi.color.lerpColors(...dayNight.hemi, n);
+    hemi.groundColor.lerpColors(...dayNight.hemiGround, n);
+    hemi.intensity=opt.fine ? lerpN(.85, .1, n) : lerpN(2.1, .14, n);
+    if (opt.fine || !bounceFocus || !(bounceFocus.irradiance>0)) return;
+    const I=hemi.intensity, [r,g,b]=bounceFocus.rgb;
+    hemi.color.multiplyScalar(I).add(bounceColor.setRGB(r,g,b));
+    hemi.groundColor.multiplyScalar(I).add(bounceColor.setRGB(r*.85,g*.85,b*.85));
+    const peak=Math.max(hemi.color.r,hemi.color.g,hemi.color.b,1e-4);
+    hemi.color.multiplyScalar(1/peak); hemi.groundColor.multiplyScalar(1/peak);
+    hemi.intensity=peak;
+  }
+
+  // 软装检查：窗帘、挂画、壁灯、台灯在 3D 中的网格、纱帘层、光源与平面包围盒（mm）。
+  function decorDiagnostics(){
+    const types=new Set(['drape','wallart','walllamp','tablelamp']), origin=PC();
+    return furnG.children.flatMap(group=>{
+      const f=App.store.getF(group.userData.fid);
+      if (!f || !types.has(f.type)) return [];
+      const box=new THREE.Box3().setFromObject(group);
+      let meshes=0, sheer=0, fabric=0, fabricReceive=0;
+      group.traverse(o=>{ if (!o.isMesh) return; meshes++; if (o.material?.userData?.sheer) sheer++; if (o.userData.slot==='fabric'){ fabric++; if (o.receiveShadow) fabricReceive++; } });
+      const mm=v=>Math.round(v*1000);
+      return [{id:f.id,type:f.type,meshes,sheer,fabric,fabricReceive,emitters:group.userData.emitters?.length ?? 0,
+        x0:origin.x+mm(box.min.x),x1:origin.x+mm(box.max.x),y0:origin.y+mm(box.min.z),y1:origin.y+mm(box.max.z),bottom:mm(box.min.y),top:mm(box.max.y)}];
+    });
+  }
+
+  /* 灯光滑杆实时预览：只改光源与发光材质，不重建建筑或家具；松手（change）后面板才写入方案。 */
+  function lampTargets(fid){
+    const floorId=building?.activeFloorId;
+    const own=site=>site.fid===fid && (!site.floorId || !floorId || site.floorId===floorId);
+    return {sites:lightSites.filter(own).concat(furnitureLightSites.filter(own)),
+      materials:[...lensMaterials.values(), ...lampGlowMaterials].filter(m=>m.userData.fixtureId===fid || m.userData.fid===fid)};
+  }
+  function setLamp(f, patch){
+    const base=App.lampModel.settings(f), clean=App.lampModel.normalizeLight(patch) || {};
+    const {sites,materials}=lampTargets(f.id);
+    setLampObjects(sites,materials,{...base,...clean});
+    for (const indicator of fixtureIndicators) if (indicator.userData.fixtureId===f.id) indicator.visible=indicatorLit(indicator);
+    return sites.length+materials.length;
+  }
+  function previewLamp(fid, patch={}){
+    const f=inited && App.store.getF(fid);
+    if (!f || !App.lampModel.isLamp(f)) return false;
+    setLamp(f,patch);
+    updateRoomLights(true);
+    invalidate();
+    return true;
+  }
+  // 撤销、重做或面板提交后，把方案里的设置重新写到场景（预览值被覆盖）。
+  function applyLampSettings(only=null){
+    for (const f of App.store.state.furniture) if (App.lampModel.isLamp(f) && (!only || only(f))) setLamp(f,{});
+    updateRoomLights(true);
+    invalidate();
+  }
+
+  // intensity 为场景光源强度（已乘亮度设置，未乘黄昏渐变）；percent / kelvin 为灯具设置；亮度为示意值。
   function lightingDiagnostics(){
-    const describe = site => ({roomId:site.roomId, fixtureId:site.fixtureId, fixtureType:site.fixtureType,
+    const describe = site => ({roomId:site.roomId, fixtureId:site.fixtureId ?? site.fid, fixtureType:site.fixtureType ?? site.decor,
       ...(site.floorId ? {floorId:site.floorId, elevation:site.position.y*1000+(activeBuildingFloor()?.elevation ?? 0)} : {}),
-      implicit:Boolean(site.implicit), kind:site.direction ? 'spot' : 'point', intensity:site.power});
+      implicit:Boolean(site.implicit), kind:site.direction ? 'spot' : 'point', intensity:site.power,
+      kelvin:site.kelvin ?? null, percent:site.percent ?? null, color:site.color});
     return {
       night:opt.night,
+      level:nightLevel(), hour:opt.hour, lit:lampsLit(),
+      poolSize:pointPool.length+spotPool.length, pool:{point:pointPool.length, spot:spotPool.length},
+      shadows:[...pointPool,...spotPool].filter(light=>light.castShadow).map(light=>({kind:light.isSpotLight ? 'spot' : 'point', size:light.userData.shadowSize})),
+      exposure:renderer?.toneMappingExposure ?? null, roomPower:assignedRoomPower, illustrative:true,
+      // 灯光反弹（示意）：每个有灯房间的光通量、表面积与间接光（线性 RGB）；hemi 为当前半球光。
+      bounce:roomBounce.map(b=>({roomId:b.roomId, flux:+b.flux.toFixed(1), unassigned:+b.unassigned.toFixed(1), floorArea:+b.floorArea.toFixed(2),
+        surface:+b.surface.toFixed(1), irradiance:+b.irradiance.toFixed(3), rgb:b.rgb.map(v=>+v.toFixed(3)), estimated:true})),
+      bounceFocus:bounceFocus?.roomId ?? null,
+      hemi:{color:'#'+hemi.color.getHexString(), ground:'#'+hemi.groundColor.getHexString(), intensity:+hemi.intensity.toFixed(3)},
       sources:lightSites.map(describe),
+      furnitureSources:furnitureLightSites.map(describe),
       visibleIndicators:fixtureIndicators.filter(visibleInScene).map(indicator=>indicator.userData.fixtureId),
       assigned:[...pointPool,...spotPool].flatMap(light => light.userData.site
-        ? [{...describe(light.userData.site), shadow:light.castShadow}] : []),
+        ? [{...describe(light.userData.site), shadow:light.castShadow, lit:light.intensity, rendered:light.isSpotLight ? 'spot' : 'point',
+          fallback:Boolean(light.userData.fallback)}] : []),
     };
   }
 
@@ -1480,11 +2125,7 @@ globalThis.App.initializeView3d = async function(){
       buildStairFlights(activeFloor);
       ground.position.y += M(Math.min(...building.floors.map(floor=>floor.elevation))-activeFloor.elevation);
     }
-    const sceneBounds = buildingBounds();
-    // 阴影相机跟着方案大小走，换大户型也不会被裁掉。
-    const ext = Math.max(sceneBounds.x,sceneBounds.z) + 3;
-    Object.assign(sun.shadow.camera, {left:-ext, right:ext, top:ext, bottom:-ext, near:1, far:ext*4});
-    sun.shadow.camera.updateProjectionMatrix();
+    fitSunShadow();
     trimFurnitureModels();
     applyGrow();
   }
@@ -1533,6 +2174,141 @@ globalThis.App.initializeView3d = async function(){
       if (isCeilingFurniture(item) || stairRepresented(item,floor.id)) continue;
       addFurnitureToScene(item,usedTops.has(item.id),furniture,passiveModelIds);
     }
+  }
+
+  /* 非当前楼层的家具合批：整层家具按「材质 × 顶点属性 × 投影标志」并成少数几个网格，两层大户型的绘制调用
+   * 从数千降到几十。原网格移到 BATCH_LAYER（不绘制、不投影、不被拾取），可见性、饰面、模型载入等逻辑仍作用在
+   * 原网格上；sync 末尾和被动楼层模型载入后比对签名，变了才重建。透明、多材质、实例化、占位与漫游专用网格不合并。 */
+  const BATCH_LAYER = 31;
+  let batchTimer = 0, batchStats = {floors:0, meshes:0, batches:0, ms:0};
+  function batchable(mesh){
+    const m = mesh.material;
+    return mesh.isMesh && !mesh.isInstancedMesh && !mesh.isSkinnedMesh && m && !Array.isArray(m) && !m.transparent &&
+      !mesh.renderOrder && !mesh.userData.walkOnly && !mesh.userData.furnitureModelPlaceholder && mesh.geometry?.attributes?.position;
+  }
+  function batchSources(group){
+    const out = [];
+    const visit = object => {
+      if (!object.visible || object.userData.passiveBatch || object.userData.furnitureModelPlaceholder) return;
+      if (batchable(object)) out.push(object);
+      for (const child of object.children) visit(child);
+    };
+    for (const child of group.children) visit(child);
+    return out;
+  }
+  function restoreBatch(context){
+    for (const mesh of context.batched ?? []) mesh.layers.set(0);
+    context.batched = [];
+    if (context.batch){
+      context.batch.removeFromParent();
+      for (const mesh of context.batch.children) mesh.geometry.dispose();
+      context.batch = null;
+    }
+  }
+  function mergeBucket(meshes, inverse){
+    const first = meshes[0].geometry, names = Object.keys(first.attributes);
+    let vertices = 0, indices = 0;
+    for (const {geometry} of meshes){
+      vertices += geometry.attributes.position.count;
+      indices += geometry.index ? geometry.index.count : geometry.attributes.position.count;
+    }
+    const merged = new THREE.BufferGeometry(), arrays = {};
+    for (const name of names) arrays[name] = new Float32Array(vertices * first.attributes[name].itemSize);
+    const index = vertices > 65535 ? new Uint32Array(indices) : new Uint16Array(indices);
+    const matrix = new THREE.Matrix4(), normalMatrix = new THREE.Matrix3(), v = new THREE.Vector3();
+    // 逐分量读取：GLB 常见的交错属性（InterleavedBufferAttribute）没有 getComponent，getX/Y/Z/W 两种属性都支持且会反量化。
+    const read = [(a, i) => a.getX(i), (a, i) => a.getY(i), (a, i) => a.getZ(i), (a, i) => a.getW(i)];
+    let vo = 0, io = 0;
+    for (const mesh of meshes){
+      const g = mesh.geometry, count = g.attributes.position.count;
+      matrix.multiplyMatrices(inverse, mesh.matrixWorld);
+      normalMatrix.getNormalMatrix(matrix);
+      // 镜像网格（如右手 L 形沙发 scale.x = -1）烘焙后三角形绕向反了，合并网格自身矩阵不再镜像，要把每个三角形翻回来。
+      const mirrored = matrix.determinant() < 0;
+      for (const name of names){
+        const source = g.attributes[name], size = source.itemSize, target = arrays[name];
+        for (let i = 0; i < count; i++){
+          if (name === 'position' || name === 'normal'){
+            v.fromBufferAttribute(source, i);
+            if (name === 'position') v.applyMatrix4(matrix); else v.applyMatrix3(normalMatrix).normalize();
+            target[(vo + i)*3] = v.x; target[(vo + i)*3 + 1] = v.y; target[(vo + i)*3 + 2] = v.z;
+          } else if (name === 'tangent' && size === 4){
+            v.fromBufferAttribute(source, i).transformDirection(matrix);
+            target[(vo + i)*4] = v.x; target[(vo + i)*4 + 1] = v.y; target[(vo + i)*4 + 2] = v.z; target[(vo + i)*4 + 3] = source.getW(i);
+          } else for (let k = 0; k < size; k++) target[(vo + i)*size + k] = read[k](source, i);
+        }
+      }
+      const start = io;
+      if (g.index) for (let i = 0; i < g.index.count; i++) index[io++] = g.index.getX(i) + vo;
+      else for (let i = 0; i < count; i++) index[io++] = vo + i;
+      if (mirrored) for (let i = start; i + 2 < io; i += 3){ const t = index[i + 1]; index[i + 1] = index[i + 2]; index[i + 2] = t; }
+      vo += count;
+    }
+    for (const name of names) merged.setAttribute(name, new THREE.BufferAttribute(arrays[name], first.attributes[name].itemSize));
+    merged.setIndex(new THREE.BufferAttribute(index, 1));
+    merged.computeBoundingBox(); merged.computeBoundingSphere();
+    return merged;
+  }
+  // 一层家具合批：全部合并成功才替换原网格；任何一桶出错就丢弃本层合批、原网格照常绘制（不留半套状态）。
+  function batchFloor(group, sources){
+    group.updateMatrixWorld(true);
+    const inverse = group.matrixWorld.clone().invert(), buckets = new Map();
+    for (const mesh of sources){
+      const attrs = mesh.geometry.attributes;
+      const bucketKey = [mesh.material.id, mesh.castShadow, mesh.receiveShadow,
+        ...Object.keys(attrs).sort().map(name => name + attrs[name].itemSize)].join('|');
+      if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
+      buckets.get(bucketKey).push(mesh);
+    }
+    const batch = new THREE.Group(), batched = [];
+    batch.userData.passiveBatch = true;
+    try {
+      for (const list of buckets.values()){
+        if (list.length < 2) continue;
+        const merged = new THREE.Mesh(mergeBucket(list, inverse), list[0].material);
+        merged.castShadow = list[0].castShadow; merged.receiveShadow = list[0].receiveShadow;
+        merged.userData.passiveBatch = true;
+        batch.add(merged);
+        batched.push(...list);
+      }
+    } catch(error){
+      for (const mesh of batch.children) mesh.geometry.dispose();
+      console.warn('[view3d] 非当前楼层家具合批失败，改为逐件绘制', error);
+      return null;
+    }
+    return batch.children.length ? {batch, batched} : null;
+  }
+  function batchPassiveFurniture(force = false){
+    clearTimeout(batchTimer); batchTimer = 0;
+    if (!building) return false;
+    const started = performance.now();
+    let changed = false, floors = 0, meshes = 0, batches = 0;
+    for (const context of renderedFloors.values()){
+      const group = context.furniture;
+      if (!group || context.id === building.activeFloorId) continue;
+      const sources = batchSources(group);
+      const key = sources.map(mesh => mesh.id + ':' + mesh.material.id + ':' + mesh.geometry.id).join(',');
+      if (!force && key === context.batchKey){ if (context.batch){ floors++; meshes += context.batched.length; batches += context.batch.children.length; } continue; }
+      changed = true;
+      restoreBatch(context);
+      context.batchKey = key;
+      const result = sources.length >= 8 && batchFloor(group, sources);
+      if (!result) continue;
+      for (const mesh of result.batched) mesh.layers.set(BATCH_LAYER);
+      context.batched = result.batched;
+      group.add(result.batch); context.batch = result.batch;
+      floors++; meshes += result.batched.length; batches += result.batch.children.length;
+    }
+    if (changed){
+      batchStats = {floors, meshes, batches, ms:Math.round(performance.now() - started)};
+      fine?.invalidateGeometry();
+      invalidate();
+    }
+    return changed;
+  }
+  function scheduleBatch(){
+    clearTimeout(batchTimer);
+    batchTimer = setTimeout(() => { batchTimer = 0; if (inited) batchPassiveFurniture(); }, 150);
   }
 
   function buildWallSeams(){
@@ -1778,7 +2554,7 @@ globalThis.App.initializeView3d = async function(){
       if (structuralSlab) materials=[m,soffit];
       else if (bay && thickness && !voids.length) materials=[m,mat('#e9e4da',{},'floor')];
       const fl=new THREE.Mesh(geo,materials);
-      fl.receiveShadow=true; fl.userData.room=r.id; fl.userData.slab=!bay;
+      fl.receiveShadow=true; fl.userData.room=r.id; fl.userData.slab=!bay; fl.userData.floorKind=kind;
       if (bay){ fl.castShadow=true; archUp.add(fl); }
       else {
         if (structuralSlab) { fl.position.y=-thickness; fl.castShadow=true; }
@@ -1929,15 +2705,60 @@ globalThis.App.initializeView3d = async function(){
     });
   }
 
+  // 落地灯、台灯、壁灯：每盏灯独占发光材质，光源按 f.light（亮度、色温）缩放；滑杆预览直接改这些对象。
+  const lampGlowMaterials=new Set();
+  function dressLamp(group, f){
+    const s=App.lampModel.settings(f), own=new Map();
+    group.traverse(o=>{
+      if (!o.isMesh || !o.material?.userData?.lampGlow) return;
+      if (!own.has(o.material)){
+        const m=o.material.clone();
+        m.userData={...o.material.userData, lampBase:o.material.userData.lampGlow, emissiveBase:'#'+o.material.emissive.getHexString(), fid:f.id};
+        own.set(o.material,m); lampGlowMaterials.add(m);
+      }
+      o.material=own.get(o.material);
+    });
+    for (const source of group.userData.emitters ?? []){
+      source.fid=f.id; source.basePower??=source.power; source.baseColor??=source.color;
+    }
+    setLampObjects(group.userData.emitters ?? [], [...own.values()], s);
+  }
+  // 按设置写入光源与发光材质；sites 为光源（emitter 或 site），materials 为该灯独占的发光材质。
+  function setLampObjects(sites, materials, s){
+    const level=s.intensity/100;
+    for (const site of sites){
+      site.power=(site.basePower ?? site.power)*level;
+      site.color=site.baseColor ? App.lampModel.tint(site.baseColor,s.kelvin) : App.lampModel.kelvinToHex(s.kelvin);
+      site.kelvin=s.kelvin; site.percent=s.intensity;
+    }
+    for (const m of materials){
+      if (m.userData.lampBase !== undefined){
+        m.userData.lampGlow=m.userData.lampBase*level;
+        m.emissive.set(App.lampModel.tint(m.userData.emissiveBase,s.kelvin));
+        m.emissiveIntensity=m.userData.lampGlow*glowLevel();
+      } else {
+        const color=App.lampModel.kelvinToHex(s.kelvin);
+        m.color.set(color); m.emissive.set(color);
+        m.userData.brightness=level;
+        m.emissiveIntensity=level*lensLevel();
+      }
+    }
+  }
   function buildFurn(){
     resetSceneModels(furnG,sceneModelIds);
     clearGroup(furnG);
     furnitureLightSites.length=0;
+    lampGlowMaterials.forEach(m=>m.dispose()); lampGlowMaterials.clear();
     const origin=PC();
-    const usedTops=new Set(App.store.state.furniture.flatMap(({placement:p})=>p?.kind==='surface' && p.surface==='top' ? [p.hostId] : []));
-    for (const f of App.store.state.furniture){
+    // AI 试搭勾选的新增物件（未写入方案）一并搭建，可被灯光与接触阴影使用，但不可拾取。
+    const preview=App.store.ui.furniturePreview?.floor || [];
+    const items=App.store.state.furniture.concat(preview);
+    const usedTops=new Set(items.flatMap(({placement:p})=>p?.kind==='surface' && p.surface==='top' ? [p.hostId] : []));
+    for (const f of items){
       if (isCeilingFurniture(f) || stairRepresented(f,building?.activeFloorId)) continue;
       const group = addFurnitureToScene(f,usedTops.has(f.id),furnG,sceneModelIds);
+      if (preview.includes(f)) group.userData.preview=true;
+      if (App.lampModel.isLamp(f)) dressLamp(group,f);
       if (!group.userData.emitters) continue;
       group.updateMatrix();
       for (const source of group.userData.emitters){
@@ -1953,6 +2774,7 @@ globalThis.App.initializeView3d = async function(){
   }
 
   function syncFurnitureVisibility(){
+    invalidate();
     const layout = layoutWorkspace();
     furnG.visible = !layout || ordinaryFurnitureVisible();
     for (const item of furnG.children) item.visible = layout || item.userData.component;
@@ -1961,6 +2783,8 @@ globalThis.App.initializeView3d = async function(){
       furniture.visible=furnG.visible;
       for (const item of furniture.children) item.visible=layout || item.userData.component;
     }
+    fine?.invalidateGeometry();   // 接触阴影按可见物体计算
+    batchPassiveFurniture();      // 其他楼层的家具合批随可见性重建
     const ceilingGroups=building ? [...renderedFloors.values()].map(({ceilings})=>ceilings) : [ceilingG];
     for (const group of ceilingGroups) for (const room of group.children){
       const {fixtures, implicitFixture} = room.userData;
@@ -1978,6 +2802,7 @@ globalThis.App.initializeView3d = async function(){
   }
 
   function buildLabels(){
+    invalidate();
     labelG.children.slice().forEach(o => { o.element.remove(); labelG.remove(o); });
     App.store.ROOMS.filter(r => r.at).forEach(r => {
       const el = document.createElement('div'); el.className = 'rlabel';
@@ -2115,6 +2940,7 @@ globalThis.App.initializeView3d = async function(){
       layer.devices.visible = showDevices;
       layer.runs.visible = showRuns;
     }
+    invalidate();
   }
 
   function updateMepEmphasis(){
@@ -2131,6 +2957,7 @@ globalThis.App.initializeView3d = async function(){
         else if (baseScale) object.scale.copy(baseScale).multiplyScalar(matched ? 1.35 : 1);
       });
     }
+    invalidate();
   }
 
   function syncLayerControls(){
@@ -2192,10 +3019,11 @@ globalThis.App.initializeView3d = async function(){
     else if (layer === 'mepRuns' && mepWorkspace()) App.mepEditor?.sync3DSystem('runs',Boolean(visible));
     else if (layer === 'mepDevices' && mepWorkspace()) mepWorkspaceDevices = Boolean(visible);
     else opt[layer] = Boolean(visible);
-    if (layer === 'ceiling') updateCeilingVisibility();
+    if (layer === 'ceiling'){ updateCeilingVisibility(); fine?.invalidateGeometry(); }
     else if (layer === 'mepRuns' && mepWorkspace()) applyTransparency();
     else updateMepVisibility();
     syncLayerControls();
+    invalidate();
     return true;
   }
 
@@ -2243,25 +3071,46 @@ globalThis.App.initializeView3d = async function(){
     const workspace = App.store.ui.mode;
     const workspaceChanged = workspace !== syncedWorkspace;
     syncedWorkspace = workspace;
-    ceilingSnapshot=App.ceilingFurniture?.view() ?? App.store.ui.ceilingPreview ?? App.store.state.ceiling;
+    // 试搭预览的吊灯只进 3D 投影，不改 ceilingFurniture.view()（面板、预算、导出都读它）。
+    const previewFixtures=!App.store.ui.ceilingPreview && App.store.ui.furniturePreview?.ceiling?.length && App.ceilingFurniture?.project;
+    ceilingSnapshot=previewFixtures ? App.ceilingFurniture.project(App.store.state.ceiling,App.store.state.furniture.concat(App.store.ui.furniturePreview.ceiling))
+      : App.ceilingFurniture?.view() ?? App.store.ui.ceilingPreview ?? App.store.state.ceiling;
     // 家具的 3D 坐标由 PLAN.bounds 中心换算（wx/wz），换方案时必须一起重建
     const duplexGeometry = building && [
       building.activeFloorId,building.stairs,building.floors.map(({id,elevation,voids,plan,state})=>
         [id,elevation,voids,...(id===building.activeFloorId ? [] : [plan,state])]),
     ];
+    // Passive floors build their furniture with the building, so fine preview's soft upholstery rebuilds them too.
+    // 灯具亮度、色温不进建筑和家具签名：改动走 applyLampSettings，只更新光源与发光材质（天花样板预览时仍整体重建）。
+    const lightless = (key, value) => key === 'kelvin' || key === 'intensity' ? undefined : value;
     const a = JSON.stringify([App.store.planRev, App.store.PLAN.name, App.store.state.rooms, App.store.state.demolished,
-      ceilingSnapshot, Boolean(App.store.ui.ceilingPreview), opt.cut, duplexGeometry]);
-    const f = JSON.stringify([App.store.planRev,building?.stairs,App.store.state.furniture.filter(item=>!isCeilingFurniture(item))]);
+      App.store.ui.ceilingPreview ? ceilingSnapshot : JSON.stringify(ceilingSnapshot, lightless), Boolean(App.store.ui.ceilingPreview), opt.cut, duplexGeometry, Boolean(building && opt.fine)]);
+    const f = JSON.stringify([App.store.planRev,building?.stairs,App.store.state.furniture.filter(item=>!isCeilingFurniture(item))
+      .map(item=>item.light ? {...item, light:undefined} : item),opt.fine,App.store.ui.furniturePreview?.floor]);
+    const lt = JSON.stringify(App.store.state.furniture.filter(item=>App.lampModel.isLamp(item)).map(item=>[item.id, App.lampModel.settings(item)]));
+    // Finishes have their own signature so appearance edits never rebuild the building or furniture.
+    const ap = JSON.stringify([App.store.planRev,activeAppearance(),App.store.PLAN.wallMountIds,opt.fine]);
     const l = JSON.stringify([App.store.planRev,App.store.state.rooms,opt.cut,App.store.ROOMS.map(r=>ceilingY(r.id))]);
     const m = JSON.stringify([App.store.planRev,currentMep(),editorRoutePreview()?.value.generatedRunIds]);
     const sourcesChanged=force || a!==sigArch || f!==sigFurn;
     const archChanged=force || a !== sigArch;
     if (archChanged){ sigArch = a; buildArch(); }
     if (force || f !== sigFurn){ sigFurn = f; buildFurn(); }
+    if (lt !== sigLamps){
+      sigLamps = lt;
+      // 建筑重建只按快照刷新吊顶灯具；落地灯、台灯、壁灯在 furnG 里，签名不含 light，buildFurn 不一定跑，
+      // 所以同一次同步里也要把它们的设置写到光源与发光材质（吊顶灯此时已按快照重建，跳过以免盖掉样板预览）。
+      applyLampSettings(archChanged ? f => !isCeilingFurniture(f) : null);
+    }
+    if (sourcesChanged || ap !== sigAppearance){
+      sigAppearance = ap;
+      applyAppearance();
+      fine?.invalidateGeometry();
+    }
     syncFurnitureVisibility();
     if (scopeChanged || refitDuplex){
       updateDuplexVisibility();
-      if (opt.night) updateRoomLights(true);
+      if (lampsLit()) updateRoomLights(true);
     }
     if (sourcesChanged || workspaceChanged) applyLight();
     if (force || l !== sigLabels){ sigLabels = l; buildLabels(); }
@@ -2297,11 +3146,13 @@ globalThis.App.initializeView3d = async function(){
       wholeView = fitted.wholeView;
       setPose(fitted);
     }
+    invalidate();
   }
 
   // CSS2DRenderer 只看标签自身的 visible，不继承父级，所以逐个设置
-  function showLabels(v){ labelG.visible = v; labelG.children.forEach(o => o.visible = v); }
+  function showLabels(v){ labelG.visible = v; labelG.children.forEach(o => o.visible = v); invalidate(); }
   function updateDuplexVisibility(){
+    invalidate();
     const floor = activeBuildingFloor();
     const showBuilding = duplexDisplayMode() === 'building';
     const expanded = grow > .95;
@@ -2333,31 +3184,286 @@ globalThis.App.initializeView3d = async function(){
     furnG.scale.y = Math.max(furnGrow, .001);
     updateDuplexVisibility();
     updateCeilingVisibility();
+    invalidate();
   }
 
   /* ======================= 日照 / 夜景 ======================= */
-  function applyLight(){
-    const t = (opt.hour - 6) / 12, az = Math.PI * (.15 + t*.7), el = Math.sin(Math.PI*t) * 1.05 + .15, warm = 1 - Math.sin(Math.PI*t);
+  // 黄昏渐变：0 = 白天，1 = 夜间。5–7 点天亮、17:30–19:30 天黑；「夜景」开关强制为夜间。
+  function nightLevel(){
+    if (opt.night) return 1;
+    const h = opt.hour, ss = THREE.MathUtils.smoothstep;
+    return 1 - ss(h, 5, 7)*(1 - ss(h, 17.5, 19.5));
+  }
+  function lampsLit(){ return nightLevel() > .02; }
+  function lerpN(a, b, t){ return a + (b - a)*t; }
+  // 灯具发光材质的系数：白天微亮，入夜增强；再乘每盏灯的亮度设置。
+  function lensLevel(){ return lerpN(.22, 2, nightLevel()); }
+  function glowLevel(){ return lerpN(.22, 1.8, nightLevel()); }
+  function indicatorLit(indicator){ return lampsLit() && (indicator.userData.sites ?? []).some(site => site.power > 0); }
+  // 曝光：精细预览夜间按当前房间分配到的灯光总量在 1.0–2.2 间自适应（显示用途，亮度为示意）。
+  function exposureFor(){
+    const n = nightLevel();
+    if (!opt.fine) return lerpN(1.05, 1.25, n);
+    const auto = THREE.MathUtils.clamp(2.4/Math.sqrt(Math.max(assignedRoomPower, 1e-3)/20), 1, 2.2);
+    return lerpN(.98, auto, n);
+  }
+  // 曝光渐变：光源池重新分配时自动曝光的目标会跳变（整屋漫游时 1.0 ↔ 2.2），按时间常数 EXPOSURE_TAU_MS 指数逼近，
+  // 画面不再一帧内忽明忽暗。昼夜、画质切换直接到位（snapExposure）；录制时用合成时钟推进，同一路线导出结果一致。
+  const EXPOSURE_TAU_MS = 350;
+  let exposureClock = null;
+  function snapExposure(){ if (renderer){ renderer.toneMappingExposure = exposureFor(); exposureClock = null; } }
+  function stepExposure(now){
+    const target = exposureFor(), current = renderer.toneMappingExposure, last = exposureClock;
+    exposureClock = now;
+    if (last === null) return;
+    // 时钟倒退（录制前后切换时钟）或已足够接近：直接到位
+    if (!(now >= last) || Math.abs(target - current) < 2e-3){ renderer.toneMappingExposure = target; return; }
+    renderer.toneMappingExposure = current + (target - current)*(1 - Math.exp(-(now - last)/EXPOSURE_TAU_MS));
+    needsRender = true;
+  }
+  const dayNight = {
+    hemi:[new THREE.Color(0xfffcf7), new THREE.Color(0xdce7ff)], hemiGround:[new THREE.Color(0xf0efeb), new THREE.Color(0xb8bfd1)],
+    background:[new THREE.Color(0xf7f4ee), new THREE.Color(0x1c2130)], ground:[new THREE.Color(0xf2eee7), new THREE.Color(0x2a2e38)],
+  };
+  function sunFromHour(){
+    const t = (opt.hour - 6) / 12, az = Math.PI * (.15 + t*.7), el = Math.sin(Math.PI*t) * 1.05 + .15;
     sun.position.set(Math.cos(az)*18, Math.sin(el)*20 + 3, -Math.sin(az)*10 + 8); sun.target.position.set(0, 0, 0);
+  }
+  function applyLight(){
+    const n = nightLevel(), t = THREE.MathUtils.clamp((opt.hour - 6) / 12, 0, 1), warm = 1 - Math.sin(Math.PI*t);
+    sunFromHour();
     sun.color.setHSL(.095, .42 + warm*.36, .97 - warm*.13);
-    sun.intensity = opt.night ? .05 : 1.4 + Math.sin(Math.PI*t)*1.6;
-    sun.castShadow=!opt.night;
-    hemi.color.set(opt.night ? 0xdce7ff : 0xfffcf7);
-    hemi.groundColor.set(opt.night ? 0xb8bfd1 : 0xf0efeb);
-    hemi.intensity = opt.night ? .14 : 2.1;
-    scene.background = new THREE.Color(opt.night ? 0x1c2130 : 0xf7f4ee);
-    ground.material.color.set(opt.night ? 0x2a2e38 : 0xf2eee7);
-    for (const m of lensMaterials.values()) m.emissiveIntensity=m.userData.brightness*(opt.night ? 2 : .22);
-    for (const indicator of fixtureIndicators) indicator.visible=opt.night;
+    sun.intensity = lerpN(1.4 + Math.sin(Math.PI*t)*1.6, .05, n);
+    sun.castShadow = n < .5;   // 投影：白天只有太阳；入夜后交给灯具（见 shadowBudget）
+    applyNightHemi();
+    scene.background = new THREE.Color().lerpColors(...dayNight.background, n);
+    ground.material.color.lerpColors(...dayNight.ground, n);
+    for (const m of lensMaterials.values()) m.emissiveIntensity=m.userData.brightness*lensLevel();
+    for (const indicator of fixtureIndicators) indicator.visible=indicatorLit(indicator);
     for (const m of matCache.values()){
-      if (m.userData.lampGlow) m.emissiveIntensity=m.userData.lampGlow*(opt.night ? 1.8 : .22);
+      if (m.userData.lampGlow) m.emissiveIntensity=m.userData.lampGlow*glowLevel();
+      if (m.userData.sheerGlow !== undefined) m.emissiveIntensity=m.userData.sheerGlow*(1 - .75*n);   // 纱帘夜里不再透白光
     }
+    for (const m of lampGlowMaterials) m.emissiveIntensity=m.userData.lampGlow*glowLevel();
     updateRoomLights(true);
-    renderer.toneMappingExposure = opt.night ? 1.25 : 1.05;
-    envK = opt.night ? .15 : 1; matCache.forEach(m => { if (m.envMap) m.envMapIntensity = m.userData.env*envK; });
+    snapExposure();
+    envK = lerpN(1, .15, n); matCache.forEach(m => { if (m.envMap) m.envMapIntensity = m.userData.env*envK; });
     reflectiveModelMaterials.forEach(m => { m.envMapIntensity = m.userData.env*envK; });
+    appearanceMaterials.forEach(m => { if (m.envMap) m.envMapIntensity = m.userData.env*envK; });
     const h = Math.floor(opt.hour), m = Math.round((opt.hour - h)*60);
     App.core.$('#sunT').textContent = `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
+    applyQuality();
+  }
+
+  /* ======================= 精细预览（只改显示） ======================= */
+  // Lighting, window portals and contact shadows live in view3d-fine.js, which loads on first use.
+  let fine = null, fineModule = null, fineFailed = false, fineStatus = null;
+  const skyTextures = {};
+
+  function skyBackground(){
+    const key = nightLevel() > .5 ? 'night' : 'day';
+    if (!skyTextures[key]){
+      const canvas = document.createElement('canvas');
+      canvas.width = 2; canvas.height = 256;
+      const context = canvas.getContext('2d'), gradient = context.createLinearGradient(0, 0, 0, 256);
+      for (const [stop, color] of key === 'night' ? [[0, '#121826'], [1, '#2b303d']] : [[0, '#c9d8e8'], [.62, '#ebeef0'], [1, '#f6f1e8']]) gradient.addColorStop(stop, color);
+      context.fillStyle = gradient; context.fillRect(0, 0, 2, 256);
+      skyTextures[key] = new THREE.CanvasTexture(canvas);
+      skyTextures[key].colorSpace = THREE.SRGBColorSpace;
+    }
+    return skyTextures[key];
+  }
+
+  // In fine preview a room view gets the whole shadow map, which sharpens contact shadows.
+  function fitSunShadow(){
+    const box = opt.fine && roomView.arrived && roomView.id && roomClipBox(roomView.id);
+    const center = box ? new THREE.Vector3((box.X0 + box.X1)/2, 0, (box.Z0 + box.Z1)/2) : new THREE.Vector3();
+    let ext;
+    if (box) ext = Math.hypot(box.X1 - box.X0, box.Z1 - box.Z0)/2 + 1.2;
+    else { const bounds = buildingBounds(); ext = Math.max(bounds.x, bounds.z) + 3; }   // 阴影相机跟着方案大小走，换大户型也不会被裁掉。
+    sun.position.sub(sun.target.position).add(center);
+    sun.target.position.copy(center); sun.target.updateMatrixWorld();
+    Object.assign(sun.shadow.camera, {left:-ext, right:ext, top:ext, bottom:-ext, near:1, far:box ? sun.position.distanceTo(center) + ext*2 : ext*4});
+    sun.shadow.camera.updateProjectionMatrix();
+  }
+
+  // The plan has no compass bearing, so inside a room the fine preview lets the sun come in through the
+  // room's main outdoor opening, swinging across it with the hour. The status line marks this as an estimate.
+  let sunThroughWindow = false;
+  function aimSunThroughWindow(){
+    const portal = opt.fine && nightLevel() < .5 && roomView.arrived && fine?.diagnostics?.().portals?.find(p => p.exterior);
+    sunThroughWindow = Boolean(portal);
+    // applyQuality also runs on its own (leaving a room, changing mode), so restore the hour direction first.
+    sunFromHour();
+    if (!portal) return;
+    const t = THREE.MathUtils.clamp((opt.hour - 6)/12, 0, 1);
+    const swing = THREE.MathUtils.degToRad(-50 + 100*t), elevation = THREE.MathUtils.degToRad(22 + 33*Math.sin(Math.PI*t));   // 22–55°：中午不再贴地掠射，布面高光更弱
+    const toSun = new THREE.Vector3(-portal.normal[0], 0, -portal.normal[2]).normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), swing);
+    toSun.multiplyScalar(Math.cos(elevation)).setY(Math.sin(elevation));
+    sun.position.copy(sun.target.position).addScaledVector(toSun, 20);
+  }
+
+  // Runs after every applyLight, so a sync that relights the scene keeps the fine preview.
+  function applyQuality(){
+    if (!inited) return;
+    const n = nightLevel();
+    scene.environment = opt.fine && n < .5 ? envTex : null;
+    applyNightHemi();
+    snapExposure();
+    if (opt.fine){
+      scene.background = skyBackground();
+      ensureFine();
+    }
+    showWalkArchitecture(opt.mode === 'walk');
+    // night 传 0…1：窗洞日光随黄昏淡出，窗外景色同步换夜色。
+    fine?.apply({fine:opt.fine, night:n, hour:opt.hour, mode:opt.mode, roomId:roomView.arrived ? roomView.id : null});
+    fine?.setRoomBounce?.(roomBounce);
+    if (fine && fineLowEnd === null) fineLowEnd = Boolean(fine.diagnostics?.().ao?.lowEnd);
+    applyShadowBudget();
+    aimSunThroughWindow();
+    fitSunShadow();
+    updateFineStatus();
+    invalidate();
+    // 画质、环境贴图、投影灯数一变，全场材质要换着色器：先后台并行编译
+    const shadowLights = [sun, ...pointPool, ...spotPool].filter(light => light.castShadow).length;
+    const programKey = [opt.fine, Boolean(fine), scene.environment ? 1 : 0, shadowLights].join('|');
+    if (programKey !== lastProgramKey){ lastProgramKey = programKey; schedulePrecompile(0, true); }
+  }
+
+  // 可见遍历能到达的光源数（three.js 按这个数生成着色器）：昼夜、进场动画前后应保持不变。
+  function visibleLightCounts(){
+    const out = {point:0, spot:0, shadows:0};
+    scene?.traverseVisible(o => { if (o.isPointLight) out.point++; else if (o.isSpotLight) out.spot++; else return; if (o.castShadow) out.shadows++; });
+    return out;
+  }
+  /* 着色器后台编译：KHR_parallel_shader_compile 可用时，用每种「材质 × 几何属性 × 阴影标志」各一个替身网格
+   * 调 renderer.compileAsync（灯光取自真实场景），编译期间保留上一帧画面，主线程不再同步等待几十个着色器链接。
+   * 大户型切换精细预览、昼夜曾因此卡 1 秒左右。最多保留 COMPILE_HOLD_MS，超时照常绘制（同步编译）。 */
+  // 贴图陆续到位时（慢网络下几十张间隔不到 30 ms），合并等待最多 PRECOMPILE_MAX_WAIT_MS 就开始编译；
+  // 同一串到位只保留一次画面：保留超过 COMPILE_HOLD_MS 后不再续期，照常绘制直到这串编译全部完成（compileHold 清零）。
+  const COMPILE_HOLD_MS = 5000, PRECOMPILE_MAX_WAIT_MS = 200;
+  let lastProgramKey = '', compileHold = 0, compileRun = 0, precompiles = 0, precompileTimer = 0, precompileDue = 0;
+  const parallelCompile = () => Boolean(renderer?.compileAsync && renderer.extensions.has('KHR_parallel_shader_compile'));
+  // 从现在起保留上一帧，delay 毫秒后（合并同一时刻的多处材质变化）开始后台编译。
+  // renew：画质、昼夜等整场切换，即使上一串保留已超时也重新保留。
+  function schedulePrecompile(delay = 30, renew = false){
+    if (!parallelCompile()) return;
+    const now = performance.now();
+    if (!compileHold || (renew && now - compileHold > COMPILE_HOLD_MS)) compileHold = now;
+    compileRun++;
+    if (!precompileTimer) precompileDue = now + PRECOMPILE_MAX_WAIT_MS;
+    clearTimeout(precompileTimer);
+    precompileTimer = setTimeout(precompile, Math.max(0, Math.min(delay, precompileDue - now)));
+  }
+  function precompile(){
+    precompileTimer = 0;
+    if (!parallelCompile()){ compileHold = 0; return; }
+    const proxies = new THREE.Scene(), seen = new Set();
+    scene.traverseVisible(object => {
+      if (!(object.isMesh || object.isLine || object.isPoints) || !object.material) return;
+      const g = object.geometry, attrs = g?.attributes ?? {};
+      const key = [].concat(object.material).map(m => m.uuid).join(',') + '|' + Object.keys(attrs).sort().join(',') +
+        '|' + Boolean(g?.morphAttributes?.position) + object.isInstancedMesh + object.isSkinnedMesh + object.receiveShadow + object.type;
+      if (seen.has(key) || object.isSkinnedMesh) return;
+      seen.add(key);
+      const Kind = object.isInstancedMesh ? THREE.InstancedMesh : object.isMesh ? THREE.Mesh : object.isLine ? THREE.Line : THREE.Points;
+      const proxy = object.isInstancedMesh ? new Kind(g, object.material, 1) : new Kind(g, object.material);
+      proxy.receiveShadow = object.receiveShadow; proxy.castShadow = object.castShadow;
+      proxies.add(proxy);
+    });
+    if (!proxies.children.length){ compileHold = 0; return; }
+    const run = ++compileRun;
+    compileHold ||= performance.now();
+    precompiles++;
+    const done = () => { if (run === compileRun && !precompileTimer){ compileHold = 0; invalidate(); } };
+    try { renderer.compileAsync(proxies, camera, scene).then(done, done); }
+    catch(e){ done(); }
+  }
+
+  function fineContext(){
+    return {THREE, renderer, scene, camera, opt, furnG, renderedFloors, invalidate, wx, wz, M, PC, buildingBounds, glassMat,
+      sun, hemi, ground, envTex, stackedFloors, roomClipBox, refreshStatus:updateFineStatus,
+      windowCover:id => App.placement.windowCover?.(id) ?? 1,
+      get roomView(){ return roomView; }, get archUp(){ return archUp; }, get archFloor(){ return archFloor; }, get ceilingG(){ return ceilingG; }};
+  }
+
+  function ensureFine(){
+    if (fine || fineFailed) return;
+    fineModule ??= import('./view3d-fine.js?v=4');
+    fineModule.then(module => {
+      if (fine || !opt.fine) return;
+      fine = module.createFine(fineContext());
+      applyQuality();
+    }).catch(() => {
+      fineFailed = true;
+      updateFineStatus();
+    });
+  }
+
+  function createFineStatus(){
+    fineStatus = document.createElement('div');
+    fineStatus.id = 'fineStatus';
+    fineStatus.setAttribute('role', 'status');
+    fineStatus.hidden = true;
+    Object.assign(fineStatus.style, {position:'absolute', left:'12px', bottom:'12px', zIndex:'3', maxWidth:'min(380px, calc(100% - 24px))',
+      padding:'6px 10px', borderRadius:'8px', background:'rgba(43,40,36,.82)', color:'#fff', font:'12px/1.5 system-ui, sans-serif', pointerEvents:'none'});
+    host.append(fineStatus);
+  }
+
+  function fineNotes(){
+    const {tr} = App.core, {failed} = textureCounts(), notes = [];
+    if (!App.appearanceCatalog) notes.push(tr('材质目录未加载，沿用方案原有颜色', 'The material catalogue is unavailable; design colours are kept'));
+    else if (!texturesAvailable()) notes.push(tr('以本地文件方式打开时不加载贴图，以纯色显示', 'Textures are not loaded from a local file; plain colours are shown'));
+    if (failed) notes.push(tr(`${failed} 张贴图加载失败，已用纯色代替`, `${failed} texture(s) failed to load; plain colours are shown`));
+    if (fineFailed) notes.push(tr('光影增强未能加载，仅显示贴图与软包', 'Enhanced lighting could not load; only textures and soft upholstery are shown'));
+    // 光影模块的说明（接触阴影状态、窗外景色为示意…）可能有多条。
+    notes.push(...(fine?.diagnostics?.()?.notes ?? []));
+    if (sunThroughWindow) notes.push(tr('方案未设朝向，日照方向按窗洞估算', 'No compass bearing is set; sunlight direction is estimated from the windows'));
+    if (lampsLit()) notes.push(tr('灯光亮度与夜间曝光为示意', 'Lamp brightness and night exposure are illustrative'));
+    return notes;
+  }
+
+  function updateFineStatus(){
+    if (!fineStatus) return;
+    fineStatus.hidden = !opt.fine || touchWalk;
+    if (fineStatus.hidden) return;
+    const {tr} = App.core, {total, loading, ready} = textureCounts();
+    const lines = [tr('精细预览：只改变光影和贴图显示，不改动方案', 'Fine preview: changes only lighting and textures, never the design')];
+    if (loading) lines.push(tr(`贴图加载中 ${ready}/${total}`, `Loading textures ${ready}/${total}`));
+    lines.push(...fineNotes());
+    fineStatus.replaceChildren(...lines.map(text => Object.assign(document.createElement('div'), {textContent:text})));
+  }
+
+  function syncFineButton(){
+    const button = App.core.$('#finePreview');
+    if (!button) return;
+    button.classList.toggle('on', opt.fine);
+    button.setAttribute('aria-pressed', String(opt.fine));
+  }
+
+  // Changes only what is drawn: no state, history, camera or furniture data is touched.
+  function setFinePreview(on){
+    on = Boolean(on);
+    if (on === opt.fine) return opt.fine;
+    opt.fine = on;
+    if (!on && fine){ fine.dispose(); fine = null; }
+    syncFineButton();
+    if (inited && active) sync();
+    else if (inited) applyLight();
+    updateFineStatus();
+    return opt.fine;
+  }
+
+  function fineDiagnostics(){
+    return {
+      enabled:opt.fine,
+      module:fine ? 'ready' : fineFailed ? 'unavailable' : opt.fine && fineModule ? 'loading' : 'idle',
+      environment:Boolean(scene?.environment), exposure:renderer?.toneMappingExposure ?? null,
+      shadowExtent:sun ? sun.shadow.camera.right : null, sunEstimated:sunThroughWindow, walkLinesHidden:opt.fine, softUpholstery:opt.fine,
+      textures:textureCounts(), notes:fineNotes(), lighting:fine?.diagnostics?.() ?? null,
+      // 接触阴影或光影模块仍在计算/加载；导出视频等应等它为 false。
+      pending:Boolean(opt.fine && (fine ? fine.pending?.() : !fineFailed)),
+    };
   }
 
   /* ======================= 相机位姿 / 动画 ======================= */
@@ -2425,6 +3531,12 @@ globalThis.App.initializeView3d = async function(){
   function setPose(P){ camera.position.copy(P.p); orbit.target.copy(P.t); camera.lookAt(P.t); }
   function animate(dur, fn){ return new Promise(res => { anim = {t0:performance.now(), dur, fn, res}; }); }
   const wait = ms => new Promise(r => setTimeout(r, ms));
+  // 等 #view3d 的真实淡出结束（卡顿时帧会晚于定时器）；最多等 1.5 秒，避免动画被取消时挂住
+  function fadeOutDone(){
+    const fades = host.getAnimations?.() ?? [];
+    if (!fades.length) return wait(0);
+    return Promise.race([Promise.all(fades.map(a => a.finished.catch(() => {}))), wait(1500)]);
+  }
   function flyTo(B, dur = 900, done = null){
     wholeView = B.wholeView ?? null;
     fly = {t0:performance.now(), dur, A:curPose(), B, done};
@@ -2451,6 +3563,7 @@ globalThis.App.initializeView3d = async function(){
    * 材质 / 驱动不支持裁切时退回「剖切墙」（opt.cut = 1.2）。
    * ===================================================================== */
   const ROOM_EYE = 1.55, ROOM_LOOK = 1.18, ROOM_PAD = .2;   // 眼高 / 视线高 / 裁切外扩（米）
+  const ROOM_FOV = 56;                                      // 房间视图镜头（竖向度数）：比鸟瞰略广，窗墙与侧墙同框
   const roomView = {id: null, arrived: false, fallback: false, planes: null};
   let clipDefault = null;                                   // renderer.clippingPlanes 的出厂值（r160 为 null）
 
@@ -2460,8 +3573,83 @@ globalThis.App.initializeView3d = async function(){
     const [x0, y0, x1, y1] = App.geom.bbox(r.poly);
     return {X0: wx(x0), X1: wx(x1), Z0: wz(y0), Z1: wz(y1)};
   }
-  // 进房位姿：站在长轴一端，沿长轴看向房间另一侧；AABB 落在异形房间里时回退到多边形重心
+  // 进房构图（room-framing.js）：站在主采光窗 / 阳台推拉门 / 飘窗对面、房门一侧，沿对角线看向窗；
+  // 没有对外窗时取最长通视对角线。墙、门扇和高过眼睛的家具不能站，视线穿过高家具扣分。
+  function roomFraming(id){
+    const F = App.roomFraming, r = App.plan.roomDef(id);
+    if (!F || !r) return null;
+    const bayOf = new Map(attachedBays.map(bay => [bay.id, bay.roomId]));
+    const roomsAt = (x, y) => App.store.ROOMS.filter(room => App.assistant.pointInPoly(x, y, room.poly));
+    const ownerOf = room => bayOf.get(room.id) ?? room.id;
+    const insideOf = rid => (x, y) => roomsAt(x, y).some(room => ownerOf(room) === rid);
+    const roomAt = (x, y) => { const room = roomsAt(x, y)[0]; return room ? {id:ownerOf(room), outdoors:outdoors(room)} : null; };
+    const plan = {windows:App.store.WINS, slides:App.store.SLIDES, doors:App.store.DOORS, roomAt, curvePoint:App.geom.curvePoint};
+    const cache = new Map();
+    const openingsOf = rid => {
+      if (!cache.has(rid)) cache.set(rid, F.roomOpenings({...plan, inRoom:insideOf(rid)}));
+      return cache.get(rid);
+    };
+    // 高过眼睛的家具（衣柜、书架、上下床等）：站位外扩 25 cm，视线只算本体
+    const tall = [];
+    const box = new THREE.Box3();
+    for (const root of furnG?.children ?? []){
+      if (!root.visible) continue;
+      box.setFromObject(root);
+      if (box.isEmpty() || box.max.y < 1.35 || box.min.y > ROOM_EYE + .1) continue;
+      tall.push([box.min.x, box.min.z, box.max.x, box.max.z]);
+    }
+    const hit = (X, Z, pad) => tall.some(([a, b, c, d]) => X >= a - pad && X <= c + pad && Z >= b - pad && Z <= d + pad);
+    const floorId = building?.activeFloorId;
+    // 门扇开合范围（以合页为圆心、门宽为半径）：进房后门会打开，站在里面镜头会贴在门扇上
+    const swings = App.store.DOORS.filter(door => Array.isArray(door.h) && door.len > 0).map(door => [door.h[0], door.h[1], door.len + 250]);
+    // 视线尽头：实墙、窗、推拉门算有背景；门洞和没有墙的敞口在房间裁切后只剩空景
+    const demolished = App.store.state.demolished ?? [];
+    const solids = [...App.store.WALLS.filter((wall, i) => wall[4] !== 'low' && !demolished.includes('w' + i)), ...App.store.WINS,
+      ...App.store.SLIDES.map(slide => slide.rect)];
+    const within = (x, y) => ([x0, y0, x1, y1]) => x >= x0 - 40 && x <= x1 + 40 && y >= y0 - 40 && y <= y1 + 40;
+    const doorways = App.store.DOORS.map(door => door.rect);
+    const solidAt = (x, y) => solids.some(within(x, y)) ? 1 : doorways.some(within(x, y)) ? .5 : 0;
+    return F.frame({poly:r.poly, openings:openingsOf(id), daylit:rid => openingsOf(rid).some(o => o.exterior), inside:insideOf(id),
+      blocked:(x, y) => swings.some(([hx, hy, reach]) => Math.hypot(x - hx, y - hy) < reach) ||
+        blocked(wx(x), wz(y), null, floorId) || hit(wx(x), wz(y), .25),
+      occluded:(x, y) => hit(wx(x), wz(y), 0), backdrop:solidAt});
+  }
+  // 用户在该房间存过机位时沿用第一个仍然有效的机位，不再自动构图。
+  function savedRoomShot(id){
+    const shots = App.store.state.cameras?.shots ?? [];
+    return shots.find(shot => shot.pose?.roomId === id && validWalkPoint(shot.pose)) ?? null;
+  }
+  let lastFraming = null;
+  function roomEntryPose(id){
+    const shot = savedRoomShot(id);
+    if (shot){
+      const {x, y, height, yaw, pitch} = shot.pose, p = new THREE.Vector3(wx(x), height, wz(y));
+      const ahead = new THREE.Vector3(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+      lastFraming = {roomId:id, source:'saved', shotId:shot.id, eye:[x, y], yaw, pitch};
+      return {...pose(p.clone().addScaledVector(ahead, 2.5), p), fov:shot.pose.fov};
+    }
+    return interiorPose(id);
+  }
   function interiorPose(id){
+    let framed = null;
+    try { framed = roomFraming(id); } catch(e){ console.warn('room framing', e); }
+    if (framed){
+      const {eye, target, basis, opening} = framed;
+      // 高窗（卫生间等窗台高于视线高）：视线抬到窗台，窗不至于出画
+      let look = ROOM_LOOK;
+      if (opening?.kind === 'window'){
+        const sill = App.windowHeight.layout(ceiling())?.heights?.[opening.index]?.sill;
+        if (Number.isFinite(sill)) look = Math.max(ROOM_LOOK, Math.min(ROOM_EYE, sill / 1000));
+      }
+      lastFraming = {roomId:id, source:basis, eye:eye.map(Math.round), target:target.map(Math.round), opening:opening ? opening.kind : null};
+      return pose(new THREE.Vector3(wx(target[0]), look, wz(target[1])), new THREE.Vector3(wx(eye[0]), ROOM_EYE, wz(eye[1])));
+    }
+    const P = axisPose(id);
+    lastFraming = P ? {roomId:id, source:'axis'} : null;
+    return P;
+  }
+  // 兜底：站在长轴一端，沿长轴看向房间另一侧；AABB 落在异形房间里时回退到多边形重心
+  function axisPose(id){
     const r = App.plan.roomDef(id); if (!r) return null;
     const [x0, y0, x1, y1] = App.geom.bbox(r.poly), w = x1 - x0, d = y1 - y0;
     if (!(w > 0) || !(d > 0)) return null;
@@ -2499,7 +3687,7 @@ globalThis.App.initializeView3d = async function(){
       new THREE.Vector3(wx(from[0]),eye,wz(from[1])));
   }
   function roomLens(wide){
-    const fov=wide ? 68 : FOV;
+    const fov=typeof wide==='number' ? wide : wide ? 68 : FOV;
     if(camera.fov!==fov){camera.fov=fov;camera.updateProjectionMatrix();}
   }
   function interiorWalkPose(id){
@@ -2523,7 +3711,10 @@ globalThis.App.initializeView3d = async function(){
   function roomClipPlanes(id){
     const b = roomClipBox(id); if (!b) return null;
     const N = THREE.Plane, V = THREE.Vector3;
-    const X0 = b.X0 - ROOM_PAD, X1 = b.X1 + ROOM_PAD, Z0 = b.Z0 - ROOM_PAD, Z1 = b.Z1 + ROOM_PAD;
+    // 室内漫游不裁四周：门洞外能看到隔壁房间（夜里是它的灯光反弹，不再是一片背景色）；
+    // 平面数量保持 6 个（侧面推到远处），进出漫游不改变着色器的裁切平面数。
+    const side = opt.mode === 'walk' ? 1e4 : ROOM_PAD;
+    const X0 = b.X0 - side, X1 = b.X1 + side, Z0 = b.Z0 - side, Z1 = b.Z1 + side;
     let top=ceilingY(id);
     if (duplexDisplayMode()==='building'){
       for (const {worldY,ceilings} of renderedFloors.values()) for (const group of ceilings.children){
@@ -2539,6 +3730,7 @@ globalThis.App.initializeView3d = async function(){
   // 应用 / 清除裁切；出错时退回剖切墙
   function applyRoomClip(id){
     if (!renderer) return false;
+    invalidate();
     if (!id){
       renderer.clippingPlanes = clipDefault ?? null;
       roomView.planes = null;
@@ -2595,10 +3787,10 @@ globalThis.App.initializeView3d = async function(){
     // 3D 入场 / 退场动画期间收到请求：等动画结束再进，避免和 animate() 抢相机
     if (anim){ setTimeout(() => { if (active && App.plan.roomDef(id)) enterRoom(id, opts); }, 140); return true; }
     if (App.ceilingShowcase?.roomChanged(id)) sync();
-    const P = opts.ceiling ? ceilingPose(id) : interiorPose(id);
+    const P = opts.ceiling ? ceilingPose(id) : roomEntryPose(id);
     if (!P) return false;
     if (opt.mode === 'walk') setMode('orbit');
-    roomLens(Boolean(opts.ceiling));
+    roomLens(opts.ceiling ? true : P.fov ?? ROOM_FOV);
     if (opt.cut !== FULL_WALL_MODE){ opt.cut = FULL_WALL_MODE; syncCutBtns(); sync(); }   // 室内需要整墙与天花
     roomView.id = id; roomView.arrived = false; roomView.fallback = false;
     applyTransparency(); syncLayerControls();
@@ -2616,6 +3808,7 @@ globalThis.App.initializeView3d = async function(){
       orbit.enabled = false;
       showLabels(false);
       renderRoomBar();
+      if (opt.fine) applyQuality();
     });
     return true;
   }
@@ -2631,6 +3824,7 @@ globalThis.App.initializeView3d = async function(){
     applyRoomClip(null);                                      // 清除裁切（恢复默认 null）
     const msg = App.core.$('#rbMsg'); if (msg) msg.textContent = '';
     renderRoomBar();
+    if (opt.fine) applyQuality();
     if (!active) return;
     orbit.enabled = opt.mode === 'orbit';
     showLabels(opt.labels && opt.mode === 'orbit');
@@ -2657,6 +3851,7 @@ globalThis.App.initializeView3d = async function(){
     if (!inited){
       orbit?.dispose();
       walkCtl?.dispose();
+      art.dispose();
       renderer?.dispose();
       renderer?.domElement.remove();
       labelRenderer?.domElement.remove();
@@ -2674,7 +3869,7 @@ globalThis.App.initializeView3d = async function(){
     wholeView = B.wholeView;
     grow = 0; furnGrow = 0; applyGrow(); setPose(A);
     stage.classList.add('animating');
-    startLoop(); renderer.render(scene, camera);
+    startLoop(); renderFrame();
     stage.classList.add('is3d');                       // 交叉淡入：此刻 3D 画面与 2D 平面完全重合
     await wait(420);
     await animate(1700, t => {
@@ -2701,7 +3896,7 @@ globalThis.App.initializeView3d = async function(){
       applyGrow();
     });
     stage.classList.remove('is3d');                    // 此刻 3D 已压平为正俯视，与 2D 重合后淡出
-    await wait(450);
+    await fadeOutDone();
     active = false; cancelAnimationFrame(raf); raf = 0;
     stage.classList.remove('animating');
     grow = furnGrow = 1; applyGrow();
@@ -2769,8 +3964,10 @@ globalThis.App.initializeView3d = async function(){
     const {x,y}=planCoordinates(hit.point);
     return App.placement.wallSide(id,x,y);
   }
+  // 试搭预览物件返回 null：拾取时穿过它，不选中也不遮挡后面的对象。
   function furnitureHitId(object){
     for (let owner=object;owner && owner!==scene;owner=owner.parent){
+      if (owner.userData.preview) return null;
       if (owner.userData.fid) return owner.userData.fid;
     }
   }
@@ -2795,6 +3992,7 @@ globalThis.App.initializeView3d = async function(){
       // Collect each furniture ID only until the first architectural surface.
       // Meshes behind a wall or window never enter the selection menu.
       const fid=furnitureHitId(o);
+      if (fid===null) continue;
       if (fid){
         if (o.material===glassMat) continue;
         if (!collectFurniture) return {fid,pickY:h.point.y};
@@ -2846,7 +4044,7 @@ globalThis.App.initializeView3d = async function(){
     const r=setScreenRay(clientX,clientY);
     const roots=[archUp,archFloor,ceilingG,...visibleFloorFurnitureRoots()].filter(root=>root.visible);
     // The first visible face owns the point. Tables behind a wall or a nearby object are occluded.
-    const hit=ray.intersectObjects(roots,true).find(hit=>visibleMeshHit(hit) &&
+    const hit=ray.intersectObjects(roots,true).find(hit=>visibleMeshHit(hit) && furnitureHitId(hit.object)!==null &&
       (!ignoreId || furnitureHitId(hit.object)!==ignoreId));
     if (!hit?.face) return null;
     const {object,face,point}=hit;
@@ -2903,6 +4101,7 @@ globalThis.App.initializeView3d = async function(){
     const key=selected && ['furn','window','room'].includes(selected.kind) ? selected.kind+'-'+selected.id : '';
     if (key !== selKey){
       selKey = key;
+      invalidate();
       if (selHelper){ scene.remove(selHelper); selHelper.geometry.dispose(); selHelper = null; }
       const id=selected?.id;
       const g=selected?.kind==='window' ? archUp.children.find(g=>g.visible && g.userData.windowId===id) :
@@ -2910,7 +4109,12 @@ globalThis.App.initializeView3d = async function(){
         key && (mountedFixtures.get(id) || furnG.children.find(g=>g.userData.fid===id));
       if (g){ selHelper = new THREE.BoxHelper(g, 0xb5653a); scene.add(selHelper); }
     }
-    if (selHelper){selHelper.visible=visibleInScene(selHelper.object);if(selHelper.visible)selHelper.update();}
+    if (selHelper){
+      const visible=visibleInScene(selHelper.object);
+      if (visible!==selHelper.visible) invalidate();
+      selHelper.visible=visible;
+      if (visible) selHelper.update();
+    }
   }
 
   /* ======================= 漫游 ======================= */
@@ -2985,8 +4189,9 @@ globalThis.App.initializeView3d = async function(){
   }
   function showWalkArchitecture(visible){
     for (const root of [archUp,stackedFloors]) root.traverse(object=>{
-      if (object.userData.walkOnly) object.visible=visible;
+      if (object.userData.walkOnly) object.visible=visible && !opt.fine;
     });
+    invalidate();
   }
   function resetWalk(){
     const {$} = App.core;
@@ -3054,10 +4259,12 @@ globalThis.App.initializeView3d = async function(){
     resetWalkLook();
     App.core.$('#walkOverlay').style.display = 'none'; App.core.$('#joy').style.display = 'block'; App.core.$('#walkExit').style.display = 'block';
     syncHint3d();
+    updateFineStatus();
   }
   function stopTouchWalk(){
     touchWalk = false; joy.x = joy.y = 0; joy.id = null; App.core.$('#joy i').style.transform = '';
     App.core.$('#joy').style.display = 'none'; App.core.$('#walkExit').style.display = 'none';
+    updateFineStatus();
   }
   function bindJoystick(){
     const el = App.core.$('#joy'), knob = App.core.$('#joy i'), R = 50;
@@ -3085,7 +4292,7 @@ globalThis.App.initializeView3d = async function(){
     return [wx(px), 1.6, wz(py), wx(cx), 1.5, wz(cy)];
   }
   function setMode(m, requestedPoint){
-    if (!active || anim || stage.classList.contains('animating') || (m === opt.mode && !requestedPoint)) return false;
+    if (!active || recording || anim || stage.classList.contains('animating') || (m === opt.mode && !requestedPoint)) return false;
     const currentRoom = roomView.id;
     if (requestedPoint && !validWalkPoint(requestedPoint)){
       App.core.toast(App.core.tr('这个站立点已不可用，请重新选点。', 'This standing point is unavailable. Pick another spot.'));
@@ -3143,8 +4350,8 @@ globalThis.App.initializeView3d = async function(){
         orbit.enabled = false; fly = null;
         roomView.arrived = false; applyRoomClip(null);
         App.interact.select?.({kind: 'room', id: roomView.id});
-        const P = interiorPose(roomView.id);
-        if (P) flyTo(P, 800, () => { roomView.arrived = true; applyRoomClip(roomView.id); renderRoomBar(); });
+        const P = roomEntryPose(roomView.id);
+        if (P){ roomLens(P.fov ?? ROOM_FOV); flyTo(P, 800, () => { roomView.arrived = true; applyRoomClip(roomView.id); renderRoomBar(); if (opt.fine) applyQuality(); }); }
       } else {
         syncRoomListSel();
         orbit.target.set(0, 0, 0); flyTo(isoWhole());
@@ -3153,6 +4360,7 @@ globalThis.App.initializeView3d = async function(){
     showLabels(opt.labels && m === 'orbit' && !roomView.id);
     renderRoomBar();
     showWalkArchitecture(m==='walk');
+    if (opt.fine) applyQuality();
     if (mepWorkspace()) App.mepEditor?.render();
     return true;
   }
@@ -3168,8 +4376,10 @@ globalThis.App.initializeView3d = async function(){
     return Math.min(...[0,1].map(t => segmentDistance(
       App.geom.curvePoint(curve,t,-half),App.geom.curvePoint(curve,t,half),x,y)));
   }
-  function blocked(x,z,from=null,floorId=walkingSurface?.floorId ?? building?.activeFloorId,foot){
-    const center=PC(), px=x*1000+center.x, py=z*1000+center.y, radius=220;
+  const WALK_RADIUS=220;
+  // 只判断墙体、窗台等固定构件（不含门扇）：机位路线规划把门洞当作可通行。
+  function wallsBlocked(x,z,floorId=walkingSurface?.floorId ?? building?.activeFloorId,foot,radius=WALK_RADIUS){
+    const center=PC(), px=x*1000+center.x, py=z*1000+center.y;
     const collides=({rect:[x0,y0,x1,y1],curve,edge},reach)=>{
       if (!reach || Math.hypot(Math.max(x0-px,0,px-x1),Math.max(y0-py,0,py-y1))>=reach) return false;
       if (edge){
@@ -3188,6 +4398,11 @@ globalThis.App.initializeView3d = async function(){
       const floorColliders=renderedFloors.get(floorId)?.colliders ?? colliders;
       if (floorColliders.some(collider=>collides(collider,radius))) return true;
     }
+    return false;
+  }
+  function blocked(x,z,from=null,floorId=walkingSurface?.floorId ?? building?.activeFloorId,foot){
+    const radius=WALK_RADIUS, volumetric=Number.isFinite(foot);
+    if (wallsBlocked(x,z,floorId,foot,radius)) return true;
     // A closing leaf can overlap a standing walker. Let them step clear of that
     // leaf while keeping all walls and every other door solid.
     return doors.some(door=>{
@@ -3351,6 +4566,9 @@ globalThis.App.initializeView3d = async function(){
       if (k === 'night') applyLight();
     });
     App.core.$('#sun').oninput = e => { opt.hour = +e.target.value; applyLight(); };
+    const finePreview = $('#finePreview');
+    if (finePreview) finePreview.onclick = () => setFinePreview(!opt.fine);
+    syncFineButton();
     // 室内标题条：返回鸟瞰 / 室内漫游 / 房间效果图
     App.core.$('#rbBack').onclick = () => exitRoom();
     App.core.$('#rbWalk').onclick = () => { if (roomView.id && opt.mode !== 'walk') setMode('walk'); };
@@ -3371,27 +4589,64 @@ globalThis.App.initializeView3d = async function(){
   }
 
   /* ======================= 主循环 ======================= */
-  const clock = new THREE.Clock();
-  function startLoop(){ if (!raf){ clock.getDelta(); raf = requestAnimationFrame(loop); } }
+  // Frames are drawn on demand: when the camera moves, something animates, or invalidate()
+  // reports a scene change. A periodic frame catches any change that was not reported.
+  const clock = new THREE.Clock(), RENDER_SAFETY_MS = 500;
+  const renderedView = new THREE.Matrix4(), renderedProjection = new THREE.Matrix4();
+  let needsRender = true, lastRender = 0;
+  // 太阳阴影贴图只在场景变化时重画：纯镜头移动（环绕、飞行、漫游）沿用上一张，大户型每帧省下整趟阴影绘制。
+  // 场景变化经 invalidate()、动画、门扇、天花显隐和太阳方位上报；另有 SUN_SHADOW_MAX_AGE 兜底刷新漏报的变化。
+  const SUN_SHADOW_MAX_AGE = 2000;
+  const sunShadowSeen = {position:new THREE.Vector3(Infinity, 0, 0), target:new THREE.Vector3(), projection:new THREE.Matrix4()};
+  let sunShadowDirty = true, lastSunShadow = -Infinity, sunShadowUpdates = 0;
+  function invalidate(){ needsRender = true; sunShadowDirty = true; }
+  function syncSunShadow(now = performance.now()){
+    if (!sun) return;
+    const moved = !sun.position.equals(sunShadowSeen.position) || !sun.target.position.equals(sunShadowSeen.target) ||
+      !sun.shadow.camera.projectionMatrix.equals(sunShadowSeen.projection);
+    if (!(sunShadowDirty || moved || now - lastSunShadow >= SUN_SHADOW_MAX_AGE)) return;
+    sun.shadow.needsUpdate = true;
+    sunShadowDirty = false; lastSunShadow = now;
+    if (sun.castShadow) sunShadowUpdates++;
+    sunShadowSeen.position.copy(sun.position); sunShadowSeen.target.copy(sun.target.position);
+    sunShadowSeen.projection.copy(sun.shadow.camera.projectionMatrix);
+  }
+  function renderScene(){ syncSunShadow(); renderer.render(scene, camera); }
+  function startLoop(){ if (!raf){ clock.getDelta(); needsRender = true; raf = requestAnimationFrame(loop); } }
+  function renderFrame(now = performance.now()){
+    needsRender = false; lastRender = now;
+    renderScene();
+    labelRenderer.render(scene, camera);
+    renderedView.copy(camera.matrixWorld); renderedProjection.copy(camera.projectionMatrix);
+  }
   function loop(){
     raf = requestAnimationFrame(loop);
+    if (recording) return;   // 录制按合成时钟逐帧渲染，交互、门扇动画与按需渲染一并暂停
     const dt = Math.min(clock.getDelta(), .05), now = performance.now();
-    if (anim){ const t = clamp01((now - anim.t0)/anim.dur); anim.fn(t); if (t >= 1){ const r = anim.res; anim = null; r(); } }
-    else if (fly){ const t = clamp01((now - fly.t0)/fly.dur); camTween(fly.A, fly.B, ease(t)); if (t >= 1){ const f = fly; fly = null; f.done && f.done(); } }
+    if (anim){ invalidate(); const t = clamp01((now - anim.t0)/anim.dur); anim.fn(t); if (t >= 1){ const r = anim.res; anim = null; r(); } }
+    else if (fly){ needsRender = true; const t = clamp01((now - fly.t0)/fly.dur); camTween(fly.A, fly.B, ease(t)); if (t >= 1){ const f = fly; fly = null; f.done && f.done(); } }
     else if (opt.mode === 'walk') stepWalk(dt);
     else if (orbit.enabled) orbit.update();
-    doors.forEach(d => {
-      d.progress += (Number(d.open) - d.progress) * Math.min(1, dt*6);
+    for (const d of doors){
+      const target = Number(d.open);
+      if (d.progress === target) continue;
+      d.progress = Math.abs(target - d.progress) < 1e-3 ? target : d.progress + (target - d.progress) * Math.min(1, dt*6);
       d.move(d.progress);
-    });
-    updateSel(); updateCeilingVisibility(); updateRoomLights(false,now);
-    renderer.render(scene, camera);
-    labelRenderer.render(scene, camera);
+      invalidate();
+      // A settled leaf changes the light let through and the occluders the fine preview voxelized.
+      if (d.progress === target) fine?.invalidateGeometry();
+    }
+    updateSel(); updateCeilingVisibility(); watchCeilingShadows(); updateRoomLights(false,now); stepExposure(now);
+    camera.updateMatrixWorld();
+    if (!camera.matrixWorld.equals(renderedView) || !camera.projectionMatrix.equals(renderedProjection)) needsRender = true;
+    if (compileHold && now - compileHold < COMPILE_HOLD_MS) return;   // 着色器后台编译中：保留上一帧
+    if (!needsRender && now - lastRender >= RENDER_SAFETY_MS) sunShadowDirty = true;   // 兜底帧也刷新阴影
+    if (needsRender || now - lastRender >= RENDER_SAFETY_MS) renderFrame(now);
   }
 
   // 截图：scale 放大时按比例改渲染尺寸离屏渲染，再恢复；clean 隐藏房间标签与选中框
   function shotURL(opts = {}){
-    if (!inited) return null;
+    if (!inited || recording) return null;   // 录制中画布尺寸固定，截图会打乱逐帧输出
     if (opts.preserveView || (!activeTransparency() && !mepG.visible && ceilingLayerChoice() === null)) return renderShot(opts);
     captureView = true;
     try {
@@ -3400,7 +4655,7 @@ globalThis.App.initializeView3d = async function(){
     } finally {
       captureView = false;
       applyTransparency();
-      renderer.render(scene,camera);
+      renderScene();
     }
   }
 
@@ -3474,23 +4729,23 @@ globalThis.App.initializeView3d = async function(){
     const screenshotScale = preserveView
       ? Math.min(scale, 8192 / (pixelRatio * Math.max(width,height)), Math.sqrt(24e6 / (width*height)) / pixelRatio)
       : scale;
-    if (opt.night) updateRoomLights(true);
+    if (lampsLit()) updateRoomLights(true);
     const labelVis = labelG.children.map(o => o.visible), labelsOn = labelG.visible;
     labelRenderer.render(scene, camera);
-    if (!preserveView && !clean && scale === 1){ renderer.render(scene,camera); return renderer.domElement.toDataURL('image/png'); }
+    if (!preserveView && !clean && scale === 1){ renderScene(); return renderer.domElement.toDataURL('image/png'); }
     try {
       if (selHelper){ scene.remove(selHelper); selHelper.geometry.dispose(); selHelper = null; selKey = null; }
       if (clean){ labelG.children.forEach(o => { o.visible = false; }); labelG.visible = false; }
       renderer.setSize(Math.max(1,Math.round(width*screenshotScale)), Math.max(1,Math.round(height*screenshotScale)), false);
       camera.aspect = width/height; camera.updateProjectionMatrix();
-      renderer.render(scene, camera);
+      renderScene();
       return preserveView ? currentViewPng(renderer.domElement, width, height, !clean) : renderer.domElement.toDataURL('image/png');
     } finally {
       if (clean){ labelG.children.forEach((o, i) => { o.visible = labelVis[i]; }); labelG.visible = labelsOn; }
       renderer.setSize(SW(), SH(), false);
       camera.aspect = SW()/SH(); camera.updateProjectionMatrix();
       updateSel();
-      renderer.render(scene, camera);
+      renderScene();
     }
   }
 
@@ -3511,6 +4766,9 @@ globalThis.App.initializeView3d = async function(){
         id:group.userData.room, visible:ceilingG.visible && group.visible,
       })),
       visibleFurniture: (furnG?.children || []).filter(visibleInScene).map(item=>item.userData.fid),
+      previewFurniture: (furnG?.children || []).filter(item=>item.userData.preview).map(item=>({fid:item.userData.fid,
+        visible:visibleInScene(item),emitters:item.userData.emitters?.length || 0})),
+      previewFixtures: Object.values(ceilingSnapshot?.rooms || {}).flatMap(room=>room.fixtures || []).filter(f=>f.id && !App.store.getF(f.id)).map(f=>f.id),
       visibleMountedFixtures: [...mountedFixtures].filter(([, item])=>visibleInScene(item)).map(([id])=>id),
       groups:[...mepGroups].map(([system, {root,devices,runs}]) => ({
         system,devices:devices.children.length,runs:runs.children.length,
@@ -3574,7 +4832,203 @@ globalThis.App.initializeView3d = async function(){
     return {mode: opt.mode, fov: camera.fov, position: r3(camera.position), target: r3(target), room: roomView.id || null};
   }
 
-  function relang(){ syncWalkTexts(); if (inited){ buildLabels(); renderRoomBar(); syncMepCircuits(); } }
+  /* ======================= 机位、路线与逐帧录制 ======================= */
+  // 机位数据与界面在 camera-model / camera-route / camera-ui；这里只提供相机、碰撞与渲染的内部能力。
+  let recording = null;
+  // 当前漫游位姿能否存为机位：与 rememberWalkExit 相同，只接受本层、不在楼梯上的有效站立点。
+  function cameraShotPose(){
+    const {tr} = App.core;
+    if (!active || opt.mode !== 'walk') return {ok:false, reason:tr('进入漫游后才能保存机位。', 'Enter walk mode to save a shot.')};
+    if (recording) return {ok:false, reason:tr('正在录制。', 'Recording is in progress.')};
+    if (walkingSurface?.stairId || walkingSurface && walkingSurface.floorId !== building?.activeFloorId)
+      return {ok:false, reason:tr('楼梯上或其他楼层的位置不能保存为本层机位。', 'Positions on stairs or another floor cannot be saved as shots of this floor.')};
+    const pose = {...currentWalkPose(), fov:camera.fov};
+    if (!validWalkPoint(pose)) return {ok:false, reason:tr('当前位置贴墙、在门扇上或在房间外，换个位置再保存。', 'This spot touches a wall or door leaf or is outside the room. Move and try again.')};
+    return {ok:true, pose, scene:{hour:opt.hour, night:opt.night, fine:opt.fine}};
+  }
+  // 跳到机位：走 setMode 校验站立点并按房间裁切，再套用镜头视角。
+  function goToCameraPose(pose){
+    if (!active || recording || !pose) return false;
+    if (!setMode('walk', pose)) return false;
+    camera.fov = Number.isFinite(pose.fov) ? pose.fov : FOV;
+    camera.updateProjectionMatrix();
+    resetWalkLook();
+    invalidate();
+    return true;
+  }
+  // 路线规划用的可通行判断（户型毫米）：墙体为障碍、门洞可过、挑空与飘窗不可进入。
+  function cameraPassable(){
+    const floorId = building?.activeFloorId, floor = activeBuildingFloor();
+    const rooms = App.store.ROOMS.filter(room => !isBay(room));
+    const openings = [...App.store.DOORS, ...App.store.SLIDES].map(item => item.rect);
+    return (x, y) => !wallsBlocked(wx(x), wz(y), floorId) && !(floor && duplex3d?.pointInVoid(floor, x, y)) &&
+      (rooms.some(room => App.assistant.pointInPoly(x, y, room.poly)) ||
+        openings.some(([x0, y0, x1, y1]) => x >= x0 && x <= x1 && y >= y0 && y <= y1));
+  }
+  // 家具是软障碍：返回压到的家具名称，只做提示。地毯、挂墙、吊顶和高处物件不算。
+  function cameraSoftObstacle(){
+    const items = App.store.state.furniture.filter(f => f.type !== 'rug' && !isCeilingFurniture(f) &&
+      !['wall', 'window'].includes(f.placement?.kind) && !(Number(f.baseElevation) > 1200)).map(f => {
+      const a = (f.rot || 0) * Math.PI / 180;
+      return {f, c:Math.cos(a), s:Math.sin(a), hw:f.w / 2, hd:f.d / 2};
+    });
+    return (x, y) => {
+      for (const {f, c, s, hw, hd} of items){
+        const dx = x - f.cx, dy = y - f.cy, u = dx * c + dy * s, v = -dx * s + dy * c;
+        if (Math.abs(u) <= hw && Math.abs(v) <= hd) return App.core.furnitureName?.(f) || f.name || f.type;
+      }
+      return null;
+    };
+  }
+  // 录制前的就绪状态：模型、贴图、精细预览接触阴影（fine.pending 由精细预览模块提供时优先使用）、镜头动画。
+  function cameraReadiness(){
+    const waiting = [];
+    if ([...furnitureModels.values()].some(entry => entry.loading)) waiting.push('models');
+    if (textureCounts().loading) waiting.push('textures');
+    if (opt.fine){
+      if (!fine && !fineFailed) waiting.push('fine');
+      else if (fine && (typeof fine.pending === 'function' ? fine.pending() : fine.diagnostics?.()?.ao?.state === 'building')) waiting.push('shadows');
+    }
+    if (fly || anim) waiting.push('camera');
+    return {ready:!waiting.length, waiting};
+  }
+  // 画面说明：总是「示意」，日照方向按窗洞估算等估算项随精细预览状态加入。
+  function cameraCaptionNotes(){
+    const {tr} = App.core, notes = [tr('示意', 'Illustrative')];
+    if (opt.fine && sunThroughWindow) notes.push(tr('日照方向为估算', 'Sun direction estimated'));
+    if (opt.fine) for (const note of fine?.diagnostics?.()?.notes || []){
+      if (typeof note !== 'string' || !/示意|估算|Illustrative|estimat/i.test(note) || notes.includes(note)) continue;
+      if (sunThroughWindow && /日照|sun/i.test(note)) continue;
+      notes.push(note);
+    }
+    return notes;
+  }
+  // 开始录制：暂停循环与交互，固定画布尺寸和像素比，打开本层门扇并让门扇停在终点。
+  function beginRecording({width, height, pixelRatio = 1} = {}){
+    if (!active || recording || anim || fly || opt.mode !== 'walk') return false;
+    if (walkCtl.isLocked) walkCtl.unlock();
+    stopTouchWalk(); clearWalkKeys();
+    const floorId = building?.activeFloorId;
+    recording = {
+      pose:{...currentWalkPose(), fov:camera.fov}, surface:walkingSurface ? {...walkingSurface} : walkingSurface,
+      pixelRatio:renderer.getPixelRatio(), clipping:renderer.clippingPlanes, labels:labelG.visible,
+      doors:doors.map(door => ({door, open:door.open, progress:door.progress})), keepSize:!(width > 0 && height > 0),
+      width:Math.round(width), height:Math.round(height), outputPixelRatio:pixelRatio,
+    };
+    if (selHelper){ scene.remove(selHelper); selHelper.geometry.dispose(); selHelper = null; selKey = null; }
+    labelG.visible = false;
+    let moved = false;
+    for (const door of doors){
+      if (door.floorId !== undefined && floorId !== undefined && door.floorId !== floorId) continue;
+      if (!door.open || door.progress !== 1){ door.open = true; door.progress = 1; door.move(1); moved = true; }
+    }
+    if (moved) fine?.invalidateGeometry();
+    if (!recording.keepSize){
+      renderer.setPixelRatio(pixelRatio);
+      renderer.setSize(Math.round(width), Math.round(height), false);
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+    }
+    document.body.classList.add('busy');
+    return true;
+  }
+  // 按位姿渲染一帧；now 为合成时钟（毫秒），夜间灯光池按它节流，结果与实际耗时无关。
+  function renderRecordingFrame(pose, now = 0){
+    if (!recording || !pose) return null;
+    // 其他模块若在录制中改了画布尺寸（如截图），逐帧恢复到导出尺寸。
+    if (!recording.keepSize && (renderer.domElement.width !== recording.width || renderer.domElement.height !== recording.height)){
+      renderer.setPixelRatio(recording.outputPixelRatio);
+      renderer.setSize(recording.width, recording.height, false);
+      camera.aspect = recording.width / recording.height;
+      camera.updateProjectionMatrix();
+    }
+    camera.position.set(wx(pose.x), pose.height, wz(pose.y));
+    camera.quaternion.setFromEuler(new THREE.Euler(pose.pitch, pose.yaw, 0, 'YXZ'));
+    if (Number.isFinite(pose.fov) && camera.fov !== pose.fov){ camera.fov = pose.fov; camera.updateProjectionMatrix(); }
+    const floor = activeBuildingFloor();
+    if (floor) walkingSurface = {x:pose.x, y:pose.y, floorId:floor.id, elevation:floor.elevation};
+    camera.updateMatrixWorld();
+    updateCeilingVisibility();
+    if (recording.lightsPrimed) updateRoomLights(false, 1e9 + now);
+    else { updateRoomLights(true, 1e9 + now); snapExposure(); recording.lightsPrimed = true; }
+    stepExposure(1e9 + now);
+    renderScene();
+    return renderer.domElement;
+  }
+  // 结束录制：恢复画布尺寸、像素比、裁切、门扇、标签与相机位姿，再重启按需渲染。
+  function endRecording(){
+    if (!recording) return false;
+    const saved = recording;
+    recording = null;
+    try {
+      renderer.setPixelRatio(saved.pixelRatio);
+      renderer.setSize(SW(), SH());
+      labelRenderer.setSize(SW(), SH());
+      renderer.clippingPlanes = saved.clipping;
+      let moved = false;
+      for (const {door, open, progress} of saved.doors){
+        if (door.open === open && door.progress === progress) continue;
+        door.open = open; door.progress = progress; door.move(progress); moved = true;
+      }
+      if (moved) fine?.invalidateGeometry();
+      labelG.visible = saved.labels;
+      camera.position.set(wx(saved.pose.x), saved.pose.height, wz(saved.pose.y));
+      camera.quaternion.setFromEuler(new THREE.Euler(saved.pose.pitch, saved.pose.yaw, 0, 'YXZ'));
+      camera.fov = saved.pose.fov;
+      camera.aspect = SW() / SH();
+      camera.updateProjectionMatrix();
+      walkingSurface = saved.surface;
+      resetWalkLook();
+      updateRoomLights(true);
+      snapExposure();
+    } finally {
+      document.body.classList.remove('busy');
+      invalidate();
+      if (active) startLoop();
+    }
+    return true;
+  }
+  // 预览 / 导出路线前后整体保存与恢复视图：模式（鸟瞰 / 房间 / 漫游）、房间与裁切、剖切高度、相机位姿与镜头、漫游站立面。
+  // 只改画面，不写方案；离开漫游时 setMode 会把路线起点记成漫游出口，这里一并还原漫游记录。
+  function cameraViewState(){
+    if (!active || !camera) return null;
+    return {mode:opt.mode, roomId:roomView.id, arrived:roomView.arrived, cut:opt.cut,
+      position:camera.position.clone(), quaternion:camera.quaternion.clone(), target:orbit.target.clone(), fov:camera.fov,
+      surface:walkingSurface ? {...walkingSurface} : walkingSurface};
+  }
+  function cameraRestoreView(saved){
+    if (!saved || !active || recording || anim) return false;
+    if (saved.roomId && !App.plan.roomDef(saved.roomId)) return false;
+    const recent = App.store.state.walk.recent;
+    if (saved.mode !== opt.mode && !setMode(saved.mode)) return false;
+    if (App.store.state.walk.recent !== recent){ App.store.state.walk.recent = recent; App.store.save(); }
+    fly = null; wholeView = null;
+    if (saved.cut !== opt.cut){ opt.cut = saved.cut; syncCutBtns(); sync(); }
+    roomView.id = saved.roomId; roomView.arrived = saved.arrived; roomView.fallback = false;
+    stage.classList.toggle('roomview', !!saved.roomId);
+    syncRoomListSel();
+    applyTransparency(); syncLayerControls();
+    applyRoomClip(saved.arrived ? saved.roomId : null);
+    camera.position.copy(saved.position); camera.quaternion.copy(saved.quaternion); orbit.target.copy(saved.target);
+    camera.fov = saved.fov; camera.updateProjectionMatrix();
+    if (opt.mode === 'walk'){ walkingSurface = saved.surface ? {...saved.surface} : saved.surface; resetWalkLook(); }
+    orbit.enabled = opt.mode === 'orbit' && !saved.roomId;
+    showLabels(opt.labels && opt.mode === 'orbit' && !saved.roomId);
+    renderRoomBar();
+    updateRoomLights(true);
+    if (opt.fine) applyQuality();
+    invalidate();
+    return true;
+  }
+  const cameraHost = {
+    shotPose:cameraShotPose, goTo:goToCameraPose, passable:cameraPassable, softObstacle:cameraSoftObstacle,
+    readiness:cameraReadiness, captionNotes:cameraCaptionNotes, viewState:cameraViewState, restoreView:cameraRestoreView,
+    beginRecording, renderFrame:renderRecordingFrame, endRecording, recording:() => Boolean(recording),
+    activeFloorId:() => building?.activeFloorId ?? null, canvas:() => renderer?.domElement ?? null,
+    scene:() => ({hour:opt.hour, night:opt.night, fine:opt.fine}),
+  };
+
+  function relang(){ syncWalkTexts(); if (inited){ buildLabels(); renderRoomBar(); syncMepCircuits(); updateFineStatus(); } }
 
   App.view3d = window.View3D = {enter, exit, abandonView, relang, sync:() => sync(), syncDuplexView:() => sync(false,true), shotURL, previewFurnitureModel, furnitureModelStatus, retryFurnitureModel, groundAt, ceilingAt, surfaceAt, flyToRoom:id => active && !anim && flyToRoom(id),
     setTransparency, setLayerVisible, setMepSystem, setMepCircuit, setMepProposalHighlight, xrayDiagnostics, lightingDiagnostics, duplexInspection,
@@ -3589,7 +5043,53 @@ globalThis.App.initializeView3d = async function(){
     roomId: () => roomView.id,
     clipCount,
     syncBar: renderRoomBar,
-    roomPose: id => interiorPose(id),
+    roomPose: id => roomEntryPose(id),
+    roomFraming: () => lastFraming && {...lastFraming},
+    // 精细预览与方案材质
+    setFinePreview, finePreview: () => opt.fine, fineDiagnostics, appearanceDiagnostics, invalidate,
+    // 机位、路线与视频导出（camera-ui.js / view3d-video.js 使用）
+    camera:cameraHost,
   };
+  App.view3d.decorDiagnostics = decorDiagnostics;
+  // 渲染开销诊断（性能检查用）：上一帧的绘制调用与三角形、着色器程序数、太阳阴影重画次数、后台编译次数。
+  App.view3d.renderDiagnostics = () => renderer ? {calls:renderer.info.render.calls, triangles:renderer.info.render.triangles,
+    programs:renderer.info.programs?.length ?? null, geometries:renderer.info.memory.geometries, textures:renderer.info.memory.textures,
+    sunShadowUpdates, precompiles, passiveBatch:{...batchStats}, lights:visibleLightCounts(),
+    compiling:Boolean(compileHold), parallelCompile:renderer.extensions.has('KHR_parallel_shader_compile')} : null;
+  // 合批检查：每个非当前楼层的合并网格数、被合并的原网格（交错属性、镜像各几件）与绕向反了的三角形数。
+  // inverted 按「几何面法线与顶点法线相反」计数，正常合批应接近 0；镜像网格未翻转绕向时会成片出现。
+  App.view3d.passiveBatchInspection = () => [...renderedFloors.values()].filter(context => context.batch).map(context => {
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), s = new THREE.Vector3(), t = new THREE.Vector3();
+    let triangles = 0, inverted = 0;
+    for (const mesh of context.batch.children){
+      const g = mesh.geometry, position = g.attributes.position, normal = g.attributes.normal, index = g.index;
+      if (!normal || !index) continue;
+      for (let i = 0; i + 2 < index.count; i += 3){
+        const [i0, i1, i2] = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
+        a.fromBufferAttribute(position, i0); b.fromBufferAttribute(position, i1); c.fromBufferAttribute(position, i2);
+        n.subVectors(b, a).cross(t.subVectors(c, a));
+        if (n.lengthSq() < 1e-14) continue;
+        s.fromBufferAttribute(normal, i0).add(t.fromBufferAttribute(normal, i1)).add(t.fromBufferAttribute(normal, i2));
+        triangles++;
+        if (n.dot(s) < 0) inverted++;
+      }
+    }
+    const sources = context.batched;
+    return {floorId:context.id, batches:context.batch.children.length, meshes:sources.length, triangles, inverted,
+      interleaved:sources.filter(mesh => Object.values(mesh.geometry.attributes).some(attr => attr.isInterleavedBufferAttribute)).length,
+      mirrored:sources.filter(mesh => mesh.matrixWorld.determinant() < 0).length,
+      fids:[...new Set(sources.map(mesh => { let o = mesh; while (o && !o.userData?.fid) o = o.parent; return o?.userData.fid; }).filter(Boolean))]};
+  });
+  // 仅供自测：贴图到位的后台编译调度与曝光渐变的目标值。
+  App.view3d.renderSelfTest = {schedulePrecompile:delay => schedulePrecompile(delay), holdStartedAt:() => compileHold,
+    parallelCompile:() => parallelCompile(), exposureTarget:() => exposureFor(), exposureTauMs:EXPOSURE_TAU_MS, artCacheSize:() => art.size()};
+  // 灯光：滑杆实时预览（不写方案）、时间（5–22 点，含黄昏渐变）与诊断。
+  Object.assign(App.view3d, {previewLamp, setHour:hour => {
+    if (!Number.isFinite(hour)) return false;
+    opt.hour = Math.min(22, Math.max(5, hour));
+    const input = App.core.$('#sun'); if (input) input.value = String(opt.hour);
+    if (inited) applyLight();
+    return true;
+  }, nightLevel:() => nightLevel()});
   return App.view3d;
 };

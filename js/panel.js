@@ -428,6 +428,7 @@
   <section><h3>${tr('地面材料','Flooring')} <small>${tr('点击价格修改','Click a price to edit')}</small></h3><div class="mats">${mats}</div>
     <div class="total"><span>${tr('地面材料估价','Estimated flooring materials')}</span><b data-room-floor-estimate aria-live="polite">${formatYuan(flooringCost(a, info.price))}</b></div>
     <p class="muted" style="font-size:12px;margin:6px 0 0">${flooringScope()}</p></section>
+  ${App.appearanceUI?.roomSections(r) || ''}
   ${App.windowHeight?.panel({kind:'room',id:r.id}) || ''}
   ${ceilingRoomSection(r)}
   <section><h3>${App.core.tr('房间效果图','Room render')} ${latest ? `<small>${App.core.tr('最近一张','Latest')}</small>` : ''}</h3>${shotHtml}</section>
@@ -491,7 +492,12 @@
       if (!name || name === state.name){ e.target.value = state.name; return; }
       App.store.mutate(() => { state.name = name; state.nameCustomized = true; });
     };
-    document.querySelectorAll('#panel [data-mat]').forEach(b => b.onclick = () => App.store.mutate(() => App.store.roomState(id).mat = App.plan.matKey(b.dataset.mat)));
+    document.querySelectorAll('#panel [data-mat]').forEach(b => b.onclick = () => App.store.mutate(() => {
+      const key = App.plan.matKey(b.dataset.mat);
+      App.store.roomState(id).mat = key;
+      App.appearanceUI?.matchFloorMaterial(id, key);
+    }));
+    App.appearanceUI?.bindRoom(id);
     const estimate = App.core.$('[data-room-floor-estimate]');
     document.querySelectorAll('#panel [data-edit-mat-price]').forEach(button => {
       const key = button.dataset.editMatPrice;
@@ -522,15 +528,12 @@
     const height=Math.round(App.ceilingModel.fixtureHeight(ceiling,room,fixture));
     const options=App.ceilingModel.room(ceiling,room.id).zones.map(zone=>
       `<option value="${esc(zone.id)}" ${zone.id===fixture.zoneId?'selected':''}>${esc(zone.name)}</option>`).join('');
-    const light=['downlight','spot','pendant','linear','track'].includes(fixture.type);
     const model = App.openFurnitureModels?.get(f.modelId);
     const modelHeight = model?.ceilingMount === f.type ? f.bodyHeight : null;
     return `<section><h3>${tr('顶面安装','Ceiling mounting')} <small>${esc(App.core.roomName(room.id))}</small></h3>
       <div class="form"><label class="full">${tr('安装面','Mounting surface')}<select id="fMountZone"><option value="">${tr('随所在顶面','Automatic at this position')}</option>${options}</select></label>
         ${modelHeight ? `<label>${tr('模型高度','Model height')} (mm)<input id="fModelBodyHeight" type="number" min="1" max="${height-(fixture.hang ?? 0)}" step="any" value="${modelHeight}"></label>` : ''}
         ${fixture.type==='pendant'?`<label>${modelHeight ? tr('额外吊长','Extra suspension drop') : tr('吊长','Pendant drop')} (mm)<input id="fHang" type="number" min="0" max="${height-(modelHeight || 1)}" step="any" value="${fixture.hang??Math.min(480,height*.35)}"></label>`:''}
-        ${light?`<label>${tr('色温','Color temperature')} (K)<input id="fKelvin" type="number" min="1800" max="10000" step="any" value="${fixture.kelvin??3000}"></label>
-        <label>${tr('亮度','Brightness')} (%)<input id="fIntensity" type="number" min="0" max="100" step="any" value="${fixture.intensity??100}"></label>`:''}
         ${!modelHeight && ['spot','track'].includes(fixture.type)?`<label>${tr('倾角','Tilt')} (°)<input id="fTilt" type="number" min="-85" max="85" step="any" value="${fixture.tilt??0}"></label>`:''}
       </div>
       <p class="ceiling-note">${tr('安装面标高','Mount elevation')} ${height} mm · ${tr('移至另一房间时自动更新安装位置。','Moving to another room updates the mount.')}</p></section>`;
@@ -560,6 +563,7 @@
     region.dataset.furnitureModelStatus = status || '';
     region.querySelector('[data-retry-furniture-model]').hidden = status !== 'failed';
     region.hidden = !status;
+    App.appearanceUI?.refreshHints();
   }
 
   function furnPanel(f){
@@ -570,16 +574,21 @@
     const cornerDepth = Math.min(950, f.d*.56, f.w*.4);
     const footprint = f.type === 'cornersofa' ? cornerDepth * (f.w + f.d - cornerDepth)
       : f.w*f.d * (circular ? Math.PI/4 : 1);
+    // 挂在窗或推拉门上的窗帘：宽、深、中心和朝向每次提交都按洞口重算，只读并写明来源，不产生无效的撤销步骤。
+    const hung = f.type === 'drape' && f.placement?.kind === 'window';
+    const fixed = hung ? ' readonly' : '';
+    const opening = hung ? App.placement.openingName(f.placement.windowId) : '';
+    const hungNote = (key, zh, en) => hung ? `<small data-drape-geometry="${key}">${App.core.esc(App.core.tr(zh, en))}</small>` : '';
     return `<section><h3>${component ? App.core.tr('构件属性','Component') : App.core.tr('家具属性','Furniture')}</h3>
     <div class="form">
       ${App.furniturePlacementUI?.overlapSelector(f) || ''}
       <label class="full">${App.core.tr('名称','Name')}<input id="fName" value="${App.core.esc(f.name)}"></label>
-      <label>${App.core.tr('宽','Width')} (mm)<input type="number" id="fW" value="${f.w}" min="${mounted?1:50}" step="${mounted?'any':10}"></label>
-      <label>${App.core.tr('深','Depth')} (mm)<input type="number" id="fD" value="${f.d}" min="${mounted?1:50}" step="${mounted?'any':10}"></label>
+      <label>${App.core.tr('宽','Width')} (mm)<input type="number" id="fW" value="${f.w}" min="${mounted?1:50}" step="${mounted?'any':10}"${fixed}>${hungNote('w',`宽度随${opening} 自动计算，改两侧外延或重新绑定`,`Width follows ${opening}; change the overhang or rebind`)}</label>
+      <label>${App.core.tr('深','Depth')} (mm)<input type="number" id="fD" value="${f.d}" min="${mounted?1:50}" step="${mounted?'any':10}"${fixed}>${hungNote('d','深度按窗帘层自动计算','Depth follows the curtain layers')}</label>
       ${App.furniturePlacementUI?.heightFields(f) || ''}
-      <label>${App.core.tr('中心','Center')} X (mm)<input type="number" id="fX" value="${mounted?f.cx:Math.round(f.cx)}" step="${mounted?'any':10}"></label>
-      <label>${App.core.tr('中心','Center')} Y (mm)<input type="number" id="fY" value="${mounted?f.cy:Math.round(f.cy)}" step="${mounted?'any':10}"></label>
-      <label>${App.core.tr('旋转','Rotation')} (°)<input type="number" id="fR" value="${f.rot}" step="${mounted?'any':15}"></label>
+      <label>${App.core.tr('中心','Center')} X (mm)<input type="number" id="fX" value="${mounted?f.cx:Math.round(f.cx)}" step="${mounted?'any':10}"${fixed}>${hungNote('x',`位置随${opening}`,`Follows ${opening}`)}</label>
+      <label>${App.core.tr('中心','Center')} Y (mm)<input type="number" id="fY" value="${mounted?f.cy:Math.round(f.cy)}" step="${mounted?'any':10}"${fixed}>${hungNote('y',`位置随${opening}`,`Follows ${opening}`)}</label>
+      <label>${App.core.tr('旋转','Rotation')} (°)<input type="number" id="fR" value="${f.rot}" step="${mounted?'any':15}"${fixed}>${hungNote('rot','朝向由所挂窗户决定','Faces the room from its opening')}</label>
       <label>${model ? App.core.tr('平面颜色','Plan color') : component ? App.core.tr('默认颜色','Default color') : App.core.tr('颜色','Color')}<input type="color" id="fC" value="${f.color}"></label>
       ${f.type === 'cornersofa' ? `<label class="full">${App.core.tr('转角所在侧（未旋转时）','Return side at 0°')}
         <select id="fHandedness"><option value="left">${App.core.tr('左侧','Left')}</option>
@@ -605,10 +614,12 @@
       <button class="btn" id="aTop">${App.core.tr('置于顶层','Bring to front')}</button><button class="btn" id="aBot">${App.core.tr('置于底层','Send to back')}</button>
       <button class="btn danger" id="aDel">${App.core.tr('删除','Delete')}</button><button class="btn" id="back">${App.core.tr('← 返回','← Back')}</button>
     </div></section>
+  ${App.appearanceUI?.furnitureSection(f) || ''}
   <section id="fPlacement"><h3>${model ? App.core.tr('正面示意','Front schematic') : App.core.tr('正面视图','Front view')}</h3>
     ${App.furnitureElevation.render(f)}
   </section>
   ${mountingPanel(f)}
+  ${App.lampUI?.section(f) || ''}
   <section class="muted" style="font-size:12px">${App.core.tr('拖动移动；拖动上方圆点旋转；拖动右下角方块调整尺寸。开启「贴墙吸附」后靠近墙面会自动贴齐。', 'Drag to move; drag the top dot to rotate; drag the bottom-right square to resize. With "Wall snap" on, items snap flush to nearby walls.')}</section>`;
   }
   function bindFurnPanel(f){
@@ -630,7 +641,7 @@
     };
     const num=(id,fn,move=false)=>{
       const input=App.core.$(id);
-      if(!input)return;
+      if(!input||input.readOnly)return;
       input.onchange=()=>{
         if(!Number.isFinite(input.valueAsNumber) || (mounted&&!input.reportValidity())){renderPanel();return;}
         upd(g=>fn(g,input.valueAsNumber),move);
@@ -649,7 +660,9 @@
     const mountZone=App.core.$('#fMountZone');
     if(mountZone)mountZone.onchange=()=>upd(g=>{if(mountZone.value)g.ceiling.zoneId=mountZone.value;else delete g.ceiling.zoneId;});
     num('#fModelBodyHeight',(g,v)=>g.bodyHeight=v);
-    for(const [id,key] of [['#fHang','hang'],['#fKelvin','kelvin'],['#fIntensity','intensity'],['#fTilt','tilt']]){
+    // 色温、亮度由 lamp-ui.js 的灯光面板负责（滑杆实时预览，松手写入）。
+    App.lampUI?.bind(f,upd);
+    for(const [id,key] of [['#fHang','hang'],['#fTilt','tilt']]){
       num(id,(g,v)=>g.ceiling[key]=v);
     }
     App.core.$('#fC').onchange = e => upd(g => g.color = e.target.value);
@@ -669,6 +682,7 @@
     App.core.$('#aTop').onclick = () => App.store.mutate(() => { const i = App.store.state.furniture.findIndex(g => g.id===f.id); App.store.state.furniture.push(...App.store.state.furniture.splice(i,1)); });
     App.core.$('#aBot').onclick = () => App.store.mutate(() => { const i = App.store.state.furniture.findIndex(g => g.id===f.id); App.store.state.furniture.unshift(...App.store.state.furniture.splice(i,1)); });
     App.core.$('#back').onclick = () => App.interact.select(null);
+    App.appearanceUI?.bindFurniture(f);
   }
 
   const libraryToggle = App.core.$('#toggle3dLibrary');

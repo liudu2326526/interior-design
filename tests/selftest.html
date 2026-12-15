@@ -26,6 +26,15 @@
 <iframe id="app" src="../index.html" title="studio under test"></iframe>
 
 <script src="./duplex-browser.js"></script>
+<script src="./fine-preview-browser.js"></script>
+<script src="./appearance-browser.js"></script>
+<script src="./perf-browser.js"></script>
+<script src="./decor-browser.js"></script>
+<script src="./tryon-browser.js"></script>
+<script src="./lamps-browser.js"></script>
+<script src="./camera-browser.js"></script>
+<script src="./framing-browser.js"></script>
+<script src="./render-browser.js"></script>
 <script>
 /* ============================================================
  * 零依赖自测页：把 iframe 里的 window.Studio 当成被测对象。
@@ -34,7 +43,15 @@
 const RESULT = document.getElementById('result');
 const frame = document.getElementById('app');
 const CHECKS = [];
-const duplexOnly = new URLSearchParams(location.search).get('suite') === 'duplex';
+// ?suite=duplex,finePreview 只跑名字以这些前缀加「.」开头的检查；不带参数时跑默认全集。
+// 性能检查（perf.*）耗时长且依赖显卡，只在显式点名 ?suite=perf 时运行。
+const SUITES = (new URLSearchParams(location.search).get('suite') || '').split(',').map(s => s.trim()).filter(Boolean);
+const OPT_IN_SUITES = ['perf'];
+const suiteOf = name => String(name).split('.')[0];
+const wantsSuite = suite => SUITES.length ? SUITES.includes(suite) : !OPT_IN_SUITES.includes(suite);
+const duplexOnly = SUITES.length === 1 && SUITES[0] === 'duplex';
+// 单条检查的时间上限：一条挂住只记一次失败，后面的检查照常运行，结果仍能 done
+const CHECK_TIMEOUT_MS = 90000;
 const ctx = {};                       // 跨断言共享被测对象
 let finished = false;
 
@@ -51,20 +68,58 @@ function flush(){
   }
 }
 
-function record(name, ok, detail){
-  CHECKS.push({name, ok: !!ok, detail: String(detail == null ? '' : detail)});
+function record(name, ok, detail, ms){
+  const row = {name, ok: !!ok, detail: String(detail == null ? '' : detail)};
+  if (Number.isFinite(ms)) row.ms = Math.round(ms);
+  CHECKS.push(row);
   flush();
 }
 
-// 单条断言：抛错记为 failed，继续下一条
-async function check(name, fn){
-  if (duplexOnly && !name.startsWith('duplex.')) return;
+// 超时后给检查留的收尾时间：中止信号发出后，配合的检查（如取消视频导出）应在此时间内结束。
+const STRAY_GRACE_MS = 10000;
+// 单条断言：抛错或超时记为 failed，继续下一条；opt.timeoutMs 可为慢检查放宽上限。
+// fn 收到 {signal}：超时时 signal 中止，长检查应据此停止（例如取消导出）。中止后仍未结束的检查会继续改动
+// 共享的 iframe，所以此时重新加载被测页面，后面的检查在干净的页面上运行。
+async function check(name, fn, opt = {}){
+  if (!wantsSuite(suiteOf(name))) return;
+  const t0 = performance.now();
+  const {ok, detail} = await runCheck(fn, opt.timeoutMs || CHECK_TIMEOUT_MS);
+  record(name, ok, detail, performance.now() - t0);
+}
+async function runCheck(fn, limit, {grace = STRAY_GRACE_MS} = {}){
+  const controller = new AbortController();
+  let timer, timedOut = false;
+  const run = Promise.resolve().then(() => fn({signal:controller.signal}));
+  run.catch(() => {});
   try {
-    const detail = await fn();
-    record(name, true, detail == null ? 'ok' : detail);
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => { timedOut = true; reject(new Error('检查超时（' + Math.round(limit / 1000) + ' 秒）')); }, limit);
+    });
+    const detail = await Promise.race([run, timeout]);
+    return {ok:true, detail:detail == null ? 'ok' : detail};
   } catch(e){
-    record(name, false, (e && e.message) || String(e));
+    let note = '';
+    if (timedOut){
+      controller.abort();
+      const settled = await Promise.race([run.then(() => true, () => true),
+        new Promise(resolve => setTimeout(() => resolve(false), grace))]);
+      if (settled) note = '；已中止';
+      else {
+        const reloaded = await reloadApp();
+        note = reloaded ? '；检查未响应中止，已重新加载被测页面' : '；检查未响应中止，重新加载被测页面失败';
+      }
+    }
+    return {ok:false, detail:((e && e.message) || String(e)) + note};
+  } finally {
+    clearTimeout(timer);
   }
+}
+// 重新加载 iframe 并等到项目系统就绪；之后的检查经 win() 取到新页面。
+async function reloadApp(){
+  const old = win()?.document;
+  try { win().location.reload(); } catch(e){ frame.src = frame.src; }
+  const loaded = await waitFor(() => win() && win().document !== old && win().Studio && win().document.readyState !== 'loading', 20000, 50);
+  return loaded && await bootApp();
 }
 
 function assert(cond, msg){ if (!cond) throw new Error(msg); }
@@ -108,18 +163,42 @@ function dimensionFixture(plan){
   };
 }
 
+// 等默认方案和项目系统启动完；未就绪时记一条 runner.boot 失败。返回是否就绪。
+async function bootApp(){
+  // 默认方案是异步 fetch 的，等它落地再开始，避免断言读到半初始化状态
+  await waitFor(() => {
+    const S = win().Studio;
+    const p = S && S.getPlan();
+    return p && Array.isArray(p.rooms) && p.rooms.length > 0;
+  }, 5000, 50);
+  // 等项目系统启动完（IndexedDB 读取、首个项目和方案栏），否则早期检查会和启动交错
+  let bootError = '';
+  try { await win().App.projects.ready?.(); } catch(e){ bootError = (e && e.message) || String(e); }
+  const booted = await waitFor(() => win().App.projects.activeProjectId &&
+    !win().document.querySelector('#schemeBar').hidden, 10000, 25);
+  if (!booted || bootError) record('runner.boot', false, '项目系统未就绪：' + (bootError ||
+    'activeProjectId=' + JSON.stringify(win().App.projects.activeProjectId) +
+    ' schemeBar.hidden=' + win().document.querySelector('#schemeBar')?.hidden));
+  await new Promise(r => setTimeout(r, 200));
+  return Boolean(booted && !bootError);
+}
+
 async function main(){
   // 等 iframe 中的入口脚本安装 Studio，最长 15 秒。
   const ready = await waitFor(() => win() && win().Studio && win().document.readyState !== 'loading', 15000, 25);
   if (ready){
-    // 默认方案是异步 fetch 的，等它落地再开始，避免断言读到半初始化状态
-    await waitFor(() => {
-      const S = win().Studio;
-      const p = S && S.getPlan();
-      return p && Array.isArray(p.rooms) && p.rooms.length > 0;
-    }, 5000, 50);
-    await new Promise(r => setTimeout(r, 200));
+    await bootApp();
   }
+
+  // 运行器自检：超时的检查收到中止信号并在收尾时间内结束，记为失败且注明已中止。
+  await check('runner.timeoutAbortsCheck', async () => {
+    let aborted = false;
+    const result = await runCheck(({signal}) => new Promise(resolve => signal.addEventListener('abort', () => { aborted = true; resolve(); })), 50);
+    assert(!result.ok && aborted && /超时/.test(result.detail) && /已中止/.test(result.detail), '超时检查未收到中止信号：' + JSON.stringify(result));
+    const quick = await runCheck(() => 'done', 1000);
+    assert(quick.ok && quick.detail === 'done', '正常检查结果不对');
+    return '超时发出中止信号，配合的检查及时结束';
+  });
 
   await check('studio.api', () => {
     const S = studio();
@@ -1286,7 +1365,8 @@ async function main(){
       assert(category('decor').getAttribute('aria-pressed') === 'true' && cards().length > 0, '打开摆件大类没有显示台面物件');
       assert(cards().every(card => {
         const model = openFurnitureModels.get(card.dataset.modelId);
-        return model && surfaceRules.classify({modelId:model.id,type:model.type}).mode === 'prop';
+        // 内置台灯等参数化摆件没有模型文件，按卡片的台面叠放提示判断。
+        return model ? surfaceRules.classify({modelId:model.id,type:model.type}).mode === 'prop' : card.title.includes('台面');
       }), '摆件大类含不可放台面的模型');
       source('open-models').click();
       change(provider,'sweet-home-3d','change');
@@ -1367,27 +1447,34 @@ async function main(){
   });
 
   await check('walk.projectViewpoints', () => {
-    const S = studio(), {store} = win().App, old = store.state.walk;
+    const S = studio(), {store} = win().App, old = store.state.walk, oldCameras = store.state.cameras;
     const room = S.getPlan().rooms[0];
     const pose = {x:room.at[0],y:room.at[1],height:1.55,yaw:.5,pitch:-.1,roomId:room.id};
     const view = {id:'test-view',name:'室内机位',pose,scene:{hour:15,night:false,furn:true}};
     try {
+      // 旧版 walk.views 读入时迁成机位 state.cameras.shots（进入撤销），旧字段清空。
+      delete store.state.cameras;
       store.state = store.fixState({...store.state, walk:{recent:[pose,pose],views:[view,{...view,id:'invalid',pose:{...pose,height:-1}}]}});
       store.save();
-      const saved = JSON.parse(win().localStorage.getItem('interior-state-v1')).walk;
-      assert(saved.recent.length === 1 && saved.views.length === 1, '漫游位置未去重或非法视角被保留');
-      assert(saved.views[0].scene.hour === 15, '视角未保存场景显示设置');
+      const cached = JSON.parse(win().localStorage.getItem('interior-state-v1'));
+      const saved = cached.walk, cameras = cached.cameras;
+      assert(saved.recent.length === 1 && saved.views.length === 0, '漫游位置未去重或旧视角未迁移');
+      assert(cameras?.shots.length === 1 && cameras.shots[0].name === '室内机位' && cameras.shots[0].pose.fov === 45, '旧视角未迁成机位或非法视角被保留');
+      assert(cameras.shots[0].scene.hour === 15 && cameras.shots[0].scene.fine === false, '机位未保存场景显示设置');
       const edit = S.applyOps([{op:'editScene',changes:[{action:'replace',path:['plan','name'],value:store.PLAN.name + ' 测试'}]}]);
       assert(edit.applied === 1, '联动编辑失败');
       try {
-        assert(JSON.stringify(S.projectJSON().state.walk) === JSON.stringify(saved), '联动编辑移除了项目视角');
+        assert(JSON.stringify(S.projectJSON().state.walk) === JSON.stringify(saved), '联动编辑移除了漫游记录');
+        assert(JSON.stringify(S.projectJSON().state.cameras) === JSON.stringify(cameras), '联动编辑移除了机位');
       } finally { S.undo(); }
-      assert(JSON.stringify(S.projectJSON().state.walk) === JSON.stringify(saved), '编辑撤销移除了项目视角');
+      assert(JSON.stringify(S.projectJSON().state.walk) === JSON.stringify(saved), '编辑撤销移除了漫游记录');
+      assert(JSON.stringify(S.projectJSON().state.cameras) === JSON.stringify(cameras), '编辑撤销移除了机位');
     } finally {
       store.state.walk = old;
+      if (oldCameras) store.state.cameras = oldCameras; else delete store.state.cameras;
       store.save();
     }
-    return '最近的位置和命名视角随项目保存，保留朝向和场景设置';
+    return '最近的位置随项目保存，旧命名视角迁成机位并保留朝向和场景设置';
   });
 
   await check('shot.png', () => {
@@ -1532,7 +1619,9 @@ async function main(){
     const anchors = [...modeSelectors, '#projectToggle', '#schemeSelect', '#viewSeg', '#undo', '#redo', '#toolbarMore', '#stage'];
     const readAnchors = () => anchors.map(selector => {
       const {x,y,width} = doc.querySelector(selector).getBoundingClientRect();
-      assert(width > 0, selector + ' 不可见');
+      assert(width > 0, selector + ' 不可见（activeProjectId=' + JSON.stringify(app.projects.activeProjectId) +
+        ' schemes=' + (app.projects.getActiveProject()?.schemes?.length ?? 'none') +
+        ' #schemeBar.hidden=' + doc.querySelector('#schemeBar')?.hidden + ' 视口=' + win().innerWidth + '）');
       return [Math.round(x), Math.round(y)];
     });
     const selected = () => modeSelectors.filter(selector => doc.querySelector(selector).getAttribute('aria-pressed') === 'true');
@@ -1587,8 +1676,10 @@ async function main(){
       app.mepEditor.close();
       app.core.setToolbarOptions(false);
       frame.style.width = initialWidth;
-      assert(await waitFor(() => select('#toolbarMepChecks').parentElement?.parentElement === select('#toolbarCommands'), 2000, 25),
-        '宽屏未恢复独立水电命令');
+      // 媒体查询的 change 事件随渲染帧派发，负载高时会晚到，这里多等一些并写明当时的宽度和位置
+      assert(await waitFor(() => select('#toolbarMepChecks').parentElement?.parentElement === select('#toolbarCommands'), 6000, 25),
+        '宽屏未恢复独立水电命令（innerWidth=' + w.innerWidth + ' 父级=' +
+        (select('#toolbarMepChecks').parentElement?.parentElement?.id || '?') + '）');
     }
     return '360/390 px 使用完整编辑、缩放历史及导出工具，宽屏恢复原分组';
   });
@@ -1938,13 +2029,18 @@ async function main(){
       const dispatch = (target,type,coords) => target.dispatchEvent(new w.PointerEvent(type,
         {bubbles:true,pointerId:1,pointerType:'mouse',...coords}));
       stack.setPointerCapture = () => {}; // 合成指针没有浏览器管理的 pointer capture。
+      // 落点必须命中平面图：离开 3D 后淡出中的画布、抽屉或提示都不能盖住它
+      const hit = () => doc.elementFromPoint(end.x,end.y);
+      assert(await waitFor(() => w.App.core.svg.contains(hit()), 2000, 25),
+        '拖放落点被遮挡：' + (hit() ? hit().tagName + (hit().id ? '#' + hit().id : '') + '.' + String(hit().className?.baseVal ?? hit().className) : '画面外'));
       dispatch(stack,'pointerdown',{clientX:start.x+2,clientY:start.y+2});
       dispatch(w,'pointermove',{clientX:end.x,clientY:end.y});
       assert(doc.querySelector('.mep-connection-ghost'),'拖放未显示接入点反馈');
       dispatch(w,'pointerup',{clientX:end.x,clientY:end.y});
       const riser = S.getState().mep.devices.find(device=>device.kind==='stack');
       const port = doc.querySelector('#mepInspector [data-port-elevation="in"]');
-      assert(riser?.pending && riser.placement.roomId==='east' && port && port.value==='','拖放未落到目标房间或误确认现场端口');
+      assert(riser?.pending && riser.placement.roomId==='east' && port && port.value==='','拖放未落到目标房间或误确认现场端口（落点 ' +
+        (hit()?.tagName || '画面外') + '）');
       assert(!doc.querySelector('.mep-connection-ghost'),'拖放反馈在放下后未消失');
       S.undo();
       assert(S.getState().mep.devices.some(device=>device.id===panel.id) && !S.getState().mep.devices.some(device=>device.id===riser.id),
@@ -2478,7 +2574,16 @@ async function main(){
     return '鸟瞰和暂停漫游直接点击门扇，平开门与玻璃推拉门正常开合，拖动和右键保持原状，画面无门旁按钮';
   });
 
-  await checkDuplexBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('appearance')) await checkAppearanceBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('duplex')) await checkDuplexBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('finePreview')) await checkFinePreviewBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('camera')) await checkCameraBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('framing')) await checkFramingBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('decor')) await checkDecorBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('tryon')) await checkTryonBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('lamps')) await checkLampsBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('render')) await checkRenderBrowser({w:win(), studio:studio(), check, assert, waitFor});
+  if (wantsSuite('perf')) await checkPerfBrowser({w:win(), studio:studio(), check, assert, waitFor});
 
   finished = true;
   flush();

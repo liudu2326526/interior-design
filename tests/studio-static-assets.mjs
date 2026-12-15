@@ -95,6 +95,51 @@ test('vendored Three.js files match the fingerprinted bundle and MIT license', a
   assert.equal(publicStudioAsset('/workdir/session.json'), null);
 });
 
+test('fine preview modules loaded by import() and new Worker() are public scripts', async () => {
+  // view3d-fine.js 以相对路径导入体素化、窗外景色模块，并以 module worker 启动后台体素化线程。
+  for (const name of ['view3d-fine', 'view3d-voxel', 'view3d-fine-worker', 'view3d-scenery']){
+    const asset = publicStudioAsset(`/js/${name}.js`, 'v=1');
+    assert.equal(asset?.type, 'text/javascript; charset=utf-8', name);
+    await readFile(new URL(`../js/${name}.js`, import.meta.url));
+  }
+  const fine = await readFile(new URL('../js/view3d-fine.js', import.meta.url), 'utf8');
+  assert.match(fine, /new URL\('\.\/view3d-fine-worker\.js\?v=\d+', import\.meta\.url\)/);
+  const worker = await readFile(new URL('../js/view3d-fine-worker.js', import.meta.url), 'utf8');
+  const version = fine.match(/from '\.\/view3d-voxel\.js\?v=(\d+)'/)?.[1];
+  assert.ok(version && worker.includes(`from './view3d-voxel.js?v=${version}'`), 'Worker 与主线程应以同一版本号导入体素化模块');
+});
+
+test('vendored mp4-muxer files match the fingerprinted bundle and MIT license', async () => {
+  const muxer = 'mp4-muxer-5.2.2-2e8d5746e145';
+  const dir = new URL('../vendor/' + muxer + '/', import.meta.url);
+  const files = (await readdir(dir, {recursive:true, withFileTypes:true})).filter(entry => entry.isFile())
+    .map(entry => join(entry.parentPath ?? entry.path, entry.name).slice(fileURLToPath(dir).length)).sort();
+  assert.deepEqual(files, ['LICENSE', 'build/mp4-muxer.mjs']);
+  const rows = [];
+  for (const relative of files){
+    rows.push(`${createHash('sha256').update(await readFile(new URL(relative, dir))).digest('hex')}  ${relative}\n`);
+  }
+  assert.equal(muxer.split('-').at(-1), createHash('sha256').update(rows.join('')).digest('hex').slice(0,12));
+  assert.match(await readFile(new URL('LICENSE', dir),'utf8'), /MIT License/);
+  assert.deepEqual(publicStudioAsset(`/vendor/${muxer}/build/mp4-muxer.mjs`), {type:'text/javascript; charset=utf-8', cache:'public, max-age=31536000, immutable'});
+  assert.equal(publicStudioAsset(`/vendor/${muxer}/LICENSE`).type, 'text/plain; charset=utf-8');
+  for (const path of [`/vendor/${muxer}/build/mp4-muxer.js`, `/vendor/${muxer}/build/mp4-muxer.d.ts`, `/vendor/${muxer}/package.json`,
+    `/vendor/${muxer}/README.md`, '/vendor/mp4-muxer-5.2.2/build/mp4-muxer.mjs', `/vendor/${muxer}/../three-0.160.0-f01d50594f24/LICENSE`]){
+    assert.equal(publicStudioAsset(path), null, path);
+  }
+});
+
+test('material texture maps are public JPEGs and nothing else under assets/materials is', () => {
+  for (const map of ['color', 'normal', 'rough']){
+    assert.deepEqual(publicStudioAsset(`/assets/materials/rough-linen/${map}.jpg`, 'v=1'), {type:'image/jpeg', cache:'public, max-age=300'});
+  }
+  for (const path of ['/assets/materials/README.md', '/assets/materials/rough-linen/ao.jpg', '/assets/materials/rough-linen/color.png',
+    '/assets/materials/Rough-Linen/color.jpg', '/assets/materials/-linen/color.jpg', '/assets/materials/../js/color.jpg',
+    '/assets/materials/a/b/color.jpg', '/assets/materials/color.jpg']){
+    assert.equal(publicStudioAsset(path), null, path);
+  }
+});
+
 test('gateway compresses and caches public assets whilst retaining no-store on HTML and protected responses', async t => {
   const port = await startGateway(t);
   const raw = await readFile(rawCore);
@@ -125,6 +170,14 @@ test('gateway compresses and caches public assets whilst retaining no-store on H
   assert.equal(library.headers['cache-control'],'public, max-age=31536000, immutable');
   assert.equal(library.headers['content-encoding'],'gzip');
   assert.equal(library.data.length,0);
+
+  const texture = await get(port,'/assets/materials/oak-floor/color.jpg?v=1',{headers:{'Accept-Encoding':'gzip'}});
+  assert.equal(texture.status,200);
+  assert.equal(texture.headers['content-type'],'image/jpeg');
+  assert.equal(texture.headers['cache-control'],'public, max-age=300');
+  assert.equal(texture.headers['content-encoding'],undefined);
+  assert.deepEqual(texture.data,await readFile(new URL('../assets/materials/oak-floor/color.jpg', import.meta.url)));
+  assert.equal((await get(port,'/assets/materials/no-such-finish/color.jpg')).status,404);
 
   const pages = await Promise.all([get(port,'/'),get(port,'/auth/login'),get(port,'/api/health'),get(port,'/js/not-present.js')]);
   assert.deepEqual(pages.map(page => page.status),[200,200,401,404]);

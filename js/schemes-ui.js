@@ -201,6 +201,8 @@
         furniture,
         [snapshot.building?.floors.find(floor => floor.id === snapshot.floorId)?.voids ?? [],
           snapshot.building?.stairs.filter(stair => [stair.fromFloorId, stair.toFloorId].includes(snapshot.floorId)) ?? []],
+        // 绑定的先后顺序不算差异：按目标排序后比较。
+        App.appearanceModel.diffItems(null, state.appearance).map(({path, after}) => [path.join('/'), App.appearanceModel.finishKey(after)]).sort(),
       ];
     };
     const labels = [
@@ -209,12 +211,13 @@
       tr('房间与地面', 'Rooms and flooring'),
       tr('家具布置', 'Furniture layout'),
       tr('挑空与楼梯', 'Slab openings and stairs'),
+      tr('材质与饰面', 'Finishes'),
     ];
     const a = keys(left), b = keys(right);
     const changed = labels.filter((_, index) => JSON.stringify(a[index]) !== JSON.stringify(b[index]));
     return changed.length
       ? tr('差异 · ', 'Differences · ') + changed.join(App.core.LANG === 'en' ? ', ' : '、')
-      : tr('两套方案的平面布置相同', 'Both schemes have the same floor layout');
+      : tr('两套方案的材质与平面布置相同', 'Both schemes have the same finishes and floor layout');
   }
 
   function renderComparison(){

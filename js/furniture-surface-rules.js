@@ -4,7 +4,7 @@
   const App = globalThis.App;
   const hosts = new Set(['table','roundtable','coffeetable','sidetable','desk','counter','island',
     'tvstand','cabinet','shoecab','nightstand','dresser']);
-  const wallFixtures = new Set(['acwall','waterheater']);
+  const wallFixtures = new Set(['acwall','waterheater','wallart','walllamp']);
   const labels = {
     prop:['可放在台面','Fits on a support surface'],
     bay:['可放在飘窗台','Fits on a bay sill'],
@@ -15,6 +15,7 @@
     opening:['门窗洞口','Wall opening'],
     fitted:['台面嵌装','Countertop fitting'],
     floor:['落地摆放','Floor placement'],
+    window:['挂在窗前','Hangs at a window'],
   };
 
   function classify(item){
@@ -26,6 +27,8 @@
     else if (type === 'tv' && model?.surfacePlacement !== 'none') mode = 'tv';
     else if (wallFixtures.has(type) || type === 'tv') mode = 'wall';
     else if (type === 'baycushion') mode = 'bay';
+    else if (type === 'drape') mode = 'window';
+    else if (type === 'tablelamp' && !model) mode = 'prop';
     else if (type === 'stove' || type === 'ksink') mode = 'fitted';
     else if (model?.surfacePlacement === 'host' || !model && hosts.has(type)) mode = 'host';
     else if (model?.surfacePlacement === 'prop') mode = 'prop';

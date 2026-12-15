@@ -16,3 +16,10 @@ a4f0f79184c043f6b9d2654d8ba051e49a7d631d34e8f437c1804798a68c379f  examples/jsm/r
 9be041e96308775d00e2695cc607645b9a9b64fd7c0e759dd8f7c00a8d92becb  examples/jsm/utils/BufferGeometryUtils.js
 83748c5072a5ce96e9d68d8efda908a1f1a06c0b5fd2618edc3e54a361a8fd5b  examples/jsm/utils/SkeletonUtils.js
 ```
+
+`mp4-muxer-5.2.2-2e8d5746e145` contains mp4-muxer 5.2.2 from the npm mp4-muxer package (tarball integrity `sha512-dhozjTywI0h2qFzeShagt8YYw811fh1XlwiDCE2f6Aeqf6xG2CyuShoSa5E0AZDO8pPF0JOZ3wOmWBNWIGdSpQ==`), under the included MIT license. The files are unchanged upstream copies. The 3D view loads it only when a camera route is exported to MP4 (`js/view3d-video.js`). The suffix follows the same manifest rule as the Three.js bundle.
+
+```text
+75c54aae7ef6ad652f684f9dd3b71e4dcef86ccebd88cf441ceed7f5eec037c5  LICENSE
+d2c4c782f180c86ed30b1f5d9487a34a0d370bf9b4535285734ea187d38f9bb5  build/mp4-muxer.mjs
+```

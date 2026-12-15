@@ -87,13 +87,31 @@ type State = {
   ceiling?: {version: 1, baseHeight: number, rooms: Record<roomId, CeilingRoom>},
   ceilingMeta?: DrawingCeilingMeta,
   mep?: MepState,
+  appearance?: Appearance,
   walk?: {recent: WalkPose[], views: {id: string, name: string, pose: WalkPose,
     scene?: {hour: number, night: boolean, furn: boolean}}[]},
+  cameras?: Cameras,
   renders?: RenderRecord[]
 }
 
 type DimensionAnchor = {kind: 'wall' | 'room', id: string, edge: number, t: number}
+type Finish = {assetId: string, tint?: string, rotationDeg?: 0 | 90 | 180 | 270, scale?: number}
+type Appearance = {
+  version: 1,
+  roomFloors?: Record<roomId, Finish>,
+  furnitureSlots?: Record<furnitureId, Partial<Record<FurnitureSlot, Finish>>>,
+  wallFaces?: Record<wallMountId, {left?: Finish, right?: Finish}>
+}
+type FurnitureSlot = 'upholstery' | 'frame' | 'legs' | 'pillows' | 'bedding' | 'top' | 'body' | 'fabric'
 type WalkPose = {x: number, y: number, height: number, yaw: number, pitch: number, roomId: string | null}
+type Cameras = {
+  version: 1,
+  shots: {id: string /* 'shot-…' */, name: string, pose: WalkPose & {fov: number},
+          scene?: {hour: number, night: boolean, fine: boolean}}[],            // ≤ 40
+  routes: {id: string /* 'route-…' */, name: string, shotIds: string[] /* 2–12 */,
+           speed: number /* m/s .3–1.5，缺省 .8 */, hold: number /* s 0–5，缺省 1.2 */,
+           output?: {size: '720p' | '1080p', fps: 24 | 30}}[]                   // ≤ 10
+}
 type CeilingMount = {roomId?:string, zoneId?:string, hang?:number, kelvin?:number, intensity?:number, tilt?:number}
 type CeilingRoom = {
   baseHeight?: number,
@@ -115,9 +133,17 @@ type CeilingRoom = {
 
 可独立摆放的开源模型沿用家具的尺寸、坐标和安装数据。适合矩形洞口的平开门、对开门、推拉门和窗通过「墙面设计」绑定原生门窗洞口。两处的 `modelId` 均引用工作台内置的 GLB 索引，3D 按需加载，加载失败时显示工作台的默认造型。已摆放的旧模型保留在原方案中。
 
+软装内置四种参数化类型：`drape` 窗帘、`wallart` 挂画、`walllamp` 壁灯、`tablelamp` 台灯。窗帘用 `placement.kind:"window"` 挂在 `windowId` 指定的洞口：窗为 `win` + `plan.wins` 下标，推拉门为 `slide` + `plan.slides` 下标（客厅通阳台的推拉门常挂落地帘；不另设 `openingId` 字段）：`open` 为开合度 0–1（缺省 0.85，1 为全开），`overhang` 为两侧外延 0–600 mm（缺省 150，伸出房间时自动收短），`drop` 为 `floor` 落地或 `sill` 到窗台。每次提交按窗洞重算窗帘的 `cx,cy,w,d,rot,baseElevation,bodyHeight`：沿玻璃带中心线（弧形窗沿弧，飘窗挂在飘窗口）向室内侧偏移，上沿取窗顶上方 150 mm 且不碰顶；附近有顶装窗帘盒 `curtain` 时挂进盒内。推拉门按落地洞口处理：上沿取门高（`plan.slides[i].head`，缺省按 `App.plan.doorHead`）上方 150 mm 且不碰顶，下沿总是落地（`drop:"sill"` 按落地计算），两侧外延同样不伸出房间；推拉门两侧都是室内（如未标为室外的阳台）时挂在窗帘所在一侧，窗帘正压在洞口上（如 `addDecor` 未给 `room`）时取面积较大的房间。窗高来源不是 `drawing` 或 `user`、或推拉门没有图纸门高时，`heightSource`/`baseSource` 记为 `ai`，界面标「估算」。窗或推拉门被删除时解除绑定、保留上次几何并标 `placementLost`；洞口列表重排时窗帘跟随原来的洞口：`editScene` 按条目对应，墙面设计删除洞口时后面的编号前移，`setPlan`/换方案按洞口几何（窗为轮廓，推拉门为 `rect` 与 `v`）在新旧方案中都唯一且相同才沿用并改写编号，对应不上的解除绑定并标 `placementLost`。挂画、壁灯与电视共用挂墙规则，默认中心离地分别为 1450、1700 mm。窗帘、挂画、壁灯不参与家具重叠提示。双层时布帘按 `open` 收拢，纱帘的开合度取 `open×0.4`（`open` 为 1 时一起收起）。精细预览中，每层按 `(1-该层开合度)` 分别以纱帘 0.45、布帘 0.95 的遮光系数降低对应窗洞或推拉门的补光（推拉门补光口的 `windowId` 为 `slideN`），双层相乘；房间的补光增益按未挂窗帘时的采光标定，遮挡不被增益抵消；布帘投影，纱帘不投影。
+
+灯具设置：吊顶灯具（`downlight`、`spot`、`pendant`、`linear`、`track`）的色温、亮度存于 `ceiling.kelvin`（缺省 3000 K）与 `ceiling.intensity`（缺省 100%）；落地灯、台灯、壁灯存于 `light:{kelvin,intensity}`（缺省 2700 K、100%），其他类型不保留 `light`。浏览器 `geom.normalizeFurn` 与服务端 `lib/codex/plan.mjs` 用同一模块 `js/lamp-model.js`（`isLamp`、`settings`、`normalizeLight`、`kelvinToRGB`）清理。亮度为 0 时灯不参与照明。3D 光源强度与发光材质按亮度缩放，颜色按色温（黑体近似）换算；面板拖动滑杆只预览，松手才写入方案。亮度、光通量（按默认光通量 × 亮度折算）和夜间曝光只作示意，不代表照度计算。夜里每个有灯房间另加一份按灯的光通量、房间表面积和色温估算的均匀间接光（灯光反弹，示意，只影响 3D 显示，不写入方案）；无灯房间不加。时间 5–22 点：17:30–19:30 渐暗、5–7 点渐亮，灯具随之点亮或熄灭；「夜景」为强制夜间。
+
 台面摆放使用同一份家具 `placement` 数据。家具库标记可叠放物件及有可用顶面的桌柜。放置时检查底面、台面形状和已有物件，内置电视使用底座的占地，开源模型使用实际模型的平面外包尺寸。成功后拾取点和角度存为相对台面的值，台面移动、旋转或调整高度时随之更新。飘窗台使用所属区域和窗台标高，内嵌设备与门窗、墙挂、顶装按各自的位置规则编辑。
 
-`walk` 随当前方案保存。`recent` 在退出漫游时记录各漫游范围最近的相机位置和方向，`views` 用于兼容已有项目数据。`x`、`y` 沿用户型毫米坐标，`height` 用米，`yaw`、`pitch` 用弧度。编辑撤销保留漫游记录。漫游截图用作当前方案会话的效果图参考。
+`walk` 随当前方案保存。`recent` 在退出漫游时记录各漫游范围最近的相机位置和方向，`views` 为旧版字段，读入时迁入 `cameras.shots` 后清空。`x`、`y` 沿用户型毫米坐标，`height` 用米，`yaw`、`pitch` 用弧度。编辑撤销保留漫游记录。漫游截图用作当前方案会话的效果图参考。
+
+`cameras` 保存机位与路线，每层楼一份，进入撤销，没有机位时省略。机位只在漫游中保存，`pose` 与 `WalkPose` 相同，`height` 为相对本层楼板的眼高（0.3–3 m），另加镜头视角 `fov`（30–90°，缺省 45），`roomId` 为保存时的室内漫游房间，`null` 为全屋漫游；`scene` 记录保存时的时间（5–22 点）、夜景和精细预览开关，跳转机位时套用时间与夜景。读取时丢弃非法项、超出上限的项和不存在的 `shotIds`，相邻重复的机位合并，不足 2 个机位的路线丢弃；往返路线（如 A→B→A）允许，编辑时会让相邻两站相同的移动、移出或加入被拒绝并提示，不静默合并；所在房间已删除的机位保留，界面提示重新保存。路线按 100 mm 栅格 A* 规划：墙体与窗台为障碍、门洞可通过、挑空和飘窗不可进入，视线拉直后做向心 Catmull-Rom 平滑并逐点复查；家具只作软障碍提示。有穿墙或不可达路段时路线标红、不能导出；检查结果在方案、楼层、站点、速度或停留变化后作废，当前路线自动重新检查。预览与导出结束（含中途失败或取消）后还原原视图（鸟瞰 / 房间 / 漫游及位姿、时间、夜景、精细预览），导出期间不能关闭面板。导出视频逐帧渲染（合成时间戳），优先 WebCodecs 编码 MP4（H.264 High→Main→Baseline→VP9→AV1，经 `vendor/mp4-muxer-5.2.2-2e8d5746e145` 封装），不支持时退回实时录制 WebM，再退回逐机位 PNG；画面左下角烧录「示意」及日照方向估算、试搭预览未应用等说明。缩略图只留在会话内存，不写入方案。AI 对话不读取也不编辑 `cameras`；另存方案时沿用当前方案的机位，重新识别图纸时保留机位。
+
+`appearance` 保存方案选定的饰面，每层楼一份，没有任何绑定时省略。`roomFloors` 按房间编号指定地面贴图，`furnitureSlots` 按家具编号和部位指定用料，`wallFaces` 按 `Plan.wallMountIds` 的持久墙标识指定墙两侧饰面。沿墙的方向看，右手侧为 `right`（与挂装的 `side: 1` 相同），弧墙反向描述时两侧互换。`assetId` 引用材质目录，格式为小写字母、数字和连字符。`tint` 是小写 `#rrggbb`，省略时用目录代表色。`rotationDeg` 是纹理方向，省略为 0。`scale` 是纹理尺度倍数（0.25–4），省略为 1。部位按家具类型固定：沙发、扶手椅、转角沙发为 `upholstery`、`frame`、`legs`、`pillows`；床为 `bedding`、`frame`；婴儿床为 `frame`；椅子、吧凳、办公椅为 `upholstery`、`frame`；懒人沙发、飘窗垫为 `upholstery`；茶几、餐桌、圆桌、边几、书桌为 `top`、`legs`；岛台为 `top`、`body`；床头柜、衣柜、柜子、鞋柜、梳妆台、电视柜、书架、浴室柜和地毯为 `body`；窗帘为 `fabric`（布料，目录条目的 `surfaces` 含 `fabric`）；挂画为 `frame`（画框），壁灯、台灯为 `frame`（灯座）；其他类型没有部位。读取时丢弃已不存在的房间、家具和墙标识以及非法部位，目录中未知的 `assetId` 保留，渲染时回退为纯色。编辑时严格校验。`plan.materials` 仍是计价表，`rooms[id].mat` 仍是预算键：地面贴图与 `rooms[id].mat` 始终一致：每次提交时，若只改了贴图，计价材料随贴图更新；若只改了计价材料（面板、AI 的 `setRoom` 或 `editScene`），与之不符的旧贴图一并移除。复制家具时一并复制部位用料。重新识别图纸时，只按房间编号保留地面贴图及其计价材料。贴图文件、缓存和预览状态不写入方案。
 
 `mep` 保存当前方案的水电设置、点位、回路、物理管段、连接节点和现场待确认项。旧方案缺字段时补空结构。墙挂点位引用 `Plan.wallMountIds` 的持久 ID，沿墙距离、安装侧和 `placement.centerHeight` 决定其位置。已关联的顶装灯具从 `furniture` 解析位置。管段的 `nodes[]` 使用毫米和本层完成面标高，`conductors[]` 记录实体线管中承载的导线。分系统筛选与透视是临时视图状态。字段定义见[水电设计规格](superpowers/specs/2026-12-02-mep-construction-design.md)。
 
@@ -163,7 +189,7 @@ type ProjectFile = {
 
 `interior-plan-v1`、`interior-state-v1` 和 `interior-renders-v1` 保存最近活动场景的浏览器缓存，`interior-active-project-v1` 记录缓存所属的项目和方案。
 
-设计 JSON 保存当前方案的户型、家具、尺寸标注和天花。复式设计 JSON 额外包含 `building`。完整项目 JSON 使用上述 v3 结构，单层的漫游和效果图记录位于 `snapshot.state`，复式的对应记录按楼层保存在 `snapshot.building.floors[].state`。
+设计 JSON 保存当前方案的户型、家具、尺寸标注、天花、饰面（`state.appearance`）和机位路线（`state.cameras`）。复式设计 JSON 额外包含 `building`。完整项目 JSON 使用上述 v3 结构，单层的漫游和效果图记录位于 `snapshot.state`，复式的对应记录按楼层保存在 `snapshot.building.floors[].state`。
 
 ## 3. 页面运行时 API（`window.Studio`）
 
@@ -210,7 +236,8 @@ codex 的最终回答必须是**一个 JSON 对象**（允许包在 ```json 围�
     { "op": "setRoom", "room": "living", "name": "客厅", "mat": "wood" },
     { "op": "demolishWall", "id": "w17" },
     { "op": "restoreWall", "id": "w17" },
-    { "op": "setPlan", "plan": { ...完整 Plan... } }
+    { "op": "setPlan", "plan": { ...完整 Plan... } },
+    { "op": "addDecor", "ref": "new-1", "kind": "drape", "name": "米白双层窗帘", "mount": { "window": "win1", "room": "living" } }
   ],
   "focus": { "room": "living", "furn": ["f12"] }
 }
@@ -223,9 +250,12 @@ codex 的最终回答必须是**一个 JSON 对象**（允许包在 ```json 围�
 ```
 
 - `action` 是 `add`、`replace` 或 `remove`。新增和替换带 `value`，路径里的数字代表从零起算的数组索引，末尾的 `"-"` 表示追加。
-- `plan` 支持名称、范围、墙体、门窗、推拉门、房间和材质。`state` 支持家具和构件（含 `parts`）、房间覆盖、拆墙记录、测量线、`ceiling` 和 `mep`。纯天花改动及包含水电的助手改动在页面预览后由用户确认应用。户型和水电的联动变更通过同一条 `editScene` 提交。
-- `placeFurniture` 将已有家具设为自由放置（`mode:"free", baseElevation`）、放在柜面（`mode:"surface",hostId`）、放在飘窗台（再加 `surface:"bay"`）或挂墙（`mode:"wall",hostId:"w0",centerHeight`）。可用同批 `addFurniture` 的唯一 ID 引用新电视。带挂装的批次作为一步提交和撤销，安装目标失效时整批还原。
+- `plan` 支持名称、范围、墙体、门窗、推拉门、房间、材质和 `wallMountIds`（只能追加：可整表替换或 `add` 单项，用于给尚无挂装标识的墙建立标识；删除或改写已有条目时整条编辑不应用。服务端拒绝 `remove`、单项 `replace` 和格式错误，页面核对整表替换保留了编辑前的全部条目；墙体编辑引起的编号变化仍自动跟随）。`state` 支持家具和构件（含 `parts`）、房间覆盖、拆墙记录、测量线、`ceiling`、`mep` 和 `appearance`。纯天花改动及包含水电的助手改动在页面预览后由用户确认应用。户型和水电的联动变更通过同一条 `editScene` 提交。
+- `placeFurniture` 将已有家具设为自由放置（`mode:"free", baseElevation`）、放在柜面（`mode:"surface",hostId`）、放在飘窗台（再加 `surface:"bay"`）、挂墙（`mode:"wall",hostId:"w0",centerHeight`，限 `tv`、`wallart`、`walllamp`）或把窗帘挂到窗或推拉门（`mode:"window",windowId:"win2"|"slide0",open?,overhang?,drop?`，限 `drape`，省略 windowId 时取最近的窗或推拉门；从家具库放下时同样挂到 2500 mm 内最近的窗或推拉门）。可用同批 `addFurniture` 的唯一 ID 引用新电视。带挂装的批次作为一步提交和撤销，安装目标失效时整批还原。
+- 饰面路径为 `["state","appearance","roomFloors",roomId]`、`["state","appearance","furnitureSlots",furnitureId,slot]` 和 `["state","appearance","wallFaces",wallMountId,"left"|"right"]`，值为 `Finish`。`appearance` 及其中间容器不存在时自动建立，最后一项绑定移除后自动清空。新增或改动的绑定须引用现有对象、该家具类型的部位和目录中适用于该部位的材质，否则整条编辑不应用。未改动的绑定随同次编辑删除的房间、家具或墙一起丢弃。墙面只能引用已有的 `wallMountIds`。换地面贴图时可在同一条编辑中替换 `["state","rooms",roomId,"mat"]`；没有替换时提交会按贴图同步，只替换计价材料时提交会移除不符的贴图。
 - 同一条 `editScene` 的变更按顺序对临时副本执行，整体校验后写入并可一次撤销。对话等待期间若方案又被编辑，此前生成的索引补丁会被拦截。
+- `addDecor` 新增一件软装或灯具（AI 试搭）：`{op:"addDecor", ref:"new-<小写字母数字连字符，≤32>", kind, name?, color?:"#rrggbb", w?, d?, h?, light?:{kelvin:1800–10000, intensity:0–100}, layer?, mount}`。`kind` 与 `mount` 的对应：`drape` 用 `{window:"winN"|"slideN", room?, drop?:"floor"|"sill", overhang?:0–600, open?:0–1}`，宽高按窗洞或推拉门洞计算（推拉门总是落地，给 `sill` 时说明中注明按落地计算），服务端只接受 `winN`、`slideN` 两种编号；`wallart`、`walllamp` 用 `{wall:"wN", room, along?, centerHeight?:300–3500}`，省略 `along` 时取朝向该房间的最长一段墙中点附近、避开门窗和同一墙面已挂物件的位置（给定 `along` 与已挂物件相交则该项失败），默认中心离地 1450 / 1700（未给时清单标「默认，待确认」，属性栏中心离地标「默认 · 待确认」，AI 给定的记 `baseSource:"ai"`）；`pendant` 用 `{ceiling:{cx, cy, hang?}}`（未给 `hang` 时取 600 mm，清单标「默认，待确认」；与已有顶装件投影相交时在说明中提示），`light` 写入 `ceiling.kelvin/intensity`；`floorlamp` 用 `{floor:{cx, cy, rot?}}`；`tablelamp`、`plant` 用 `floor` 或 `{surface:"<现有家具 id>"}`（同批 `new-…` 不能作台面；未给 `w/d` 且默认底座放不下台面时逐级缩小到 60%，说明中注明缩小后的估算尺寸；给定尺寸放不下则失败）。`layer` 仅窗帘（`double`、`blackout`、`sheer`）。页面把它解析成第 2 节的普通家具（窗帘 `placement.kind:"window"`、挂画与壁灯 `placement.kind:"wall"`、台面物件 `placement.kind:"surface"`、吊灯为顶装家具，落地灯、台灯、壁灯的 `light` 写入 `f.light`），`ref` 只是本次回复内的临时编号，提交时换成真实 ID。同一扇窗或推拉门只能新增一幅窗帘、已挂窗帘的不再新增；挂墙与门窗相交、坐标不在房间或顶面、`ref` 重复或已被占用时该项失败。同一批按顺序解析，后面的物件把前面解析成功的当作已有物件：同一面墙上自动错开、同一台面互相避让，落地物件与顶装件的重叠写入该行说明。服务端只校验结构并去掉未知字段；结构无效（`ref` 格式或重复、类型、安装方式、灯光范围等）时不拒绝整条回复，而是把该项改写为 `{op:"addDecor", ref?, kind?, name?, invalid:"中文原因"}` 交给页面，页面将其作为失败项（试搭清单中为不可勾选的无效行），其余操作照常。同一回复中路径为 `["state","appearance","furnitureSlots","new-…",slot]` 的饰面随该物件一起应用。回复只含 `addDecor` 与饰面（及房间计价材料）改动时进入 AI 试搭清单：每件新增物件一行，列出名称、所在房间、尺寸（缺省或建议尺寸标「估算」，窗帘宽按窗洞、窗高未确认时高度标「估算」）、安装说明、灯光（亮度为示意）和「待询价」；勾选后只在 2D（虚线轮廓，不可选中）和 3D（不可拾取，灯具参与夜景照明）中预览，预览状态 `ui.furniturePreview = {floor:[item], ceiling:[item]}` 不写入方案、不进撤销，`installPlan`、`restore`、`commit` 时清空；只改 `cameras` 的编辑（存机位、改路线及其撤销 / 重做）不改场景，保留试搭预览与清单（`App.store.sceneRevision` 不变），便于边试搭边导出视频。应用时按「挂装标识 → 物件 → 饰面 → 计价材料」组成一条 `editScene`，一次撤销。`addDecor` 与其他操作混用时直接执行（`Studio.applyOps` 同样支持），按批次一次撤销：同批后续操作中的 `new-…`（`id`、`hostId`、台面宿主和上述饰面路径）换成该物件的真实 ID，引用未成功添加或排在其 `addDecor` 之前的 `ref` 时该条失败；含 `addDecor` 的批次与带挂装的批次一样是原子的，任一条失败整批还原，不提交部分结果。
+- 对话请求的 `context.decor` 提供 `windows:[{id, slide?, room, width, sill, head, heightEstimated?, curved?, bay?, drape?}]`（窗在前、推拉门在后；推拉门 `id` 为 `slideN`、`slide:true`、`sill:0`、`head` 为门高，未给图纸门高时标 `heightEstimated`；`drape` 为已挂窗帘的家具 ID）、`walls:[{id, length, rooms}]`、`kinds`、`lights` 与 `maxItems`（单次最多 12 件）。
 
 规则：
 - `ops` 为空数组表示纯问答，不做改动。
@@ -413,10 +443,13 @@ type ImportedFurniture = {
   baseElevation?: number      // 自由放置的底标高，关联表面时为最近一次解析的世界标高
   heightSource?: "spec" | "drawing" | "ai" | "user"
   baseSource?: "spec" | "drawing" | "ai" | "user"
-  placement?: {kind:"wall",hostId:string,along:number,side:1|-1,centerHeight:number}
+  placement?: {kind:"wall",hostId:string,along:number,side:1|-1,centerHeight:number}   // tv、wallart、walllamp
             | {kind:"surface",hostId:string,surface:"top"|"bay",x:number,y:number,rotation:number}
+            | {kind:"window",windowId:"win<N>"|"slide<N>",open:number,overhang:number,drop:"floor"|"sill"} // 仅 drape；slide 为推拉门，总是落地
+  layer?: "blackout" | "sheer" | "double" // drape 的层次，缺省 double（外布内纱）
+  light?: {kelvin?: number, intensity?: number} // floorlamp、tablelamp、walllamp 的色温 1800–10000 K（缺省 2700）与亮度 0–100%（缺省 100）；吊顶灯具用 ceiling.kelvin/intensity
   elevationOrigin?: {height?: ElevationValue, base?: ElevationValue} // 首次覆盖前的值及来源，value:null 表示沿用模型默认
-  placementLost?: true        // 原安装面已移除
+  placementLost?: true        // 原安装面或所挂的窗已移除
   cabinetOnly?: true          // 电视柜独立标记，缺失时旧方案加载会拆出原屏幕
   parts?: ComponentPart[]     // type === "component" 时至少有一个部件
 }

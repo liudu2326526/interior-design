@@ -76,13 +76,15 @@
     } else preferredModel = null;
   }
 
-  function installPlan(draft, selection){
+  // updateState：与换方案同一步改写状态（例如删洞后窗帘的洞口编号），随方案一起进入撤销。
+  function installPlan(draft, selection, updateState){
     const result = App.plan.sanitizePlan(draft);
     if (!result.ok) throw new Error(result.errors.join(' · '));
     App.windowHeight.validateScene(result.plan,App.store.state.ceiling,App.store.state.demolished);
     if (JSON.stringify(result.plan) === JSON.stringify(App.store.PLAN)) return;
     const before = App.store.snap();
     App.store.installPlan(result.plan);
+    updateState?.(App.store.state);
     App.store.ui.sel = selection;
     App.store.commit(before);
     App.geom.buildDefs();
@@ -170,7 +172,9 @@
         return next ? [[next,value]] : [];
       }));
     }
-    installPlan(draft,wallId ? {kind:'wall',id:wallId} : null);
+    // 窗帘按洞口编号绑定：后面的洞口前移，挂在被删洞口上的窗帘解除绑定并提示重新绑定。
+    const drapes = App.placement.openingShift(current.prefix,current.indices);
+    installPlan(draft,wallId ? {kind:'wall',id:wallId} : null,state => App.placement.remapWindowMounts(state.furniture,drapes));
   }
 
   function menu(options,selected){
